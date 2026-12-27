@@ -26,12 +26,13 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/projectdiscovery/utils/generic"
 	mapsutil "github.com/projectdiscovery/utils/maps"
-	"github.com/valyala/fasttemplate"
 )
 
 const (
 	globalAuth                 = "globalAuth"
 	DEFAULT_HTTP_SCHEME_HEADER = "Authorization"
+	// multipartBoundary keeps generated multipart bodies stable across runs.
+	multipartBoundary = "nucleiopenapiboundary"
 )
 
 // GenerateRequestsFromSchema generates http requests from an OpenAPI 3.0 document object
@@ -69,13 +70,16 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		// A trailing slash, as in "https://host/", would double the slash in front of every path.
 		serverPath := strings.TrimSuffix(u.Path, "/")
 
-		for path, v := range schema.Paths.Map() {
+		paths := schema.Paths.Map()
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			v := paths[path]
 			// a path item can have parameters
 			ops := v.Operations()
 			// Exactly one slash joins the server path and the operation path,
 			// whether or not the path key has a leading slash.
 			requestPath := serverPath + "/" + strings.TrimPrefix(path, "/")
-			for method, ov := range ops {
+			for _, method := range slices.Sorted(maps.Keys(ops)) {
+				ov := ops[method]
 				// An override need not use an unsupported global security scheme.
 				if ov.Security == nil && globalSecurityErr != nil {
 					return globalSecurityErr
@@ -497,7 +501,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
-		for content, value := range opts.op.RequestBody.Value.Content {
+		bodyContent := opts.op.RequestBody.Value.Content
+		for _, content := range slices.Sorted(maps.Keys(bodyContent)) {
+			value := bodyContent[content]
 			// A null media-type entry (e.g. `content: {application/json: }`)
 			// decodes to a nil *MediaType, so skip it before dereferencing.
 			if value == nil {
@@ -564,7 +570,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					buffer := &bytes.Buffer{}
 					multipartWriter := multipart.NewWriter(buffer)
-					for k, v := range values {
+					_ = multipartWriter.SetBoundary(multipartBoundaryFor(values))
+					for _, k := range objectPropertyKeys(values) {
+						v := values[k]
 						// This is a file if format is binary, otherwise field
 						if property, ok := value.Schema.Value.Properties[k]; ok && property.Value.Format == "binary" {
 							if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {
@@ -644,6 +652,74 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	return nil
 }
 
+// multipartBoundaryFor returns a deterministic boundary that does not occur
+// in any part name or content, so a field value cannot end the body early.
+//
+// One pass over the parts records which suffixes of the base boundary they
+// occupy, so a value that names many of them costs one scan instead of one per
+// candidate.
+func multipartBoundaryFor(values map[string]interface{}) string {
+	occupied := make(map[int]struct{})
+	for key, value := range values {
+		recordBoundarySuffixes(occupied, key)
+		recordBoundarySuffixes(occupied, types.ToString(value))
+	}
+
+	for suffix := 0; ; suffix++ {
+		if _, taken := occupied[suffix]; taken {
+			continue
+		}
+		if suffix == 0 {
+			return multipartBoundary
+		}
+		return multipartBoundary + strconv.Itoa(suffix)
+	}
+}
+
+// maxBoundarySuffixDigits is how many digits of a candidate suffix are parsed.
+// A candidate is the number that follows the base boundary, so a run longer
+// than the digits of the largest int cannot name one that is ever chosen.
+const maxBoundarySuffixDigits = 18
+
+// boundarySuffixPrefixes is how many prefixes of a digit run are parsed, which
+// is what keeps a long run from costing a parse per digit.
+func boundarySuffixPrefixes(digits int) int {
+	if digits > maxBoundarySuffixDigits {
+		return maxBoundarySuffixDigits
+	}
+	return digits
+}
+
+// recordBoundarySuffixes records the suffix of every "--" + base boundary that
+// text holds. The base boundary alone is suffix zero, and the ones that follow
+// it carry the digits of the candidate they collide with.
+func recordBoundarySuffixes(occupied map[int]struct{}, text string) {
+	marker := "--" + multipartBoundary
+	for {
+		index := strings.Index(text, marker)
+		if index < 0 {
+			return
+		}
+		// The base boundary counts as occupied as soon as the marker appears at
+		// all, which is the check this replaces.
+		occupied[0] = struct{}{}
+		rest := text[index+len(marker):]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		// Every prefix of the digits is a candidate the text already holds:
+		// "...boundary12" collides with "...boundary1" as well as with
+		// "...boundary12", so each one is parsed.
+		for length := 1; length <= boundarySuffixPrefixes(digits); length++ {
+			if parsed, err := strconv.Atoi(rest[:length]); err == nil {
+				occupied[parsed] = struct{}{}
+			}
+		}
+		text = rest
+	}
+}
+
 // extractPathParams maps 1-based non-empty path segment indices in the
 // substituted path to their OpenAPI path parameter names from templatePath.
 // Each template segment's concrete segment count is tracked individually so
@@ -652,10 +728,17 @@ func extractPathParams(templatePath string, substituted map[string]string) map[s
 	if len(substituted) == 0 {
 		return nil
 	}
-	subAny := make(map[string]interface{}, len(substituted))
+
+	// Replace each "{name}" in place, as generateRequestsFromOp does with
+	// strings.ReplaceAll. A template scanner such as fasttemplate reads
+	// "{{id}}" differently, which shifts the indices of the segments after it
+	// (#8824).
+	var oldnew []string
 	for k, v := range substituted {
-		subAny[k] = v
+		oldnew = append(oldnew, "{"+k+"}", v)
 	}
+
+	expander := strings.NewReplacer(oldnew...)
 
 	var pathParams map[string]string
 	concreteIdx := 0
@@ -674,7 +757,8 @@ func extractPathParams(templatePath string, substituted map[string]string) map[s
 				continue
 			}
 		}
-		expanded := fasttemplate.ExecuteStringStd(seg, "{", "}", subAny)
+
+		expanded := expander.Replace(seg)
 		concreteIdx += len(nonEmptyPathSegments(expanded))
 	}
 	return pathParams

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,12 +86,24 @@ type Request struct {
 	options              *protocols.ExecutorOptions `yaml:"-" json:"-"`
 	preConditionCompiled *goja.Program              `yaml:"-" json:"-"`
 	gozero               *gozero.Gozero             `yaml:"-" json:"-"`
-	src                  *gozero.Source             `yaml:"-" json:"-"`
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
+
+	// A declared sandbox is the isolation the template asked for, so a partial
+	// one is refused rather than dropped: gozero's docker sandbox needs both an
+	// image and a working directory, and a request with either one missing
+	// would otherwise run its source directly on the host.
+	if request.Sandbox != nil {
+		if request.Sandbox.Image == "" {
+			return errkit.New("code request sandbox.image is required: a sandbox without an image would run on the host")
+		}
+		if request.Sandbox.WorkingDir == "" {
+			return errkit.New("code request sandbox.working-dir is required: a sandbox without a working directory would run on the host")
+		}
+	}
 
 	gozeroOptions := &gozero.Options{
 		Engines:                  request.Engine,
@@ -131,13 +144,16 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.gozero = engine
 	}
 
-	var src *gozero.Source
-
-	src, err = gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
+	// The source is written out per run, the same way the input of a run is, so
+	// nothing is left on disk or held open between runs. This one only proves
+	// the source can be written at all.
+	src, err := gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
 	if err != nil {
 		return err
 	}
-	request.src = src
+	if cleanupErr := src.Cleanup(); cleanupErr != nil {
+		return cleanupErr
+	}
 
 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
 		compiled := &request.Operators
@@ -199,11 +215,24 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return errkit.New("refusing to execute unverified code template; sign it (-sign) or run a verified template")
 	}
 
+	// validate mode deliberately compiles a request without its engine, so a
+	// template can be validated on a host that does not have every engine
+	// installed. Such a request has no runner, and running it has to report the
+	// missing engine: the call below would dereference nil inside the execution
+	// goroutine and take the whole process down instead of failing the request.
+	if request.gozero == nil {
+		return errkit.Newf("[%s] engines '%s' not available on host", request.options.TemplateID, strings.Join(request.Engine, ","))
+	}
+
 	metaSrc, err := gozero.NewSourceWithString(input.MetaInput.Input, "", request.options.TemporaryDirectory)
 	if err != nil {
 		return err
 	}
+	cleanupMetaInWorker := false
 	defer func() {
+		if cleanupMetaInWorker {
+			return
+		}
 		if err := metaSrc.Cleanup(); err != nil {
 			gologger.Warning().Msgf("%s\n", err)
 		}
@@ -273,14 +302,37 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		}
 	}
 
+	// The template source and the input are written to a temporary file for this
+	// run and removed when it ends.
+	src, err := gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
+	if err != nil {
+		return err
+	}
+	cleanupMetaInWorker = true
+	runMetaSrc := metaSrc
 	ctx, cancel := context.WithTimeoutCause(input.Context(), request.options.Options.GetTimeouts().CodeExecutionTimeout, ErrCodeExecutionDeadline)
 	defer cancel()
 	// Note: we use contextutil despite the fact that gozero accepts context as argument
 	gOutput, err := contextutil.ExecFuncWithTwoReturns(ctx, func() (*gozerotypes.Result, error) {
+		// Cleanup runs in the worker so a timed-out run still owns its source
+		// until the engine returns. gozero closes this descriptor before it runs
+		// the source (EarlyCloseFileDescriptor), and its Cleanup stops at that
+		// failed Close without removing the file, so both steps are done here.
+		// Close is a no-op when gozero already closed it, and a run that never
+		// reached the engine still releases the descriptor.
+		defer func() {
+			if err := runMetaSrc.Cleanup(); err != nil {
+				gologger.Warning().Msgf("%s\n", err)
+			}
+			_ = src.Close()
+			if removeErr := os.Remove(src.Filename); removeErr != nil && !os.IsNotExist(removeErr) {
+				gologger.Warning().Msgf("could not remove code source %s: %s\n", src.Filename, removeErr)
+			}
+		}()
 		if request.useSandbox() {
 			return request.gozero.EvalWithVirtualEnv(
 				ctx, gozero.VirtualEnvDocker,
-				request.src,
+				src,
 				metaSrc,
 				&sandbox.DockerConfiguration{
 					WorkingDir: request.Sandbox.WorkingDir,
@@ -288,8 +340,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 				},
 			)
 		}
-		return request.gozero.Eval(ctx, request.src, metaSrc)
+		return request.gozero.Eval(ctx, src, metaSrc)
 	})
+	// the outcome is read here, at the execution boundary: a run that finished
+	// before its deadline is a finished run, even if the deadline passes while
+	// its output is logged
+	unfinished := ctx.Err() != nil
 	if gOutput == nil {
 		// write error to stderr buff
 		var buff bytes.Buffer
@@ -339,14 +395,30 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	data["type"] = request.Type().String()
-	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
+	if !unfinished {
+		data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
+	}
 	data["input"] = input.MetaInput.Input
+	// host and matched are the parts the generated template docs promise for a
+	// code request, and both are the target this request ran on, as they are in
+	// the javascript protocol. Without them a matcher on either part found
+	// nothing and silently never matched.
+	if _, ok := data["host"]; !ok {
+		data["host"] = input.MetaInput.Input
+	}
+	if _, ok := data["matched"]; !ok {
+		data["matched"] = input.MetaInput.Input
+	}
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
-	if gOutput.Stderr.Len() > 0 {
+	// the stderr of a run that never finished holds the deadline's own text, not
+	// the script's: a matcher on it would read the stop as the script's answer
+	if gOutput.Stderr.Len() > 0 && !unfinished {
 		data["stderr"] = fmtStdout(gOutput.Stderr.String())
 	}
+
+	request.dropInheritedOutput(input, data, unfinished)
 
 	// expose response variables in proto_var format
 	// this is no-op if the template is not a multi protocol template
@@ -359,6 +431,26 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)
+	}
+
+	if unfinished {
+		// a run that never finished has no response: what it printed is not the
+		// answer to the request. The key is removed rather than left out, so a
+		// template variable named response cannot stand in for it, and so a flow
+		// that repeats the request does not keep the previous answer.
+		delete(data, "response")
+		delete(data, "stderr")
+		// the scan stopped, or the script ran past the deadline. A run the scan
+		// itself stopped reports nothing, but a run that only ran out of time can
+		// still be proven by an out-of-band callback: the request is registered
+		// with an event that carries no response, so a callback that arrives
+		// after the deadline is still attributed to this target and only a
+		// matcher on the interaction itself can fire.
+		if input.Context().Err() == nil {
+			request.registerInteractshWithoutResponse(input, data, interactshURLs)
+		}
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errkit.Wrap(ctx.Err(), "code execution stopped before the script finished")
 	}
 
 	// todo #1: interactsh async callback should be eliminated as it lead to ton of code duplication
@@ -392,6 +484,54 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	callback(event)
 
 	return nil
+}
+
+// dropInheritedOutput removes the response and stderr an earlier run of this
+// request left in the template context of a multi protocol or flow template,
+// from the context and from data, under both the request id prefix and the
+// code_ prefix. data inherits them from the context, and AddTemplateVars writes
+// its keys in map order, so an inherited code_response could win over the
+// response of the run that just finished. A run that did not finish also drops
+// the unprefixed response and stderr, so nothing stands in for its answer.
+func (request *Request) dropInheritedOutput(input *contextargs.Context, data output.InternalEvent, unfinished bool) {
+	if !request.options.IsMultiProtocol && request.options.Flow == "" {
+		return
+	}
+	prefixes := []string{request.Type().String()}
+	if request.ID != "" {
+		prefixes = append(prefixes, request.ID)
+	}
+	var stale []string
+	for _, prefix := range prefixes {
+		stale = append(stale, prefix+"_response", prefix+"_stderr")
+	}
+	for _, key := range stale {
+		delete(data, key)
+	}
+	if unfinished {
+		delete(data, "response")
+		delete(data, "stderr")
+	}
+	request.options.GetTemplateCtx(input.MetaInput).ReplaceValues(nil, stale)
+}
+
+// registerInteractshWithoutResponse registers the request of a run that did not
+// finish, so an out-of-band callback that arrives after the deadline is still
+// attributed to it. The event carries no response: a matcher reading one has
+// nothing to read, and only a matcher on the interaction itself can fire.
+func (request *Request) registerInteractshWithoutResponse(input *contextargs.Context, data output.InternalEvent, interactshURLs []string) {
+	if request.options == nil || request.options.Interactsh == nil || len(interactshURLs) == 0 {
+		return
+	}
+	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
+	event.UsesInteractsh = true
+	request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
+		MakeResultFunc: request.MakeResultEvent,
+		Event:          event,
+		Operators:      request.CompiledOperators,
+		MatchFunc:      request.Match,
+		ExtractFunc:    request.Extract,
+	})
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their
@@ -562,8 +702,11 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	r.options.ApplyNewEngineOptions(opts)
 }
 
+// useSandbox reports whether the request runs its source in a sandbox. Compile
+// refuses a sandbox without an image or a working directory, so a declared
+// sandbox is always a complete one here.
 func (r *Request) useSandbox() bool {
-	return r.Sandbox != nil && r.Sandbox.Image != ""
+	return r.Sandbox != nil
 }
 
 // proxyEnvNames are the variables common HTTP clients (curl, python, go,

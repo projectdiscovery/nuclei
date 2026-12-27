@@ -43,7 +43,7 @@ func (r *RawFormat) SetOptions(options formats.InputFormatOptions) {
 // Parse parses the input and calls the provided callback
 // function for each RawRequest it discovers.
 func (r *RawFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallback, filePath string) error {
-	data, err := io.ReadAll(input)
+	data, err := io.ReadAll(formats.SkipByteOrderMark(input))
 	if err != nil {
 		return errors.Wrap(err, "could not read raw request file")
 	}
@@ -95,5 +95,5 @@ func terminateHeaders(request string) string {
 	if strings.Contains(request, "\n\r\n") || strings.Contains(request, "\n\n") {
 		return request
 	}
-	return request + "\r\n\r\n"
+	return strings.TrimRight(request, "\r\n") + "\r\n\r\n"
 }

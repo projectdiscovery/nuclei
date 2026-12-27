@@ -12,9 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func confidencePtr(value float64) *float64 { return &value }
+
 func TestLLMAuditForResolvesByMatcherName(t *testing.T) {
-	first := &matchers.LLMAudit{Verdict: "yes", Confidence: 0.9}
-	second := &matchers.LLMAudit{Verdict: "no", Confidence: 0.2}
+	first := &matchers.LLMAudit{Verdict: "yes", Confidence: confidencePtr(0.9)}
+	second := &matchers.LLMAudit{Verdict: "no", Confidence: confidencePtr(0.2)}
 	data := map[string]interface{}{
 		LLMAuditKey: map[string]*matchers.LLMAudit{"stack-trace": first, "debug-page": second},
 	}
@@ -27,7 +29,7 @@ func TestLLMAuditForResolvesByMatcherName(t *testing.T) {
 }
 
 func TestLLMAuditForFallsBackToTheOnlyAudit(t *testing.T) {
-	only := &matchers.LLMAudit{Verdict: "yes", Confidence: 0.9}
+	only := &matchers.LLMAudit{Verdict: "yes", Confidence: confidencePtr(0.9)}
 	data := map[string]interface{}{
 		LLMAuditKey: map[string]*matchers.LLMAudit{"": only},
 	}

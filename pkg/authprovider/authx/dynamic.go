@@ -49,6 +49,12 @@ type Dynamic struct {
 	fetchState *fetchState `json:"-" yaml:"-"`
 }
 
+// GetDomainAndDomainRegex returns the union of domains and domain regexes
+// across all secrets belonging to this dynamic entry.
+//
+// Deprecated: Merging domains across child secrets loses per-secret scoping.
+// Inspect each secret's Domains and DomainsRegex individually and pair it with
+// DynamicAuthStrategy{Dynamic: ..., Secret: secret} instead.
 func (d *Dynamic) GetDomainAndDomainRegex() ([]string, []string) {
 	var domains []string
 	var domainRegex []string
@@ -196,19 +202,18 @@ func (d *Dynamic) applyValuesToSecret(secret *Secret) error {
 	return nil
 }
 
+// resolved fetches the dynamic secret if needed and reports whether its values
+// can be applied. A nested lookup from inside the fetch callback (the login
+// template's ApplyAuth) must not wait on Fetch or apply unresolved placeholders.
+// Fetch errors are treated as non-fatal so a failed login does not terminate
+// the entire scan.
+func (d *Dynamic) resolved() bool {
+	return d != nil && !d.fetchingOnThisGoroutine() && d.Fetch(false) == nil
+}
+
 // GetStrategies returns the auth strategies for the dynamic secret
 func (d *Dynamic) GetStrategies() []AuthStrategy {
-	// Nested lookup from inside the fetch callback (login template ApplyAuth)
-	// must not wait on Fetch and must not apply still-unresolved secrets.
-	if d.fetchingOnThisGoroutine() {
-		return nil
-	}
-	// Ensure fetch has completed before returning strategies.
-	// Fetch errors are treated as non-fatal here so a failed dynamic auth fetch
-	// does not terminate the entire scan process.
-	_ = d.Fetch(false)
-
-	if d.fetchState != nil && d.fetchState.err != nil {
+	if !d.resolved() {
 		return nil
 	}
 	var strategies []AuthStrategy
@@ -219,6 +224,15 @@ func (d *Dynamic) GetStrategies() []AuthStrategy {
 		strategies = append(strategies, secret.GetStrategy())
 	}
 	return strategies
+}
+
+// GetStrategyFor fetches the dynamic secret if needed and returns the auth
+// strategy for a single secret entry belonging to it.
+func (d *Dynamic) GetStrategyFor(secret *Secret) AuthStrategy {
+	if secret == nil || !d.resolved() {
+		return nil
+	}
+	return secret.GetStrategy()
 }
 
 // Fetch fetches the dynamic secret

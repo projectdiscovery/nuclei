@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/flow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/generic"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/multiproto"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -42,13 +43,16 @@ var _ protocols.Executer = &TemplateExecuter{}
 // NewTemplateExecuter creates a new request TemplateExecuter for list of requests
 func NewTemplateExecuter(requests []protocols.Request, options *protocols.ExecutorOptions) (*TemplateExecuter, error) {
 	e := &TemplateExecuter{requests: requests, options: options, results: &atomic.Bool{}}
+	// a request id is how a flow addresses a request and how the values of one
+	// block are named for the blocks after it, so two blocks of a protocol
+	// cannot share one: the second would silently replace or lose the first
+	if err := CheckDuplicateRequestIDs(requests, options.Flow != ""); err != nil {
+		return nil, err
+	}
 	if options.Flow != "" {
 		// we use a dummy input here because goal of flow executor at this point is to just check
 		// syntax and other things are correct before proceeding to actual execution
 		// during execution new instance of flow will be created as it is tightly coupled with lot of executor options
-		if err := checkDuplicateRequestIDs(requests); err != nil {
-			return nil, err
-		}
 		p, err := compiler.SourceAutoMode(options.Flow, false)
 		if err != nil {
 			return nil, fmt.Errorf("could not compile flow: %s", err)
@@ -108,7 +112,9 @@ func (e *TemplateExecuter) ProtocolRequests() []protocols.Request {
 func (e *TemplateExecuter) Requests() int {
 	var count int
 	for _, request := range e.requests {
-		count += request.Requests()
+		// A block's count is clamped at MaxInt, so the sum of several of them
+		// has to saturate rather than wrap into a negative total.
+		count = utils.SaturatingAddInt(count, request.Requests())
 	}
 	return count
 }
@@ -178,7 +184,16 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
+	// A caller can install a callback before running a template: a workflow
+	// step collects the extracts a later step may reference that way. The
+	// template's own callback is installed over it below, so the caller's is
+	// kept here and called with every event first.
+	callerOnResult := ctx.OnResult
+
 	ctx.OnResult = func(event *output.InternalWrappedEvent) {
+		if callerOnResult != nil {
+			callerOnResult(event)
+		}
 		callbackCalled.Store(true)
 		if event == nil {
 			// something went wrong
@@ -253,6 +268,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		defer lastMatcherEvent.Unlock()
 
 		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage())
+		lastMatcherEvent.InternalEvent["template-verifier"] = e.options.TemplateVerifier
 
 		writeFailureCallback(lastMatcherEvent, e.options.Options.MatcherStatus)
 	}
@@ -269,17 +285,18 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		fakeEvent := &output.InternalWrappedEvent{
 			Results: []*output.ResultEvent{
 				{
-					TemplateID:   e.options.TemplateID,
-					TemplatePath: e.options.TemplatePath,
-					Info:         e.options.TemplateInfo,
-					Type:         e.getTemplateType(),
-					Host:         fields.Host,
-					Port:         fields.Port,
-					Scheme:       fields.Scheme,
-					URL:          fields.URL,
-					Path:         fields.Path,
-					Timestamp:    time.Now(),
-					Error:        getErrorCause(ctx.GenerateErrorMessage()),
+					TemplateID:       e.options.TemplateID,
+					TemplatePath:     e.options.TemplatePath,
+					TemplateVerifier: e.options.TemplateVerifier,
+					Info:             e.options.TemplateInfo,
+					Type:             e.getTemplateType(),
+					Host:             fields.Host,
+					Port:             fields.Port,
+					Scheme:           fields.Scheme,
+					URL:              fields.URL,
+					Path:             fields.Path,
+					Timestamp:        time.Now(),
+					Error:            getErrorCause(ctx.GenerateErrorMessage()),
 				},
 			},
 			OperatorsResult: &operators.Result{
@@ -354,18 +371,28 @@ func (e *TemplateExecuter) getTemplateType() string {
 	return e.requests[0].Type().String()
 }
 
-// checkDuplicateRequestIDs rejects a flow template in which two requests of
-// the same protocol share an id, or one request carries a numeric id that
-// collides with another request's position. The flow executor keys the
-// requests of one protocol in a map by id, falling back to the request's
-// 1-based position when no id is set, so both shapes silently replace one
-// request with another and make one of them unreachable.
-func checkDuplicateRequestIDs(requests []protocols.Request) error {
+// CheckDuplicateRequestIDs rejects a template in which two requests share an
+// id, or a flow template has a request with a numeric id that collides with
+// another request's position. Every engine names the values a request hands to
+// later requests by its id alone, so a shared id, including one shared across
+// protocols, lets the second request's values replace the first's. The flow
+// executor also keys requests by id, falling back to the 1-based position, so a
+// numeric collision makes one request unreachable.
+func CheckDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
+	kind := "template"
+	if flow {
+		kind = "flow template"
+	}
+
 	counts := make(map[string]int, len(requests))
 	for _, request := range requests {
 		counts[request.Type().String()]++
 	}
-	seen := make(map[string]struct{}, len(requests))
+	type seenRequest struct {
+		proto string
+		block int
+	}
+	seen := make(map[string]seenRequest, len(requests))
 	positions := make(map[string]int, len(requests))
 	for _, request := range requests {
 		proto := request.Type().String()
@@ -374,16 +401,24 @@ func checkDuplicateRequestIDs(requests []protocols.Request) error {
 		if id == "" {
 			continue
 		}
-		key := proto + ":" + id
-		if _, dup := seen[key]; dup {
-			return fmt.Errorf("duplicate %s request id %q in flow template", proto, id)
+		// Both engines store a request's values under its id alone, so an id
+		// shared across protocols replaces one block's values in flow too.
+		key := id
+		if first, dup := seen[key]; dup {
+			if first.proto != proto {
+				return fmt.Errorf("duplicate request id %q at %s block %d and %s block %d in %s", id, first.proto, first.block, proto, positions[proto], kind)
+			}
+			return fmt.Errorf("duplicate %s request id %q at blocks %d and %d in %s", proto, id, first.block, positions[proto], kind)
 		}
-		seen[key] = struct{}{}
+		seen[key] = seenRequest{proto: proto, block: positions[proto]}
+		if !flow {
+			continue
+		}
 		// A numeric id equal to another request's position shadows it: an
 		// earlier position is overwritten when the id is registered, a later
 		// one overwrites the id when the position is registered.
 		if n, err := strconv.Atoi(id); err == nil && strconv.Itoa(n) == id && n >= 1 && n <= counts[proto] && n != positions[proto] {
-			return fmt.Errorf("numeric %s request id %q collides with the request at position %d in flow template", proto, id, n)
+			return fmt.Errorf("numeric %s request id %q at block %d collides with the request at position %d in %s", proto, id, positions[proto], n, kind)
 		}
 	}
 	return nil

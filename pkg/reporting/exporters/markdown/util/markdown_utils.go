@@ -1,7 +1,6 @@
 package util
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
@@ -35,36 +34,47 @@ func CreateTable(headers []string, rows [][]string) (string, error) {
 // CreateTableEscaped builds the same table with the caller's cell escaping, for
 // formatters that write another dialect over the Markdown layout.
 func CreateTableEscaped(headers []string, rows [][]string, escape func(string) string) (string, error) {
-	escapeAll := func(cells []string) []string {
-		out := make([]string, len(cells))
-		for i, c := range cells {
-			out[i] = escape(c)
-		}
-		return out
-	}
-	headers = escapeAll(headers)
-	builder := &bytes.Buffer{}
 	headerSize := len(headers)
-	if headers == nil || headerSize == 0 {
+	if headerSize == 0 {
 		return "", errkit.New("No headers provided")
 	}
 
-	builder.WriteString(CreateTableHeader(headers...))
-
 	for _, row := range rows {
-		rowSize := len(row)
-		if rowSize == headerSize {
-			builder.WriteString(CreateTableRow(escapeAll(row)...))
-		} else if rowSize < headerSize {
-			extendedRows := make([]string, headerSize)
-			copy(extendedRows, escapeAll(row))
-			builder.WriteString(CreateTableRow(extendedRows...))
-		} else {
+		if len(row) > headerSize {
 			return "", errkit.New("Too many columns for the given headers")
 		}
 	}
 
+	var builder strings.Builder
+	// Pre-size the output buffer to avoid repeated reallocations on large tables.
+	estimatedSize := (len(rows) + 2) * (headerSize*8 + 4)
+	builder.Grow(estimatedSize)
+
+	writeEscapedTableRow(&builder, headers, headerSize, escape)
+	builder.WriteByte('|')
+	for range headerSize {
+		builder.WriteString(" --- |")
+	}
+	builder.WriteByte('\n')
+
+	for _, row := range rows {
+		writeEscapedTableRow(&builder, row, headerSize, escape)
+	}
+
 	return builder.String(), nil
+}
+
+func writeEscapedTableRow(builder *strings.Builder, cells []string, totalCols int, escape func(string) string) {
+	builder.WriteString("| ")
+	for i := range totalCols {
+		if i > 0 {
+			builder.WriteString(" | ")
+		}
+		if i < len(cells) {
+			builder.WriteString(escape(cells[i]))
+		}
+	}
+	builder.WriteString(" |\n")
 }
 
 func CreateTableHeader(headers ...string) string {

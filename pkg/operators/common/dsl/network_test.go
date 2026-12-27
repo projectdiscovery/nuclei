@@ -16,7 +16,7 @@ func TestNetworkHelpersRequireScanContext(t *testing.T) {
 			_, err = expression.Evaluate(nil)
 			require.ErrorIs(t, err, ErrNetworkHelpersDisabled)
 			require.ErrorContains(t, err, "scan context")
-			_, err = EvalWithOptions(expression, nil, nil)
+			_, err = EvalWithContext(expression, nil, &EvalContext{})
 			require.ErrorIs(t, err, ErrNetworkHelpersDisabled)
 		})
 	}
@@ -44,7 +44,7 @@ func TestHasNetworkHelperIgnoresSubstringsAndQuotedCalls(t *testing.T) {
 			if item.want {
 				return
 			}
-			result, err := EvalWithOptions(expression, map[string]interface{}{"body": "unresolved resolve( jarm( public_ip("}, &types.Options{ExecutionId: t.Name()})
+			result, err := EvalWithContext(expression, map[string]interface{}{"body": "unresolved resolve( jarm( public_ip("}, &EvalContext{Options: &types.Options{ExecutionId: t.Name()}})
 			require.NoError(t, err)
 			if item.source == `len("publicip")` {
 				require.Equal(t, float64(8), result)

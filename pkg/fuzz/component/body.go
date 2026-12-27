@@ -21,7 +21,11 @@ type Body struct {
 	req *retryablehttp.Request
 }
 
-var _ Component = &Body{}
+var (
+	_ Component      = &Body{}
+	_ ValueEscaper   = &Body{}
+	_ PayloadEscaper = &Body{}
+)
 
 // NewBody creates a new body component
 func NewBody() *Body {
@@ -74,8 +78,23 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 		return b.parseBody(dataformat.MultiPartFormDataFormat, req)
 	}
 
+	// A body is a form only when its content type says it is, or when there is
+	// no content type to say otherwise. A body of another type that happens to
+	// decode as form data is not a form: parsed as one, "hello world" became the
+	// key "hello world" with an empty value, so the payload was sent as a new
+	// parameter and the body was URL-escaped ("hello+world=<payload>") instead
+	// of being replaced.
+	// Without a content type there is nothing to go on but the shape of the
+	// body, so a body with no content type is a form only when it carries a
+	// key and a value ("a=1&b=2"); "hello world" is a value, not a form.
+	formBody := isFormContentType(contentType) || (contentType == "" && strings.Contains(dataStr, "="))
+
 	if !tmp.IsNIL() {
 		return true, nil
+	}
+
+	if !formBody {
+		return b.parseBody(dataformat.RawDataFormat, req)
 	}
 
 	parsed, err := b.parseBody(dataformat.FormDataFormat, req)
@@ -84,6 +103,16 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 		return b.parseBody(dataformat.RawDataFormat, req)
 	}
 	return parsed, err
+}
+
+// isFormContentType reports whether contentType says the body is form encoded.
+// The media type is case insensitive and parameters after it ("; charset=...")
+// are not part of it.
+func isFormContentType(contentType string) bool {
+	if idx := strings.IndexByte(contentType, ';'); idx >= 0 {
+		contentType = contentType[:idx]
+	}
+	return strings.EqualFold(strings.TrimSpace(contentType), "application/x-www-form-urlencoded")
 }
 
 // parseBody parses a body with a custom decoder
@@ -130,6 +159,31 @@ func (b *Body) SetValue(key string, value string) error {
 		return ErrSetValue
 	}
 	return nil
+}
+
+// SetRawValue sets a value that is already in the form the body encoder writes
+func (b *Body) SetRawValue(key string, value string) error {
+	if !b.value.SetRawParsedValue(key, value) {
+		return ErrSetValue
+	}
+	return nil
+}
+
+// EscapeValue escapes a decoded value of key the way the body encoder writes it
+func (b *Body) EscapeValue(key, value string) string {
+	if b.value == nil {
+		return value
+	}
+	return b.value.Escape(key, value)
+}
+
+// EscapePayload escapes a plain payload of key the way the body encoder writes
+// it, while markup payloads are kept as is
+func (b *Body) EscapePayload(key, value string) string {
+	if b.value == nil {
+		return value
+	}
+	return b.value.EscapePayload(key, value)
 }
 
 // Delete deletes a key from the component
