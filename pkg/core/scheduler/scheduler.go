@@ -43,6 +43,9 @@ type ClassConfig struct {
 	// Gate, when set, can lower a host's cap and pause it. The caller calls
 	// Refresh with the host's key whenever what Gate reports for it changes.
 	Gate Gate
+	// Ungated, when set, reports the templates Gate doesn't hold back. They
+	// still count toward HostCap and the host's items in flight.
+	Ungated func(template int) bool
 }
 
 // Gate adapts the hosts of a class to how they cope with the load.
@@ -402,7 +405,16 @@ func (s *Scheduler[T]) Refresh(key string) {
 func (s *Scheduler[T]) update(class int, h *host[T]) {
 	c := s.classes[class]
 	hc := &h.classes[class]
-	ready := hc.waiting.Len() > 0 && hc.inflight < s.hostLimit(c, h.key)
+	ready := false
+	if hc.waiting.Len() > 0 {
+		limit := c.config.HostCap
+		// the host's next item is the least advanced target's next template
+		next := hc.waiting[0].target
+		if c.config.Ungated == nil || !c.config.Ungated(next.cursors[class]) {
+			limit = s.hostLimit(c, h.key)
+		}
+		ready = hc.inflight < limit
+	}
 	switch {
 	case ready && hc.readyPos < 0:
 		heap.Push(&c.ready, h)
