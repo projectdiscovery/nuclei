@@ -470,22 +470,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		})
 	}
 
-	if request.options.Options.Debug || request.options.Options.DebugResponse || request.options.Options.StoreResponse {
-		// the output of a script can hold a token it was handed, so the copy that
-		// is printed and stored is masked; the event keeps what the script wrote
-		dataOutputString = request.debugRedactor.Redact(dataOutputString)
-		msg := fmt.Sprintf("[%s] Dumped Code Execution for %s\n\n", request.options.TemplateID, input.MetaInput.Input)
-		if request.options.Options.Debug || request.options.Options.DebugResponse {
-			gologger.Debug().Msg(msg)
-			gologger.Print().Msgf("%s\n\n", responsehighlighter.Highlight(event.OperatorsResult, dataOutputString, request.options.Options.NoColor, false))
-			if gOutput.Stderr.Len() > 0 {
-				gologger.Debug().Msgf("[%s] Code Stderr:\n%s", request.options.TemplateID, gOutput.Stderr.String())
-			}
-		}
-		if request.options.Options.StoreResponse {
-			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, dataOutputString))
-		}
-	}
+	dumpExecution(event, request, dataOutputString, input.MetaInput.Input, gOutput.Stderr.String())
 
 	callback(event)
 
@@ -754,4 +739,26 @@ func sanitizeEnvValue(value string) string {
 		return value
 	}
 	return strings.ReplaceAll(value, "\x00", "")
+}
+
+// dumpExecution prints and stores what the script wrote. The copy that leaves
+// the process is masked, because the output can hold a token the template handed
+// the script; the event keeps what the script actually wrote, so matchers and
+// extractors read the real value.
+func dumpExecution(event *output.InternalWrappedEvent, request *Request, dataOutputString, input, stderr string) {
+	if !request.options.Options.Debug && !request.options.Options.DebugResponse && !request.options.Options.StoreResponse {
+		return
+	}
+	dataOutputString = request.debugRedactor.Redact(dataOutputString)
+	msg := fmt.Sprintf("[%s] Dumped Code Execution for %s\n\n", request.options.TemplateID, input)
+	if request.options.Options.Debug || request.options.Options.DebugResponse {
+		gologger.Debug().Msg(msg)
+		gologger.Print().Msgf("%s\n\n", responsehighlighter.Highlight(event.OperatorsResult, dataOutputString, request.options.Options.NoColor, false))
+		if stderr != "" {
+			gologger.Debug().Msgf("[%s] Code Stderr:\n%s", request.options.TemplateID, stderr)
+		}
+	}
+	if request.options.Options.StoreResponse {
+		request.options.Output.WriteStoreDebugData(input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, dataOutputString))
+	}
 }
