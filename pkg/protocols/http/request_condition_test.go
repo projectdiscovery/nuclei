@@ -434,8 +434,9 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
-	gauge := newOverlapGauge(1)
-	gauge.status = http.StatusInternalServerError
+	// The gauge is swapped per case: the capped cases probe their cap, the
+	// grouped one only has a floor to reach.
+	var gaugePtr atomic.Pointer[overlapGauge]
 	var keysMu sync.Mutex
 	keys := make(map[string]int)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -443,7 +444,7 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		keysMu.Lock()
 		keys[key]++
 		keysMu.Unlock()
-		gauge.ServeHTTP(writer, request)
+		gaugePtr.Load().ServeHTTP(writer, request)
 	}))
 	defer server.Close()
 
@@ -464,7 +465,14 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			memguardian.DefaultMemGuardian.Warning.Store(tc.lowMemory)
-			gauge.reset(tc.minimumActive)
+			var gauge *overlapGauge
+			if tc.maximumActive > 0 {
+				gauge = newOverlapCapGauge(tc.maximumActive)
+			} else {
+				gauge = newOverlapGauge(tc.minimumActive)
+			}
+			gauge.status = http.StatusInternalServerError
+			gaugePtr.Store(gauge)
 			keysMu.Lock()
 			clear(keys)
 			keysMu.Unlock()
