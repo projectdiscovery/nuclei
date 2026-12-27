@@ -79,9 +79,11 @@ const (
 // resolveDefaults fills the cache fields the caller left at zero with the
 // defaults and refuses the negative ones, which cannot mean anything: gcache
 // panics on a cache size below 1, a negative eviction expires each registration
-// the moment it is stored, and a negative poll duration polls the server in a
-// loop. Zero is the zero value of the struct, so it has to keep meaning "the
-// default" for the callers that build Options by hand.
+// the moment it is stored, and a non-positive poll duration panics in
+// time.NewTicker ("non-positive interval for NewTicker") when polling starts.
+// Zero is the zero value of the struct, so it has to keep meaning "the default"
+// for the callers that build Options by hand; feed mode needs a real duration and
+// refuses zero itself.
 func (options *Options) resolveDefaults() error {
 	if options.CacheSize < 0 {
 		return fmt.Errorf("-interactions-cache-size cannot be negative, got %d", options.CacheSize)
