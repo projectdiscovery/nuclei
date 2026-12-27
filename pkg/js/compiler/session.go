@@ -3,9 +3,13 @@ package compiler
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 // sessionState represents the various states a session can be in during its lifecycle.
@@ -19,8 +23,10 @@ const (
 )
 
 type gojaRunResult struct {
-	result goja.Value
-	err    error
+	result   goja.Value
+	exported any
+	success  bool
+	err      error
 }
 
 // sessionConfig defines the configuration for a session, including the runtime,
@@ -135,16 +141,12 @@ func (s *session) run() (goja.Value, error) {
 	}
 
 	s.cleanupCommon()
-	if s.config.finalizeResult != nil {
-		value, err := s.config.finalizeResult(s.config.runtime, result.result)
-		if err != nil {
-			s.state = sessionFailed
-			return nil, err
-		}
-		s.state = sessionCompleted
-		return value, nil
+	// the result was exported in the goroutine that ran the script, which is
+	// the only place both the recover and the execution timeout cover it
+	if s.config.opts != nil {
+		s.config.opts.exportedResult = result.exported
+		s.config.opts.resultSuccess = result.success
 	}
-
 	s.state = sessionCompleted
 	return result.result, nil
 }
@@ -248,15 +250,16 @@ func (s *session) start() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				if interrupted, ok := r.(*goja.InterruptedError); ok {
-					s.resultChan <- gojaRunResult{err: interrupted}
-					return
+				if _, isRuntimeFailure := r.(runtime.Error); isRuntimeFailure {
+					// a Go failure in nuclei or in a library the script called:
+					// its stack is the only thing that names the place
+					gologger.Debug().Msgf("javascript runtime panic: %v\n%s", r, debug.Stack())
 				}
-				s.resultChan <- gojaRunResult{err: fmt.Errorf("panic: %s", r)}
+				s.resultChan <- gojaRunResult{err: protocolstate.ScriptError(r)}
 			}
 		}()
 
-		result, err := s.config.runtime.RunProgram(s.config.program)
+		result, err := protocolstate.RunProgram(s.config.runtime, s.config.program)
 		if err == nil {
 			// A script may end on a promise, or leave a rejected one behind
 			// when its value is discarded (the IIFE mode used by pooled
@@ -265,7 +268,27 @@ func (s *session) start() {
 			// rejection no handler observed.
 			result, err = s.settleResult(result)
 		}
-		s.resultChan <- gojaRunResult{result: result, err: err}
+		if err == nil && s.config.finalizeResult != nil {
+			result, err = s.config.finalizeResult(s.config.runtime, result)
+		}
+		if err != nil {
+			// the text of a script's own error is read here, in the goroutine
+			// that ran the script: rendering it runs the script's toString, and
+			// only this goroutine's recover covers that
+			s.resultChan <- gojaRunResult{result: result, err: protocolstate.ScriptError(err)}
+			return
+		}
+		// The value the script returned is read here, before the run is
+		// reported as finished: exporting it runs the script's getters, which
+		// is script code that can throw, recurse without end or loop forever,
+		// and this goroutine is the only place the recover above and the
+		// interrupt wait raises both cover.
+		var exported any
+		var success bool
+		if result != nil {
+			exported, success = result.Export(), result.ToBoolean()
+		}
+		s.resultChan <- gojaRunResult{result: result, exported: exported, success: success}
 	}()
 }
 
