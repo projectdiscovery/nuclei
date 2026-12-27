@@ -5,6 +5,7 @@ package types
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -21,6 +22,8 @@ func JSONScalarToString(input interface{}) (string, error) {
 		return ToString(tt), nil
 	case float64:
 		return ToString(tt), nil
+	case json.Number:
+		return tt.String(), nil
 	case nil:
 		return ToString(tt), nil
 	case bool:
@@ -41,6 +44,8 @@ func ToString(data interface{}) string {
 		return strconv.FormatBool(s)
 	case float64:
 		return strconv.FormatFloat(s, 'f', -1, 64)
+	case json.Number:
+		return s.String()
 	case float32:
 		return strconv.FormatFloat(float64(s), 'f', -1, 32)
 	case int:

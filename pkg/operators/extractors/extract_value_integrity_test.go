@@ -138,3 +138,25 @@ func TestExtractKvalCaseCollisionIsDeterministic(t *testing.T) {
 	// A single key keeps behaving as before, in any case.
 	require.Equal(t, map[string]struct{}{"nginx": {}}, e.ExtractKval(map[string]interface{}{"SERVER": "nginx"}))
 }
+
+// TestExtractJSONKeepsLargeIntegers guards the number decode: an id above 2^53
+// decoded into a float64 comes back with its last digits changed, and the
+// rounded value is what the matchers, the internal variables and the output all
+// receive. The digits the response carried are the digits to extract.
+func TestExtractJSONKeepsLargeIntegers(t *testing.T) {
+	e := compileExtractor(t, &Extractor{
+		Type: ExtractorTypeHolder{ExtractorType: JSONExtractor},
+		JSON: []string{".user.id"},
+	})
+
+	got := e.ExtractJSON(`{"user":{"id":741234567890123456}}`)
+	require.Equal(t, map[string]struct{}{"741234567890123456": {}}, got)
+
+	// the same for a value that only just passes the float64 mantissa
+	e = compileExtractor(t, &Extractor{
+		Type: ExtractorTypeHolder{ExtractorType: JSONExtractor},
+		JSON: []string{".id"},
+	})
+	got = e.ExtractJSON(`{"id":9007199254740993}`)
+	require.Equal(t, map[string]struct{}{"9007199254740993": {}}, got)
+}

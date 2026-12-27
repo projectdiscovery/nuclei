@@ -198,7 +198,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	if err := json.Unmarshal([]byte(corpus), &jsonObj); err != nil {
+	// Numbers are kept as the text the response carried: decoded into a float64,
+	// an id above 2^53 comes back with its last digits changed, and the rounded
+	// value is what matchers, variables and the output would all see.
+	decoder := json.NewDecoder(strings.NewReader(corpus))
+	decoder.UseNumber()
+	if err := decoder.Decode(&jsonObj); err != nil {
 		return results
 	}
 
