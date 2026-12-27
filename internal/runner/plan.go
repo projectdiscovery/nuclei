@@ -1,13 +1,12 @@
 package runner
 
 import (
-	"bufio"
 	"math"
-	"os"
 	"slices"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
 	"github.com/projectdiscovery/nuclei/v3/pkg/core"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
@@ -41,13 +40,13 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	if !r.options.DisableHTTPProbe && loader.IsHTTPBasedProtocolUsed(store) && r.isInputNonHTTP() {
 		r.Logger.Info().Msgf("Targets without a scheme are planned as given; the scan probes them for http(s) first")
 	}
-	file, err := os.Create(r.options.PlanFile)
+	// The plan is written through the sink: the entries stream into a temp file
+	// and Commit makes them visible, so a scan killed while writing its plan
+	// leaves the previous one in place, and the plan is private to its user.
+	writer, err := sink.Open(sink.Options{Path: r.options.PlanFile, Mode: sink.Replace})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = file.Close() }()
-	writer := bufio.NewWriter(file)
-	encoder := json.NewEncoder(writer)
 
 	var summary planSummary
 	var headlessCost, longest int
@@ -57,7 +56,10 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 		if encodeErr != nil {
 			return
 		}
-		encodeErr = encoder.Encode(entry)
+		var data []byte
+		if data, encodeErr = json.Marshal(entry); encodeErr == nil {
+			encodeErr = writer.WriteLine(data)
+		}
 		if entry.AlternativeTo != "" {
 			summary.Alternatives++
 			return
@@ -68,10 +70,14 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 		return encodeErr
 	}
 	summary.EstimatedSeconds = r.estimateSeconds(summary.Requests, nonHeadlessCost, headlessCost, longest)
-	if err := encoder.Encode(map[string]planSummary{"summary": summary}); err != nil {
+	summaryLine, err := json.Marshal(map[string]planSummary{"summary": summary})
+	if err != nil {
 		return err
 	}
-	if err := writer.Flush(); err != nil {
+	if err := writer.WriteLine(summaryLine); err != nil {
+		return err
+	}
+	if err := writer.Commit(); err != nil {
 		return err
 	}
 	r.Logger.Info().Msgf("Plan written to %s: %d template runs, up to %d requests, about %ds", r.options.PlanFile, summary.Entries, summary.Requests, summary.EstimatedSeconds)

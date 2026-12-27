@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/goleak"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/internal/runner"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/rs/xid"
 	"github.com/stretchr/testify/require"
-	"github.com/projectdiscovery/goleak"
 )
 
 const cliLeakTestChildEnv = "NUCLEI_CLI_LEAKTEST_CHILD"
@@ -84,7 +84,7 @@ func runCLIRunnerLeakTest(t *testing.T) {
 	nucleiRunner, err := runner.New(options)
 	require.NoError(t, err)
 	require.NotNil(t, nucleiRunner)
-	defer nucleiRunner.Close()
+	defer func() { _ = nucleiRunner.Close() }()
 
 	require.NoError(t, nucleiRunner.RunEnumeration())
 }

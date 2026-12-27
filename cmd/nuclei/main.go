@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"runtime/trace"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +38,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/uncover"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -76,6 +76,19 @@ func normalizeHeaderValue(s string) string {
 // like CTRL+C does.
 var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
+// closeScan closes the scan and returns the status the process exits with. A
+// scan whose report is incomplete must not look like a clean one: every
+// artifact that could not be finished is named on its own line, with the path
+// and what failed.
+func closeScan(nucleiRunner interface{ Close() error }) int {
+	if err := nucleiRunner.Close(); err != nil {
+		options.Logger.Error().Msgf("Could not finish the scan artifacts:\n%s", err)
+		return 1
+	}
+
+	return 0
+}
+
 func main() {
 	options.Logger = gologger.DefaultLogger
 
@@ -106,48 +119,10 @@ func main() {
 
 		successCounter := 0
 		errorCounter := 0
-		excludedDirs := config.GetKnownMiscDirectories()
-		for i, dir := range excludedDirs {
-			excludedDirs[i] = filepath.Base(dir)
-		}
 		for _, item := range options.Templates {
-			root, err := filepath.Abs(item)
-			if err != nil {
-				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, err)
-				errorCounter++
-				continue
-			}
-			// A root that cannot be resolved is a path this run cannot sign, even
-			// when its name gives the extension filter nothing to look at.
-			resolved, resolveErr := filepath.EvalSymlinks(root)
-			if resolveErr != nil {
-				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, resolveErr)
-				errorCounter++
-				continue
-			}
-			// A root that is a symlink to a directory is walked through the link:
-			// Abs drops a trailing separator, and WalkDir then sees the link itself,
-			// which it does not descend into. A file root keeps the selected path,
-			// so a link named .yaml is still a template the loader would sign.
-			if info, statErr := os.Stat(resolved); statErr == nil && info.IsDir() {
-				root = resolved
-			}
-			err = filepath.WalkDir(root, func(iterItem string, d fs.DirEntry, err error) error {
-				if iterItem != root && d != nil && d.IsDir() && slices.ContainsFunc(excludedDirs, func(name string) bool {
-					return strings.EqualFold(name, d.Name())
-				}) {
-					// Do not open directories that cannot contribute a template.
-					return fs.SkipDir
-				}
-				if err != nil {
-					// a path that cannot be read is not a template that signed
-					options.Logger.Error().Msgf("could not read %s: %s\n", iterItem, err)
-					errorCounter++
-					return nil
-				}
-				if d.IsDir() || !config.IsTemplateWithRoot(iterItem, root) || !templates.CanSignTemplatePath(iterItem) {
-					// skip what the loader skips (.git, .github, helpers) and what
-					// -sign cannot sign
+			err := filepath.WalkDir(item, func(iterItem string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() || !strings.HasSuffix(iterItem, extensions.YAML) {
+					// skip non yaml files
 					return nil
 				}
 
@@ -165,16 +140,9 @@ func main() {
 			})
 			if err != nil {
 				options.Logger.Error().Msgf("%s\n", err)
-				errorCounter++
 			}
 		}
 		options.Logger.Info().Msgf("All templates signatures were elaborated success=%d failed=%d\n", successCounter, errorCounter)
-		if errorCounter > 0 {
-			// A step that signs a template set reads the exit status, not the
-			// log: a run that could not sign everything it was given has not
-			// succeeded, and reporting zero would let it pass unnoticed.
-			fatalf("Could not sign %d template(s)\n", errorCounter)
-		}
 		return
 	}
 
@@ -247,10 +215,13 @@ func main() {
 
 	var shutdownMu sync.Mutex
 	runnerClosed := false
+	// closeCode is the status the scan exits with when its artifacts could not
+	// all be finished, decided by the close itself.
+	closeCode := 0
 	closeRunner := func() {
 		if !runnerClosed {
 			runnerClosed = true
-			nucleiRunner.Close()
+			closeCode = closeScan(nucleiRunner)
 		}
 	}
 
@@ -276,6 +247,11 @@ func main() {
 			closeRunner()
 			shutdownMu.Unlock()
 			if err != nil {
+				// the crash file is the only record of what this scan finished,
+				// so say which file is missing and what it costs, here and in
+				// the error the monitor reports
+				options.Logger.Error().Msgf("Couldn't create crash resume file %s: %s (progress of this scan is lost)\n", resumeFileName, err)
+
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
 			return nil
@@ -317,7 +293,9 @@ func main() {
 				options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
 				err := nucleiRunner.SaveResumeConfig(resumeFileName)
 				if err != nil {
-					options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+					// the file is written on the way out, so a failure here is the
+					// last chance to say the progress was not kept
+					options.Logger.Error().Msgf("Couldn't create resume file %s: %s (progress of this scan is lost)\n", resumeFileName, err)
 				}
 			}
 
@@ -353,6 +331,14 @@ func main() {
 	// The handler ends the process with status 1.
 	if interrupted.Load() {
 		select {}
+	}
+	// An artifact that could not be finished leaves the report incomplete, so
+	// the scan does not exit like one that wrote everything it found.
+	if closeCode != 0 {
+		// os.Exit skips the deferred cleanup, and a profile's inline secrets
+		// file is owned by main from here on: remove it before leaving.
+		cleanupInlineSecretsDirs()
+		os.Exit(closeCode)
 	}
 	// on successful execution remove the resume file in case it exists
 	if fileutil.FileExists(resumeFileName) {
@@ -393,7 +379,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringVarP(&options.TargetsFilePath, "list", "l", "", "path to file containing a list of target URLs/hosts to scan (one per line)"),
 		flagSet.StringVarP(&options.InlineTargetsList, "targets-inline", "", "", "inline multiline target list (for use in template profiles)"),
 		flagSet.StringSliceVarP(&options.ExcludeTargets, "exclude-hosts", "eh", nil, "hosts to exclude to scan from the input list (ip, cidr, hostname)", goflags.FileNormalizedOriginalStringSliceOptions),
-		flagSet.StringVar(&options.Resume, "resume", "", "resume scan from and save to specified file"),
+		flagSet.StringVar(&options.Resume, "resume", "", "resume scan from and save to specified file. The -o file is appended to, and a record the previous run left without its newline is dropped"),
 		flagSet.BoolVarP(&options.ScanAllIPs, "scan-all-ips", "sa", false, "scan all the IP's associated with dns record"),
 		flagSet.StringSliceVarP(&options.IPVersion, "ip-version", "iv", nil, "IP version to scan of hostname (4,6); default uses dialer fallback, -sa scans all addresses", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.DisableURLNormalization, "disable-url-normalization", "dun", false, "keep targets exactly as supplied instead of collapsing urls that address the same resource"),
@@ -461,7 +447,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	)
 
 	flagSet.CreateGroup("output", "Output",
-		flagSet.StringVarP(&options.Output, "output", "o", "", "output file to write found issues/vulnerabilities"),
+		flagSet.StringVarP(&options.Output, "output", "o", "", "output file to write found issues/vulnerabilities. A new file is private (0600) and its directory is created (0700); the file is truncated when the first result is written and still created when nothing is found"),
 		flagSet.BoolVarP(&options.StoreResponse, "store-resp", "sresp", false, "store all request/response passed through nuclei to output directory"),
 		flagSet.StringVarP(&options.StoreResponseDir, "store-resp-dir", "srd", runner.DefaultDumpTrafficOutputFolder, "store all request/response passed through nuclei to custom directory"),
 		flagSet.StringVar(&options.StoreEvents, "store-events", "", "store what the matchers of every request see, for any protocol, to a jsonl file for -replay (holds raw traffic, credentials included)"),
@@ -528,12 +514,9 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("interactsh", "interactsh",
 		flagSet.StringVarP(&options.InteractshURL, "interactsh-server", "iserver", "", fmt.Sprintf("interactsh server url for self-hosted instance (default: %s)", client.DefaultOptions.ServerURL)),
 		flagSet.StringVarP(&options.InteractshToken, "interactsh-token", "itoken", "", "authentication token for self-hosted interactsh server"),
-		flagSet.StringVarP(&options.InteractshCorrelationID, "interactsh-correlation-id", "icid", "", "correlation id of an interactsh registration another program owns and polls (feed mode, with -idomain and -ifeed)"),
-		flagSet.StringVarP(&options.InteractshDomain, "interactsh-domain", "idomain", "", "domain the feed-mode registration's interaction urls are built under"),
-		flagSet.StringVarP(&options.InteractshFeed, "interactsh-feed", "ifeed", "", "file the registration's owner appends interactions to, one json object per line (feed mode)"),
-		flagSet.IntVar(&options.InteractionsCacheSize, "interactions-cache-size", 5000, "number of requests to keep in the interactions cache (0 uses the default)"),
-		flagSet.IntVar(&options.InteractionsEviction, "interactions-eviction", 60, "number of seconds to wait before evicting requests from cache (0 uses the default)"),
-		flagSet.IntVar(&options.InteractionsPollDuration, "interactions-poll-duration", 5, "number of seconds to wait before each interaction poll request (0 uses the default, except with a feed, where it must be positive)"),
+		flagSet.IntVar(&options.InteractionsCacheSize, "interactions-cache-size", 5000, "number of requests to keep in the interactions cache"),
+		flagSet.IntVar(&options.InteractionsEviction, "interactions-eviction", 60, "number of seconds to wait before evicting requests from cache"),
+		flagSet.IntVar(&options.InteractionsPollDuration, "interactions-poll-duration", 5, "number of seconds to wait before each interaction poll request"),
 		flagSet.IntVar(&options.InteractionsCoolDownPeriod, "interactions-cooldown-period", 5, "extra time for interaction polling before exiting"),
 		flagSet.BoolVarP(&options.NoInteractsh, "no-interactsh", "ni", false, "disable interactsh server for OAST testing, exclude OAST based templates"),
 	)
@@ -560,7 +543,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("uncover", "Uncover",
 		flagSet.BoolVarP(&options.Uncover, "uncover", "uc", false, "enable uncover engine"),
 		flagSet.StringSliceVarP(&options.UncoverQuery, "uncover-query", "uq", nil, "uncover search query", goflags.FileStringSliceOptions),
-		flagSet.StringSliceVarP(&options.UncoverEngine, "uncover-engine", "ue", nil, fmt.Sprintf("uncover search engine (%s) (default shodan)", uncover.GetUncoverSupportedAgents()), goflags.FileNormalizedStringSliceOptions),
+		flagSet.StringSliceVarP(&options.UncoverEngine, "uncover-engine", "ue", nil, fmt.Sprintf("uncover search engine (%s) (default shodan)", uncover.GetUncoverSupportedAgents()), goflags.FileStringSliceOptions),
 		flagSet.StringVarP(&options.UncoverField, "uncover-field", "uf", "ip:port", "uncover fields to return (ip,port,host)"),
 		flagSet.IntVarP(&options.UncoverLimit, "uncover-limit", "ul", 100, "uncover results to return"),
 		flagSet.IntVarP(&options.UncoverRateLimit, "uncover-ratelimit", "ur", 60, "override ratelimit of engines with unknown ratelimit (default 60 req/min)"),

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -45,7 +46,7 @@ type planRun struct {
 	finished map[uint64]struct{}
 	plan     tailedFile
 	cancel   tailedFile
-	log      *os.File
+	log      *sink.Sink
 	logErr   error
 	// resumed counts the entries finished before this run
 	resumed int
@@ -99,17 +100,12 @@ func openPlanRun(planFile string) (*planRun, error) {
 	if err := run.readDoneLog(planDoneLog(planFile)); err != nil {
 		return nil, err
 	}
-	log, err := os.OpenFile(planDoneLog(planFile), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	// The done log is appended through the sink: one write per id, private to
+	// its user, and an id an interrupted run left half-written is dropped on
+	// open instead of being extended.
+	log, err := sink.Open(sink.Options{Path: planDoneLog(planFile), Mode: sink.Append})
 	if err != nil {
 		return nil, err
-	}
-	// an interrupted write leaves a partial line, which the next id must not
-	// extend
-	if info, err := log.Stat(); err == nil && info.Size() > 0 {
-		last := make([]byte, 1)
-		if _, err := log.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
-			_, _ = log.WriteString("\n")
-		}
 	}
 	run.log = log
 	return run, nil
@@ -357,7 +353,7 @@ func (run *planRun) Finished(id string) {
 	}
 	run.done[entry.group] = struct{}{}
 	// written straight to the file: ctrl+c exits without running defers
-	if _, err := run.log.WriteString(id + "\n"); err != nil && run.logErr == nil {
+	if err := run.log.WriteLine([]byte(id)); err != nil && run.logErr == nil {
 		run.logErr = err
 	}
 }
