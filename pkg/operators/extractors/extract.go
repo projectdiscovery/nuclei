@@ -207,6 +207,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}
+	// A number float64 cannot hold fails the decode this replaced, and gojq
+	// renders its text as +Inf or -Inf instead. The response never carried that,
+	// so nothing is extracted, exactly as before the numbers were kept as text.
+	if hasOutOfRangeNumber(jsonObj) {
+		return results
+	}
 
 	for _, k := range e.jsonCompiled {
 		iter := k.Run(jsonObj)
@@ -385,6 +391,33 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	for _, attr := range n.Attr {
 		if attr.Name.Local == local && attr.Name.Space == space {
 			return true
+		}
+	}
+	return false
+}
+
+// hasOutOfRangeNumber reports whether the decoded document holds a number that
+// float64 cannot represent. A plain integer is never one: it is kept as the text
+// the response carried, however many digits it has.
+func hasOutOfRangeNumber(value interface{}) bool {
+	switch typed := value.(type) {
+	case json.Number:
+		text := string(typed)
+		if strings.ContainsAny(text, ".eE") {
+			_, err := typed.Float64()
+			return err != nil
+		}
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasOutOfRangeNumber(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasOutOfRangeNumber(item) {
+				return true
+			}
 		}
 	}
 	return false
