@@ -154,6 +154,18 @@ func (v *Value) SetRawParsedValue(key, value string) bool {
 	return v.setParsedValue(key, value, stored)
 }
 
+// SetParsedRestoredValue puts a decoded value back under key exactly as it was
+// decoded. A repeated XML element is yielded as a list of maps, and its string
+// form is not the element: restoring it that way writes "map[...]" into the
+// document for every request that follows.
+func (v *Value) SetParsedRestoredValue(key string, value interface{}) bool {
+	if key == "" {
+		return false
+	}
+	v.parsed.Set(key, value)
+	return true
+}
+
 func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 	if key == "" {
 		return false

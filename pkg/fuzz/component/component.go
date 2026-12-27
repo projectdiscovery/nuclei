@@ -59,6 +59,13 @@ type ValueEscaper interface {
 	SetRawValue(key, value string) error
 }
 
+// ValueRestorer is implemented by components whose decoded values are not all
+// strings, such as a repeated XML element, which is yielded as a list of maps.
+// Such a value has to be put back as the value it was, not as its string form.
+type ValueRestorer interface {
+	RestoreValue(key string, value interface{}) error
+}
+
 // PayloadEscaper is implemented by components that escape plain payloads while
 // keeping markup payloads as they are.
 type PayloadEscaper interface {
