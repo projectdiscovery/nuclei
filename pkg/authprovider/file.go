@@ -33,11 +33,12 @@ type authEntry struct {
 	domain  string
 	port    string
 	pattern *regexp.Regexp
-	// startAnchored is true when the pattern has to match from the start of the
-	// host, which is every pattern without its own end anchor. A pattern that
-	// anchors its end keeps its start free and can match at any label boundary.
-	startAnchored bool
-	strategy      authx.AuthStrategy
+	// retryFromLabel is true when a match that starts inside a label can be
+	// retried at the next label boundary: the pattern anchors its own end and
+	// asserts the start of the host nowhere, so a later start means the same
+	// thing it does at the start of the host.
+	retryFromLabel bool
+	strategy       authx.AuthStrategy
 }
 
 // NewFileAuthProvider creates a new file based auth provider
@@ -162,7 +163,8 @@ func (f *FileAuthProvider) addPattern(pattern string, strategy authx.AuthStrateg
 		errorErr.Msgf("invalid domain regex in secrets file: %s", f.Path)
 		return errorErr
 	}
-	f.entries = append(f.entries, authEntry{pattern: compiled, startAnchored: !endsWithAnchor(pattern), strategy: strategy})
+	endAnchored, startAnchored := patternAnchors(pattern)
+	f.entries = append(f.entries, authEntry{pattern: compiled, retryFromLabel: endAnchored && !startAnchored, strategy: strategy})
 	return nil
 }
 
@@ -245,13 +247,43 @@ func hasUnclosedQuotedLiteral(pattern string) bool {
 // "(?:example\.com$)" and "example\.com\z" from being anchored at the start as
 // well, which would stop them matching the subdomains they name.
 func endsWithAnchor(pattern string) bool {
+	endAnchored, _ := patternAnchors(pattern)
+	return endAnchored
+}
+
+// patternAnchors reports how a domain regex anchors itself: whether it anchors
+// its end, and whether it anchors its start anywhere in the expression.
+func patternAnchors(pattern string) (endAnchored, startAnchored bool) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
 		// An invalid pattern is refused when it is compiled; until then it is
-		// treated as having no end anchor of its own.
-		return false
+		// treated as having no anchors of its own.
+		return false, false
 	}
-	return endsWithEndAnchor(parsed)
+	return endsWithEndAnchor(parsed), hasStartAnchor(parsed)
+}
+
+// hasStartAnchor reports whether any part of re asserts the start of the host.
+func hasStartAnchor(re *syntax.Regexp) bool {
+	if re.Op == syntax.OpBeginText || re.Op == syntax.OpBeginLine {
+		return true
+	}
+	for _, sub := range re.Sub {
+		if hasStartAnchor(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// isZeroWidth reports whether re matches without consuming input, which leaves
+// the end of the expression where it was.
+func isZeroWidth(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpEmptyMatch, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return true
+	}
+	return false
 }
 
 // endsWithEndAnchor reports whether re can only end at the end of the host.
@@ -262,7 +294,15 @@ func endsWithEndAnchor(re *syntax.Regexp) bool {
 	case syntax.OpCapture:
 		return len(re.Sub) == 1 && endsWithEndAnchor(re.Sub[0])
 	case syntax.OpConcat:
-		return len(re.Sub) > 0 && endsWithEndAnchor(re.Sub[len(re.Sub)-1])
+		// A zero-width assertion after the anchor, as in "example\.com$\b", does
+		// not change where the pattern ends, so it is skipped.
+		for i := len(re.Sub) - 1; i >= 0; i-- {
+			if isZeroWidth(re.Sub[i]) {
+				continue
+			}
+			return endsWithEndAnchor(re.Sub[i])
+		}
+		return false
 	case syntax.OpAlternate:
 		// One anchored branch anchors the whole pattern at the end: the wrapper
 		// this decides on anchors every branch there, which is what keeps
@@ -293,7 +333,7 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 			}
 			continue
 		}
-		if matchesDomainRegex(entry.pattern, entry.startAnchored, rawHost, port) {
+		if matchesDomainRegex(entry.pattern, entry.retryFromLabel, rawHost, port) {
 			strategies = append(strategies, entry.strategy)
 		}
 	}
@@ -321,7 +361,7 @@ func isDefaultPort(port string) bool {
 // matchesDomainRegex matches a domain regex against the host as written and
 // the other spellings that select the same host: with its root dot,
 // bracketed IPv6 form, and the host with its port.
-func matchesDomainRegex(pattern *regexp.Regexp, startAnchored bool, host, port string) bool {
+func matchesDomainRegex(pattern *regexp.Regexp, retryFromLabel bool, host, port string) bool {
 	candidates := []string{host}
 	if strings.Contains(host, ":") {
 		candidates = append(candidates, "["+host+"]")
@@ -335,7 +375,7 @@ func matchesDomainRegex(pattern *regexp.Regexp, startAnchored bool, host, port s
 		}
 	}
 	for _, candidate := range candidates {
-		if matchAtLabel(pattern, candidate, startAnchored) {
+		if matchAtLabel(pattern, candidate, retryFromLabel) {
 			return true
 		}
 	}
@@ -347,9 +387,10 @@ func matchesDomainRegex(pattern *regexp.Regexp, startAnchored bool, host, port s
 // inside a label hides the branch that does name the host: for
 // `api\.example\.com|example\.com$` and "notapi.example.com" the leftmost match
 // starts inside "notapi", and the suffix that matches starts at the next label.
-// A pattern that anchors its own start can only match at the start, so it is
-// tried once.
-func matchAtLabel(pattern *regexp.Regexp, candidate string, startAnchored bool) bool {
+// Only a pattern that anchors its end and asserts the start nowhere is retried:
+// a slice rebases "^" to the new start, so retrying a pattern with a start
+// assertion would let "^example\\.com$" match the tail of "notexample.com".
+func matchAtLabel(pattern *regexp.Regexp, candidate string, retryFromLabel bool) bool {
 	for offset := 0; offset <= len(candidate); {
 		loc := pattern.FindStringIndex(candidate[offset:])
 		if loc == nil {
@@ -359,7 +400,7 @@ func matchAtLabel(pattern *regexp.Regexp, candidate string, startAnchored bool) 
 		if startsAtLabel(candidate, start) {
 			return true
 		}
-		if startAnchored {
+		if !retryFromLabel {
 			return false
 		}
 		offset = start + 1

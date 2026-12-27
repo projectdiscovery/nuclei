@@ -831,6 +831,24 @@ func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
 			misses:  []string{"notexample.com", "example.com.evil"},
 		},
 		{
+			name:    "end anchor followed by a word boundary still keeps the start free",
+			pattern: `example\.com$\b`,
+			matches: []string{"example.com", "api.example.com"},
+			misses:  []string{"example.com.attacker.test", "notexample.com"},
+		},
+		{
+			name:    "end anchor followed by an empty group still keeps the start free",
+			pattern: `example\.com$(?:)`,
+			matches: []string{"example.com", "api.example.com"},
+			misses:  []string{"example.com.attacker.test", "notexample.com"},
+		},
+		{
+			name:    "a start anchor inside an alternative is not rebased by a later label",
+			pattern: `^\.?example\.com$|x\.example\.com$`,
+			matches: []string{"example.com", "x.example.com"},
+			misses:  []string{"notx.example.com", "notexample.com"},
+		},
+		{
 			name:    "a branch that starts inside a label does not hide the branch that matches",
 			pattern: `api\.example\.com|example\.com$`,
 			matches: []string{"notapi.example.com", "api.example.com", "www.example.com"},
