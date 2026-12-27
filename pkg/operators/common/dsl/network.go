@@ -43,11 +43,21 @@ func EvalWithContext(expression *govaluate.EvaluableExpression, values map[strin
 
 	source := expression.String()
 	binding := helperBinding{}
-	if ctx.Options != nil && hasNetworkHelper(source) {
-		binding.options = ctx.Options
-	}
-	if ctx.Files != nil && hasFileHelper(source) {
-		binding.files = ctx.Files
+	if len(source) <= maxCachedSourceLen {
+		if ctx.Options != nil && hasNetworkHelper(source) {
+			binding.options = ctx.Options
+		}
+		if ctx.Files != nil && hasFileHelper(source) {
+			binding.files = ctx.Files
+		}
+	} else {
+		stripped := stripQuotedStrings(source)
+		if ctx.Options != nil && networkHelperCall.MatchString(stripped) {
+			binding.options = ctx.Options
+		}
+		if ctx.Files != nil && fileHelperCall.MatchString(stripped) {
+			binding.files = ctx.Files
+		}
 	}
 	if binding == (helperBinding{}) {
 		return expression.Evaluate(values)
