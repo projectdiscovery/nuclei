@@ -129,3 +129,34 @@ func TestParsePicksUpAChangedInclude(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []interface{}{"operator"}, second.RequestsHTTP[0].Payloads["users"], "the second parse served the previous include from the cache")
 }
+
+// TestParsePicksUpAnIncludeCreatedLater guards both caches against a directive
+// that could not be resolved: the parent's bytes are unchanged, so nothing about
+// the file says the template is settled, and the parse after the included file
+// appears has to expand it.
+func TestParsePicksUpAnIncludeCreatedLater(t *testing.T) {
+	setup()
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+
+	templatePath := filepath.Join(dir, "missing-include.yaml")
+	source := "id: missing-include\ninfo:\n  name: missing include\n  author: test\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{users}}\"\n    payloads:\n      # !include:" + childPath + "\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
+
+	options := executerOpts.Copy()
+	options.Options = executerOpts.Options.Copy()
+	options.Options.NoStrictSyntax = true
+	options.TemplatePath = templatePath
+
+	first, err := templates.Parse(templatePath, nil, options)
+	require.NoError(t, err)
+	require.NotContains(t, first.RequestsHTTP[0].Payloads, "users", "a directive with no target must not add a payload")
+
+	// the parent is untouched; only the file it includes appears
+	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - admin\n"), 0o600))
+
+	second, err := templates.Parse(templatePath, nil, options)
+	require.NoError(t, err)
+	require.Contains(t, second.RequestsHTTP[0].Payloads, "users", "the include created after the first parse was not picked up")
+}

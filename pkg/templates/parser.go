@@ -259,7 +259,11 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 			return nil, err
 		}
 
-		cacheSource = bytes.Equal(data, sourceData)
+		// a directive whose target does not exist yet leaves the source as it
+		// was, so the bytes say nothing about whether the template is settled:
+		// a source that carries a directive is never cached, and the next parse
+		// expands it again
+		cacheSource = bytes.Equal(data, sourceData) && !yamlutil.HasIncludeDirective(sourceData)
 	}
 
 	template := &Template{}
