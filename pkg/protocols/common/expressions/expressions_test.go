@@ -428,3 +428,12 @@ func TestFindExpressionSpansReadsALongExpression(t *testing.T) {
 	require.Len(t, spans, 1, "an expression longer than the cache threshold is still an expression")
 	require.Equal(t, "to_upper('"+arg+"')", spans[0].expression)
 }
+
+// TestEvaluateKeepsAQuoteInABracketedName guards the scan of a candidate: a quote
+// inside a bracketed variable name is part of the name, so it must not be read as
+// the start of a string that swallows the closer.
+func TestEvaluateKeepsAQuoteInABracketedName(t *testing.T) {
+	rendered, err := Evaluate("{{to_upper([a'b])}}", map[string]interface{}{"a'b": "x"})
+	require.NoError(t, err)
+	require.Equal(t, "X", rendered)
+}

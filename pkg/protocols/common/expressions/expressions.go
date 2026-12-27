@@ -343,7 +343,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 // so a candidate that ends there cannot parse.
 func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 	var quote byte
-	depth := 0
+	depth, brackets := 0, 0
 	for i := start; i+len(closeMarker) <= len(data); i++ {
 		// The closer is matched before the character is read as anything else:
 		// a closer that is itself a bracket, such as "]]", would otherwise be
@@ -360,6 +360,17 @@ func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 			case quote:
 				quote = 0
 			}
+		case brackets > 0:
+			// A bracketed name is a variable, not a string: a quote inside it is
+			// part of the name, as in [a'b].
+			switch char {
+			case '[':
+				brackets++
+			case ']':
+				brackets--
+			}
+		case char == '[':
+			brackets++
 		case char == '\'' || char == '"':
 			quote = char
 		case char == '(':
