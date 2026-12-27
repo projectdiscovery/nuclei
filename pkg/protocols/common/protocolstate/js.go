@@ -82,7 +82,7 @@ func ScriptError(recovered any) error {
 	case *goja.StackOverflowError:
 		return &scriptError{text: callDepthExceeded(), overflow: r}
 	case *goja.Exception:
-		unwrapped, raised := unwrapException(r)
+		raised, unwrapped := unwrapException(r)
 		if interrupted, ok := raised.(*goja.InterruptedError); ok {
 			return interrupted
 		}
@@ -158,13 +158,13 @@ func (e *scriptError) As(target any) bool {
 // unwrapException returns the Go error an exception carries, or nil when reading
 // it throws: the value is the script's own object, and a Proxy trap or a getter
 // in it runs here.
-func unwrapException(exception *goja.Exception) (unwrapped error, raised any) {
+func unwrapException(exception *goja.Exception) (raised any, unwrapped error) {
 	defer func() {
 		if r := recover(); r != nil {
-			unwrapped, raised = nil, r
+			raised, unwrapped = r, nil
 		}
 	}()
-	return exception.Unwrap(), nil
+	return nil, exception.Unwrap()
 }
 
 // renderText renders an error whose text runs script code, and falls back to
