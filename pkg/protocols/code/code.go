@@ -85,11 +85,15 @@ type Request struct {
 	options              *protocols.ExecutorOptions `yaml:"-" json:"-"`
 	preConditionCompiled *goja.Program              `yaml:"-" json:"-"`
 	gozero               *gozero.Gozero             `yaml:"-" json:"-"`
+	// debugRedactor masks credentials in the dumps -debug prints and -svd
+	// writes; the event keeps the output as produced.
+	debugRedactor *output.Redactor `yaml:"-" json:"-"`
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 
 	// A declared sandbox is the isolation the template asked for, so a partial
 	// one is refused rather than dropped: gozero's docker sandbox needs both an
@@ -467,6 +471,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	if request.options.Options.Debug || request.options.Options.DebugResponse || request.options.Options.StoreResponse {
+		// the output of a script can hold a token it was handed, so the copy that
+		// is printed and stored is masked; the event keeps what the script wrote
+		dataOutputString = request.debugRedactor.Redact(dataOutputString)
 		msg := fmt.Sprintf("[%s] Dumped Code Execution for %s\n\n", request.options.TemplateID, input.MetaInput.Input)
 		if request.options.Options.Debug || request.options.Options.DebugResponse {
 			gologger.Debug().Msg(msg)

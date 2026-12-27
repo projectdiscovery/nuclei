@@ -10,6 +10,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -100,6 +101,9 @@ type Request struct {
 	CompiledOperators *operators.Operators `yaml:"-" json:"-"`
 	dnsClient         *dnsclientpool.Client
 	options           *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd
+	// writes; the event keeps the request as sent.
+	debugRedactor *output.Redactor
 
 	// cache any variables that may be needed for operation.
 	class    uint16
@@ -149,6 +153,7 @@ func (r *Request) Options() *protocols.ExecutorOptions {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	if request.Retries == 0 {
 		request.Retries = 3
 	}
