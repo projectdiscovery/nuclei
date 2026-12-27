@@ -196,3 +196,22 @@ func TestSetTemplatesDirDoesNotCopyLegacyIgnoreFile(t *testing.T) {
 		t.Fatalf("legacy ignore file was copied into active root: %v", err)
 	}
 }
+
+// TestReadIgnoreFileRejectsAnUnknownKey guards the fail-open case: a key the
+// ignore file does not know is a misspelled list of what the user wanted
+// blocked, and dropping it silently runs those templates instead.
+func TestReadIgnoreFileRejectsAnUnknownKey(t *testing.T) {
+	root := setActiveIgnoreFileRoot(t)
+	path := filepath.Join(root, NucleiIgnoreFileName)
+
+	if err := os.WriteFile(path, []byte("tag: weak\n"), 0o600); err != nil {
+		t.Fatalf("write ignore file: %v", err)
+	}
+	ignore, err := ReadIgnoreFile()
+	if err == nil {
+		t.Fatalf("read ignore file with a misspelled key = %+v, want error", ignore)
+	}
+	if message := err.Error(); !strings.Contains(message, strconv.Quote(path)) || !strings.Contains(message, "tag") {
+		t.Fatalf("unknown key error = %q, want the active path and the offending key", message)
+	}
+}

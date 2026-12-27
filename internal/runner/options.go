@@ -202,6 +202,28 @@ func ValidateOptions(options *types.Options) error {
 	default:
 		return fmt.Errorf("invalid templates update channel %q, must be %q or %q", options.UpdateTemplatesChannel, installer.TemplatesChannelStable, installer.TemplatesChannelLatest)
 	}
+	// A rate limit is a count per window: 0 means unlimited, which the limiter
+	// treats as no limit at all, but a negative count or window has no meaning.
+	// It is refused here instead of reaching the limiter, where a negative count
+	// becomes a huge unsigned limit and a negative window panics the ticker.
+	if options.RateLimit < 0 {
+		return fmt.Errorf("-rate-limit cannot be negative, got %d (0 means unlimited)", options.RateLimit)
+	}
+	if options.RateLimitDuration < 0 {
+		return fmt.Errorf("-rate-limit-duration cannot be negative, got %s (0 is replaced by one second when -rate-limit is set)", options.RateLimitDuration)
+	}
+	if options.RateLimitMinute < 0 {
+		return fmt.Errorf("-rate-limit-minute cannot be negative, got %d", options.RateLimitMinute)
+	}
+	// A negative timeout reaches the HTTP client as a negative duration, which it
+	// reads as no timeout at all: a user who asked for a shorter wait gets an
+	// unbounded one. The message says nothing about what 0 does, because 0 is not
+	// "no timeout": HTTP requests keep their own bounds and a network template
+	// gets a deadline that has already passed.
+	if options.Timeout < 0 {
+		return fmt.Errorf("-timeout cannot be negative, got %d", options.Timeout)
+	}
+
 	// loading the proxy server list from file or cli and test the connectivity
 	if err := loadProxyServers(options); err != nil {
 		return err
@@ -336,7 +358,7 @@ func validateDASTOptions(options *types.Options) error {
 // *reporting.Options with env-var expansion, matching the CLI's -report-config.
 func LoadReportingOptionsFromBytes(data []byte) (*reporting.Options, error) {
 	reportingOptions := &reporting.Options{}
-	if err := yaml.DecodeAndValidate(bytes.NewReader(data), reportingOptions); err != nil {
+	if err := yaml.DecodeAndValidateStrict(bytes.NewReader(data), reportingOptions); err != nil {
 		return nil, errors.Wrap(err, "could not parse reporting config file")
 	}
 	Walk(reportingOptions, expandEndVars)
@@ -354,7 +376,7 @@ func createReportingOptions(options *types.Options) (*reporting.Options, error) 
 			_ = file.Close()
 		}()
 
-		if err := yaml.DecodeAndValidate(file, reportingOptions); err != nil {
+		if err := yaml.DecodeAndValidateStrict(file, reportingOptions); err != nil {
 			return nil, errors.Wrap(err, "could not parse reporting config file")
 		}
 		Walk(reportingOptions, expandEndVars)

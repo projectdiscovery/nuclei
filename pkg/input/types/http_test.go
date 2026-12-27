@@ -248,11 +248,12 @@ func TestParseRawRequestHeaderParsing(t *testing.T) {
 // parser used to append to the authority as if it were a path.
 func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 	tests := []struct {
-		name string
-		raw  string
-		url  string
-		host string
-		path string
+		name    string
+		raw     string
+		url     string
+		host    string
+		path    string
+		rawPath string
 	}{
 		{
 			name: "absolute target",
@@ -283,19 +284,80 @@ func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 			raw:  "GET /p HTTP/1.1\r\nHost: example.com\r\n\r\n",
 			url:  "example.com/p",
 		},
+		{
+			name:    "origin form keeps encoded slash and double encoding",
+			raw:     "GET /a%2Fb/c%2520d?k=v HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/a%2Fb/c%2520d",
+		},
+		{
+			name:    "absolute target keeps encoded slash and double encoding",
+			raw:     "GET http://example.com/a%2Fb/c%2520d?k=v HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/a%2Fb/c%2520d",
+		},
+		{
+			name:    "origin form with a url in the path",
+			raw:     "GET /proxy/http://upstream.test/item HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/proxy/http://upstream.test/item",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr, err := ParseRawRequest(tt.raw)
 			require.NoError(t, err)
-			require.Equal(t, tt.url, rr.URL.String())
+			if tt.url != "" {
+				require.Equal(t, tt.url, rr.URL.String())
+			}
+			if tt.rawPath != "" {
+				require.Equal(t, tt.rawPath, rr.URL.RawPath)
+			}
 			if tt.host != "" {
 				require.Equal(t, tt.host, rr.URL.Host)
 			}
 			if tt.path != "" {
 				require.Equal(t, tt.path, rr.URL.Path)
 			}
+		})
+	}
+}
+
+// A slash in the query of an absolute target without a path is not the path.
+func TestParseRawRequestAbsoluteTargetQueryIsNotPath(t *testing.T) {
+	rr, err := ParseRawRequest("GET http://example.com?next=/login HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	require.NoError(t, err)
+	require.NotContains(t, rr.URL.RawPath, "login")
+}
+
+// The request built from a raw request sends the target path as written,
+// without escaping its percent-escapes again.
+func TestParseRawRequestBuildKeepsTargetPath(t *testing.T) {
+	tests := []struct {
+		target string
+		uri    string
+	}{
+		{target: "/a%2Fb/c%2520d/item?k=v", uri: "/a%2Fb/c%2520d/item?k=v"},
+		{target: "/a%20b/c", uri: "/a%20b/c"},
+		{target: "/plain/item?k=v", uri: "/plain/item?k=v"},
+		{target: "/bad%zz/x", uri: "/bad%25zz/x"},
+		{target: "/a%2Fb/bad%zz", uri: "/a%2Fb/bad%25zz"},
+		{target: "/a%20b/%zz/c%2520d?k=v", uri: "/a%20b/%25zz/c%2520d?k=v"},
+		{target: "/x%/a%2F", uri: "/x%25/a%2F"},
+		{target: "/café/a%2Fb?k=v", uri: "/caf%C3%A9/a%2Fb?k=v"},
+		{target: "/a%2Fb/{id}", uri: "/a%2Fb/%7Bid%7D"},
+		{target: "/a%2Fb/<x>", uri: "/a%2Fb/%3Cx%3E"},
+		{target: "http://example.com/a%2Fb/c%2520d?k=v", uri: "/a%2Fb/c%2520d?k=v"},
+		{target: "http://example.com?next=/login", uri: "/?next=/login"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			rr, err := ParseRawRequest("GET " + tt.target + " HTTP/1.1\r\nHost: example.com\r\n\r\n")
+			require.NoError(t, err)
+			req, err := rr.BuildRequest()
+			require.NoError(t, err)
+			require.Equal(t, tt.uri, req.URL.RequestURI())
+			dump, err := req.Dump()
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(string(dump), "GET "+tt.uri+" HTTP/1.1\r\n"), string(dump))
 		})
 	}
 }

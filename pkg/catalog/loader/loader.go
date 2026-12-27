@@ -944,7 +944,6 @@ func (store *Store) parseExecutorOptions() *protocols.ExecutorOptions {
 		return nil
 	}
 	execOpts := store.config.ExecutorOptions.Copy()
-	execOpts.CustomFastdialer = store.config.ExecutorOptions.CustomFastdialer
 	if store.config.Catalog != nil {
 		execOpts.Catalog = store.config.Catalog
 	}

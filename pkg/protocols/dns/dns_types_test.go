@@ -90,3 +90,26 @@ func TestDNSRequestTypeHolderUnmarshalYAMLDNSSEC(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, NSEC3, holder.DNSRequestType)
 }
+
+// The class of a DNS query is written either with the label the schema
+// documents (inet, chaos) or with the mnemonic the RFCs and the DNS libraries
+// use (IN, CH, HS, CS). Both have to reach the query: a template that asks for
+// a CHAOS class query and silently gets an IN one never matches, with nothing
+// in the output to say why.
+func TestClassToIntAcceptsTheStandardMnemonics(t *testing.T) {
+	for label, want := range map[string]uint16{
+		"in":     dns.ClassINET,
+		"INET":   dns.ClassINET,
+		"ch":     dns.ClassCHAOS,
+		"CHAOS":  dns.ClassCHAOS,
+		"hs":     dns.ClassHESIOD,
+		"HESIOD": dns.ClassHESIOD,
+		"cs":     dns.ClassCSNET,
+		"CSNET":  dns.ClassCSNET,
+		"none":   dns.ClassNONE,
+		"any":    dns.ClassANY,
+		"":       dns.ClassINET,
+	} {
+		require.Equal(t, want, classToInt(label), "class %q", label)
+	}
+}

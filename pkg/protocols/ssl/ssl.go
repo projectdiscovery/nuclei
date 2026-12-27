@@ -128,7 +128,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer:    options.CustomFastdialer,
+		CustomDialer:    options.PolicyDialer(),
 		TunnelHTTPProxy: true,
 	})
 	if err != nil {
