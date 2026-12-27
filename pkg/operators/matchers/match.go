@@ -1,6 +1,7 @@
 package matchers
 
 import (
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -501,12 +502,41 @@ func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 	return matcher.MatchDSLWithOptions(data, nil)
 }
 
+// errNotBoolean is reported for a DSL statement whose value is not a boolean,
+// which is a template error rather than a non-match.
+var errNotBoolean = errors.New("the return value of a DSL statement must be a boolean value")
+
 // MatchDSLWithOptions evaluates cached expressions with the current scan's policy.
 func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) bool {
+	matched, _ := matcher.evalDSL(data, ctx)
+	return matched
+}
+
+// MatchDSLWithOptionsResult evaluates cached expressions and applies the
+// matcher's negation, except that an expression that could not be evaluated is
+// not a match: an error is not evidence for the matcher, and inverting it made a
+// negative matcher fire on data it cannot read. A code run stopped before the
+// script finished carries no response, so a template's len(response) == 0 check
+// cannot be evaluated on it, and a negative matcher on that check used to report
+// a finding for the run.
+func (matcher *Matcher) MatchDSLWithOptionsResult(data map[string]interface{}, ctx *dsl.EvalContext) bool {
+	matched, err := matcher.evalDSL(data, ctx)
+	if err != nil {
+		return false
+	}
+	return matcher.Result(matched)
+}
+
+// evalDSL evaluates cached expressions with the current scan's policy and
+// reports the first expression it could not evaluate.
+func (matcher *Matcher) evalDSL(data map[string]interface{}, ctx *dsl.EvalContext) (bool, error) {
 	logExpressionEvaluationFailure := func(matcherName string, err error) {
 		gologger.Warning().Msgf("Could not evaluate expression: %s, error: %s", matcherName, err.Error())
 	}
 
+	// the first expression that could not be evaluated, reported to the caller
+	// when no expression matched: an expression that failed is not a non-match
+	var evalErr error
 	// Iterate over all the expressions accepted as valid
 	for i, compiledExpression := range matcher.dslCompiled {
 		expression := compiledExpression
@@ -517,7 +547,10 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
-					return false
+					return false, err
+				}
+				if evalErr == nil {
+					evalErr = err
 				}
 				continue
 			}
@@ -529,7 +562,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			// one that matches everything.
 			if emptyNeedle && !matcher.Negative {
 				if matcher.condition == ANDCondition {
-					return false
+					return false, nil
 				}
 				continue
 			}
@@ -542,7 +575,10 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
-					return false
+					return false, err
+				}
+				if evalErr == nil {
+					evalErr = err
 				}
 				continue
 			}
@@ -551,10 +587,13 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 		result, err := dsl.EvalWithContext(expression, values, ctx)
 		if err != nil {
 			if matcher.condition == ANDCondition {
-				return false
+				return false, err
 			}
 			if !matcher.ignoreErr(err) {
 				gologger.Warning().Msgf("[%s] %s", data["template-id"], err.Error())
+			}
+			if evalErr == nil {
+				evalErr = err
 			}
 			continue
 		}
@@ -562,7 +601,10 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 		if boolResult, ok := result.(bool); !ok {
 			gologger.Error().Label("WRN").Msgf("[%s] The return value of a DSL statement must return a boolean value.", data["template-id"])
 			if matcher.condition == ANDCondition {
-				return false
+				return false, errNotBoolean
+			}
+			if evalErr == nil {
+				evalErr = errNotBoolean
 			}
 			continue
 		} else if !boolResult {
@@ -570,7 +612,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
 			case ANDCondition:
-				return false
+				return false, nil
 			case ORCondition:
 				continue
 			}
@@ -578,15 +620,15 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 
 		// If the condition was an OR, return on the first match.
 		if matcher.condition == ORCondition {
-			return true
+			return true, nil
 		}
 
 		// If we are at the end of the dsl, return with true
 		if len(matcher.dslCompiled)-1 == i {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, evalErr
 }
 
 // MatchXPath matches on a generic map result

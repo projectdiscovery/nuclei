@@ -38,7 +38,7 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(itemStr))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.EvalContext())), []string{}
+		return matcher.MatchDSLWithOptionsResult(data, request.options.EvalContext()), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(itemStr)), []string{}
 	case matchers.LLMMatcher:

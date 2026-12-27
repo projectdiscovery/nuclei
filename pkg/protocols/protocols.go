@@ -688,7 +688,7 @@ func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *match
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(item))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, ctx)), nil
+		return matcher.MatchDSLWithOptionsResult(data, ctx), nil
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(item)), []string{}
 	}
