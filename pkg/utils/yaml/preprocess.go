@@ -65,8 +65,13 @@ func PreProcess(data []byte, templatePath string) ([]byte, error) {
 // where the included content was meant to be.
 func rejectInlineDirectives(data []byte) error {
 	valueLines := blockScalarLines(data)
+	quoted := quotedScalarBytes(data)
 	for _, match := range reInlineImportsPattern.FindAllSubmatchIndex(data, -1) {
 		if len(match) < 4 || match[2] < 0 {
+			continue
+		}
+		if quoted[match[2]] {
+			// the text is part of a quoted value, not a directive
 			continue
 		}
 		if _, ok := includePathFromDirective(data[match[2]:match[3]]); !ok {
@@ -220,12 +225,77 @@ type includeDirective struct {
 // directive naming anything else is not an include and keeps the meaning it has
 // always had, which is the comment it was written as, so a template that
 // mentions one in a comment still loads.
+// quotedScalarBytes marks the bytes that are inside a quoted scalar value, single
+// or double quoted, including a quoted value that runs over several lines. A
+// directive written there is part of a string and not a directive: expanding it
+// would rewrite the value, and refusing it would stop a template that only
+// mentions the directive from loading.
+func quotedScalarBytes(data []byte) []bool {
+	inside := make([]bool, len(data))
+	var quote byte
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		if quote == 0 {
+			if (char == '\'' || char == '"') && opensQuotedScalar(data, index) {
+				quote = char
+				inside[index] = true
+			}
+			continue
+		}
+		inside[index] = true
+		if quote == '"' && char == '\\' && index+1 < len(data) {
+			index++
+			inside[index] = true
+			continue
+		}
+		if char != quote {
+			continue
+		}
+		if quote == '\'' && index+1 < len(data) && data[index+1] == '\'' {
+			// a doubled quote is an escaped one, and the value continues
+			index++
+			inside[index] = true
+			continue
+		}
+		quote = 0
+	}
+	return inside
+}
+
+// opensQuotedScalar reports whether the quote at index starts a value: it follows
+// a mapping key, a list dash, a flow bracket or the start of a line. A quote
+// anywhere else, such as the one in "don't" inside a comment, is text.
+func opensQuotedScalar(data []byte, index int) bool {
+	previous := index - 1
+	for previous >= 0 && (data[previous] == ' ' || data[previous] == '\t') {
+		previous--
+	}
+	if previous < 0 {
+		return true
+	}
+	if bytes.HasSuffix(data[:previous+1], []byte("!include:")) {
+		// the quotes around an include name belong to the directive, which reads
+		// them itself, and they do not open a value
+		return false
+	}
+	switch data[previous] {
+	case ':', '-', '[', '{', ',', '\n':
+		return true
+	}
+	return false
+}
+
 func includeDirectives(data []byte) []includeDirective {
 	matches := reImportsPattern.FindAllSubmatchIndex(data, -1)
 	valueLines := blockScalarLines(data)
+	quoted := quotedScalarBytes(data)
 	directives := make([]includeDirective, 0, len(matches))
 	for _, match := range matches {
 		if len(match) < 6 || match[4] < 0 {
+			continue
+		}
+		if quoted[match[4]] {
+			// the text is part of a quoted value, not a directive
 			continue
 		}
 		if valueLines[1+bytes.Count(data[:match[0]], []byte("\n"))] {
@@ -320,11 +390,27 @@ func trailingCommentIndex(line string) int {
 // extension ends it or is followed by a space or a tab. "data.yml.txt" names no
 // template file, and a name that carries an extension inside it is not cut short
 // of the extension that ends it.
+// asciiLower lowercases the ASCII letters in line and leaves every other byte
+// alone, so an offset into the result is an offset into line.
+func asciiLower(line string) string {
+	lower := []byte(line)
+	for index, char := range lower {
+		if char >= 'A' && char <= 'Z' {
+			lower[index] = char + ('a' - 'A')
+		}
+	}
+	return string(lower)
+}
+
 func templateNameEndingAt(line string) (string, bool) {
 	end := -1
 	// The loader reads a template extension without regard to case, so an
-	// include naming Child.YML has to expand the same way Child.yml does.
-	lower := strings.ToLower(line)
+	// include naming Child.YML has to expand the same way Child.yml does. The
+	// comparison is done on an ASCII-only lowercase that keeps every byte in
+	// place: strings.ToLower can change the length of a name ("Ⱥ" is two bytes
+	// and lowercases to three), and an offset taken from it would index past the
+	// end of the line.
+	lower := asciiLower(line)
 	for _, extension := range includeFileExtensions {
 		index := strings.LastIndex(lower, extension)
 		if index < 0 {
