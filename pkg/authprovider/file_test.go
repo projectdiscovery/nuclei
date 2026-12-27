@@ -1025,3 +1025,33 @@ func TestDomainsRegexMatchesRootDottedHost(t *testing.T) {
 		}
 	}
 }
+
+// A dynamic secret whose only domain is a bare port registered no entry, so the
+// provider never fetched it and its fetch error was dropped. The file is
+// refused at load time instead.
+func TestDynamicSecretWithoutAHostIsRefused(t *testing.T) {
+	secretFile := filepath.Join(t.TempDir(), "secrets.yaml")
+	require.NoError(t, os.WriteFile(secretFile, []byte(`
+dynamic:
+  - template: auth-template.yaml
+    variables:
+      - key: username
+        value: test
+    type: Header
+    domains:
+      - ":80"
+    headers:
+      - key: Authorization
+        value: "Bearer {{token}}"
+`), 0o600))
+
+	var fetchCalls atomic.Int32
+	_, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+		fetchCalls.Add(1)
+		return nil
+	})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no host")
+	require.Zero(t, fetchCalls.Load(), "a secret that names no host is refused, not fetched")
+}
