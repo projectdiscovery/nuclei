@@ -122,3 +122,32 @@ func TestPortDerivesSchemeDefault(t *testing.T) {
 		require.Equal(t, "example.com:443", input.Address())
 	})
 }
+
+// TestInputHelpersAcceptAnUpperCaseScheme checks that a target whose scheme is
+// not lower case gives the same address, host, port and network port as the
+// same target written with a lower-case scheme.
+func TestInputHelpersAcceptAnUpperCaseScheme(t *testing.T) {
+	tests := []struct {
+		target, lower, address, port string
+	}{
+		{"HTTP://example.com/a", "http://example.com/a", "example.com:80", "80"},
+		{"Https://example.com:8443/a", "https://example.com:8443/a", "example.com:8443", "8443"},
+	}
+	for _, test := range tests {
+		upper := &MetaInput{Input: test.target}
+		want := &MetaInput{Input: test.lower}
+		require.Equal(t, test.address, upper.Address(), test.target)
+		require.Equal(t, want.Hostname(), upper.Hostname(), test.target)
+		require.Equal(t, test.port, upper.Port(), test.target)
+		upperURL, err := upper.URL()
+		require.NoError(t, err, test.target)
+		require.Equal(t, "example.com", upperURL.Hostname(), test.target)
+
+		upperCtx := NewWithInput(context.Background(), test.target)
+		wantCtx := NewWithInput(context.Background(), test.lower)
+		require.Equal(t, test.port, upperCtx.Port(), test.target)
+		require.NoError(t, upperCtx.UseNetworkPort("22", ""), test.target)
+		require.NoError(t, wantCtx.UseNetworkPort("22", ""), test.target)
+		require.Equal(t, wantCtx.MetaInput.Input, upperCtx.MetaInput.Input, test.target)
+	}
+}
