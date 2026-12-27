@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/race"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/raw"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
@@ -225,7 +226,16 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 	// Parse target url
 	parsed, err := urlutil.ParseAbsoluteURL(input.MetaInput.Input, false)
 	if err != nil {
-		return nil, err
+		// the scheme is case-insensitive, but the parser refuses "HTTP://host"
+		lowered, ok := protocolutils.LowerCaseScheme(input.MetaInput.Input)
+		if !ok {
+			return nil, err
+		}
+		reparsed, reparseErr := urlutil.ParseAbsoluteURL(lowered, false)
+		if reparseErr != nil {
+			return nil, err
+		}
+		parsed = reparsed
 	}
 
 	// Non-Raw Requests ex `{{BaseURL}}/somepath` may or maynot have slash after variable and the same is the case for
@@ -818,8 +828,14 @@ func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[st
 	}
 
 	if !r.request.Unsafe {
-		userAgent := useragent.PickRandom()
-		httputil.SetHeader(req, "User-Agent", userAgent.Raw)
+		if _, set := req.Header["User-Agent"]; !set {
+			userAgent := useragent.PickRandom()
+			httputil.SetHeader(req, "User-Agent", userAgent.Raw)
+			// nuclei picked this one, so it is not part of what the template
+			// asks for: another template sending the same request with a
+			// different pick is the same request on the wire.
+			req.WithContext(httpclientpool.WithPickedUserAgent(req.Context(), userAgent.Raw))
+		}
 	}
 
 	// Only set these headers on non-raw requests
