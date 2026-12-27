@@ -608,6 +608,21 @@ type RequestData struct {
 	Scope               *RequestScope
 }
 
+// removeBufferedInteraction drops the callback that just matched and keeps the
+// rest queued for the URL. An earlier callback for the same URL that matched
+// nothing is what a later registration of that URL is waiting for, so dropping
+// the whole queue with it would lose it.
+func (c *Client) removeBufferedInteraction(id string, interactions []*interactshTypes.Interaction, matched int) {
+	remaining := make([]*interactshTypes.Interaction, 0, len(interactions)-1)
+	remaining = append(remaining, interactions[:matched]...)
+	remaining = append(remaining, interactions[matched+1:]...)
+	if len(remaining) == 0 {
+		c.interactions.Remove(id)
+		return
+	}
+	_ = c.interactions.SetWithExpire(id, remaining, c.eviction)
+}
+
 // RequestEvent is the event for a network request sent by nuclei.
 func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 	if len(interactshURLs) == 0 {
@@ -628,14 +643,14 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 		interactions, err := c.interactions.Get(id)
 		if interactions != nil && err == nil {
 			matched := false
-			for _, interaction := range interactions {
+			for index, interaction := range interactions {
 				if !data.Scope.beginCallback() {
 					break
 				}
 				matched = c.processInteractionForRequest(interaction, data, false)
 				data.Scope.endCallback()
 				if matched {
-					c.interactions.Remove(id)
+					c.removeBufferedInteraction(id, interactions, index)
 					break
 				}
 			}

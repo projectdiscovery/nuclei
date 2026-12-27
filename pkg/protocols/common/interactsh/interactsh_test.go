@@ -500,3 +500,42 @@ func TestReplayedInteractionDoesNotCountAFuzzFailureAgain(t *testing.T) {
 	require.False(t, options.FuzzParamsFrequency.IsParameterFrequent("a", request.String(), op.TemplateID),
 		"a replayed callback must not count its failure again, once per registration")
 }
+
+// A URL can hold several buffered callbacks. When one of them matches, only that
+// one is done: an earlier callback that matched nothing is still what a later
+// registration of the same URL waits for.
+func TestALiveMatchKeepsTheOtherBufferedInteractions(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	client, err := New(DefaultOptions(nil, nil, nil))
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	data := newTestRequestData()
+	data.Operators = op
+	// only the dns callback matches, the http one before it does not
+	data.MatchFunc = func(event map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+		return event["interactsh_protocol"] == "dns", nil
+	}
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} {
+		return nil
+	}
+	data.MakeResultFunc = func(*output.InternalWrappedEvent) []*output.ResultEvent { return nil }
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "multi", Protocol: "http"})
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "multi", Protocol: "dns"})
+
+	client.RequestEvent([]string{"multi.oast.test"}, data)
+
+	interactions, err := client.interactions.Get("multi")
+	require.NoError(t, err)
+	require.Len(t, interactions, 1, "only the callback that matched is done")
+	require.Equal(t, "http", interactions[0].Protocol, "the callback that matched nothing is still queued")
+}
