@@ -266,7 +266,11 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		return err
 	}
 	dumpedRequestString := convUtil.String(dumpedRequest.data)
-	savedRequest := convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize))
+	// The dump -debug prints and -svd writes carries whatever the request sends,
+	// credentials included, and a CI log keeps it. It is masked the way results
+	// are; the event below keeps the request as sent, so matchers and extractors
+	// still read the real header.
+	savedRequest := request.debugRedactor.Redact(convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize)))
 	if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
 		msg := fmt.Sprintf("[%s] Dumped HTTP request for %s\n\n", request.options.TemplateID, reqURL)
 		if request.options.Options.Debug || request.options.Options.DebugRequests {
@@ -2678,7 +2682,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if dumpError != nil {
 			return dumpError
 		}
-		dumpedRequestString := convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize))
+		dumpedRequestString := request.debugRedactor.Redact(convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize)))
 		if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
 			msg := fmt.Sprintf("[%s] Dumped HTTP request for %s\n\n", request.options.TemplateID, formedURL)
 
@@ -3219,7 +3223,9 @@ const CRLF = "\r\n"
 func dumpResponse(event *output.InternalWrappedEvent, request *Request, redirectedResponse string, formedURL string, responseContentType string, isResponseTruncated bool, reqURL string) {
 	cliOptions := request.options.Options
 	if cliOptions.Debug || cliOptions.DebugResponse || cliOptions.StoreResponse {
-		response := redirectedResponse
+		// a response carries Set-Cookie and echoes tokens back, so the copy that
+		// is printed and stored is masked; the event keeps the response as read
+		response := request.debugRedactor.Redact(redirectedResponse)
 
 		var highlightedResult string
 		if (responseContentType == "application/octet-stream" || responseContentType == "application/x-www-form-urlencoded") && responsehighlighter.HasBinaryContent(response) {
