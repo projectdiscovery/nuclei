@@ -321,7 +321,10 @@ func TestTempPatternKeepsAShortNameWhole(t *testing.T) {
 func TestReplaceWritesToADeviceWithoutReplacingIt(t *testing.T) {
 	t.Parallel()
 
-	path := "/dev/null"
+	if runtime.GOOS == "windows" {
+		t.Skip("NUL is not addressable the way a device path is on unix")
+	}
+	path := os.DevNull
 	before, err := os.Stat(path)
 	require.NoError(t, err)
 	require.False(t, before.Mode().IsRegular(), "this test needs a destination that is not a regular file")

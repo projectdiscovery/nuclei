@@ -15,6 +15,10 @@ import (
 func TestStoreResponseKeepsDistinctHostsInDistinctFiles(t *testing.T) {
 	dir := t.TempDir()
 	writer := &StandardWriter{storeResponse: true, storeResponseDir: dir}
+	// the store keeps a bounded set of files open, and Windows will not remove a
+	// directory while one is held, so the writer closes them before the temp
+	// directory goes
+	t.Cleanup(writer.Close)
 
 	writer.WriteStoreDebugData("foo-bar.example.com", "template-id", "http", "response of the dashed host")
 	writer.WriteStoreDebugData("foo.bar.example.com", "template-id", "http", "response of the dotted host")
@@ -78,6 +82,10 @@ func TestSanitizeFileNameBoundsLengthAndStaysUnique(t *testing.T) {
 func TestStoreResponseKeepsMultiByteHostNameValid(t *testing.T) {
 	dir := t.TempDir()
 	writer := &StandardWriter{storeResponse: true, storeResponseDir: dir}
+	// the store keeps a bounded set of files open, and Windows will not remove a
+	// directory while one is held, so the writer closes them before the temp
+	// directory goes
+	t.Cleanup(writer.Close)
 
 	writer.WriteStoreDebugData(strings.Repeat("ü", 40)+".example.com", "template-id", "http", "response of the multi-byte host")
 
