@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -47,6 +49,21 @@ func HasIncludeDirective(data []byte) bool {
 // next one twice, so a small tree multiplies into gigabytes while staying well
 // inside the depth limit.
 const maxExpandedIncludeBytes = 8 << 20
+
+// paddedSize is the size of content after every newline is replaced by the
+// indentation of the directive that includes it. The multiplication is checked,
+// so a large indentation cannot wrap into a small number.
+func paddedSize(content, pad []byte) int {
+	newlines := bytes.Count(content, []byte("\n"))
+	if len(pad) == 0 || newlines == 0 {
+		return len(content)
+	}
+	padded := newlines * len(pad)
+	if padded/newlines != len(pad) || padded > math.MaxInt-len(content) {
+		return math.MaxInt
+	}
+	return len(content) + padded
+}
 
 // includeBudget is the expansion left for one template, shared by the whole
 // expansion of that template.
@@ -123,11 +140,6 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 		if err != nil {
 			return nil, err
 		}
-		// the expansion of one template is bounded: a file that includes the
-		// next one twice multiplies, and the depth limit alone allows gigabytes
-		if err := budget.take(len(includeFileContent)); err != nil {
-			return nil, err
-		}
 
 		// Preserve the newline and indentation that should prefix included content lines.
 		lastNewLineIndex := bytes.LastIndex(data[:matchStart], []byte("\n"))
@@ -136,6 +148,13 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			padBytes = append([]byte("\n"), data[:matchStart]...)
 		} else {
 			padBytes = data[lastNewLineIndex:matchStart]
+		}
+
+		// The expansion of one template is bounded, and the padded size is what
+		// it costs: every newline of the included content becomes the indentation
+		// of the directive, so a deep indentation multiplies as well.
+		if err := budget.take(paddedSize(includeFileContent, padBytes)); err != nil {
+			return nil, err
 		}
 
 		// pad each line of file content with padBytes
@@ -161,9 +180,19 @@ func readIncludedFile(includeFileName string, includeStack map[string]struct{}, 
 	includeStack[includePath] = struct{}{}
 	defer delete(includeStack, includePath)
 
-	includeFileContent, err := os.ReadFile(includeFileName)
+	// the file is read up to the size one template may expand to, so an oversized
+	// include is refused before it is loaded
+	includeFile, err := os.Open(includeFileName)
 	if err != nil {
 		return nil, err
+	}
+	defer func() { _ = includeFile.Close() }()
+	includeFileContent, err := io.ReadAll(io.LimitReader(includeFile, maxExpandedIncludeBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(includeFileContent) > maxExpandedIncludeBytes {
+		return nil, fmt.Errorf("included file %s is larger than %d bytes", includeFileName, maxExpandedIncludeBytes)
 	}
 
 	// if it's yaml, tries to preprocess that too recursively

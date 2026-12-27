@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -54,6 +55,26 @@ func TestPreProcessExpandsRepeatedIncludeWithPerOccurrenceIndentation(t *testing
 	require.NotContains(t, got, "# !include:")
 	require.Contains(t, got, "root:\n  key: value\n  nested: true")
 	require.Contains(t, got, "other:\n      key: value\n      nested: true")
+}
+
+// TestPreProcessBoundsThePaddedExpansionOfIncludes guards the cost of the
+// indentation: every newline of the included content becomes the indentation of
+// the directive, so a deep indentation multiplies a small include.
+func TestPreProcessBoundsThePaddedExpansionOfIncludes(t *testing.T) {
+	restoreStrictSyntax(t)
+
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.yaml")
+	var content bytes.Buffer
+	for range 4096 {
+		content.WriteString("- x\n")
+	}
+	require.NoError(t, os.WriteFile(leaf, content.Bytes(), 0o600))
+
+	indentation := strings.Repeat(" ", 4096)
+	root := fmt.Sprintf("payloads:\n%s# !include:%s\n", indentation, leaf)
+	_, err := PreProcess([]byte(root), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "expand to more than")
 }
 
 func TestPreProcessRejectsCircularInclude(t *testing.T) {

@@ -293,10 +293,14 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 		return template, nil
 	}
 
-	// A source that carries a directive is not settled: the next parse expands it
-	// again, so neither the raw bytes nor the template are cached, and metadata
-	// read from an include that has since changed cannot come back from here.
-	if !yamlutil.HasIncludeDirective(sourceData) {
+	// A source whose directives are expanded is not settled: the next parse
+	// expands it again, so neither the raw bytes nor the template are cached, and
+	// metadata read from an include that has since changed cannot come back from
+	// here. A source that is not a local YAML file keeps its directives as
+	// comments, so it is cached as before.
+	expandsIncludes := yamlutil.HasIncludeDirective(sourceData) &&
+		fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML
+	if !expandsIncludes {
 		if cacheSource {
 			p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
 		} else {
