@@ -296,7 +296,8 @@ func TestPerHostRateLimitPoolTTLEvictionAndEvictAllReleasesWaiters(t *testing.T)
 	pool := NewPerHostRateLimitPool(4, 30*time.Millisecond, 30*time.Millisecond, opts)
 	t.Cleanup(pool.Close)
 
-	limiter, err := pool.GetOrCreate("https://ttl.example.com")
+	const target = "https://ttl.example.com"
+	limiter, err := pool.GetOrCreate(target)
 	require.NoError(t, err)
 	require.NoError(t, limiter.Wait(context.Background()))
 
@@ -304,8 +305,10 @@ func TestPerHostRateLimitPoolTTLEvictionAndEvictAllReleasesWaiters(t *testing.T)
 	go func() { waitDone <- limiter.Wait(context.Background()) }()
 	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, time.Second, time.Millisecond)
 
-	// Trigger TTL expiration in expirable.LRU.
-	time.Sleep(50 * time.Millisecond)
+	// Wait for the cache to remove the entry, not just for its TTL to expire.
+	require.Eventually(t, func() bool {
+		return !pool.cache.Contains(NormalizeHostPort(target))
+	}, time.Second, time.Millisecond)
 	_, err = pool.GetOrCreate("https://fresh.example.com")
 	require.NoError(t, err)
 
