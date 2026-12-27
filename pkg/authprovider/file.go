@@ -25,8 +25,9 @@ type FileAuthProvider struct {
 }
 
 // authEntry is one secret registered for one host it names: either an exact
-// domain, or a compiled domain regex. An exact domain may also be scoped to
-// one non-default port.
+// domain, or a compiled domain regex. An exact domain may also be scoped to a
+// declared port: a custom port matches only itself, while a default port
+// matches the host with no port or either default port.
 type authEntry struct {
 	domain   string
 	port     string
@@ -118,7 +119,11 @@ func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthSt
 	for _, domain := range secret.Domains {
 		host, port := splitHostPort(domain)
 		key := strings.ToLower(host)
-		dedupeKey := key + "\x00" + port
+		dedupePort := port
+		if isDefaultPort(port) {
+			dedupePort = ""
+		}
+		dedupeKey := key + "\x00" + dedupePort
 		if _, dup := seenDomains[dedupeKey]; dup {
 			continue
 		}
@@ -143,7 +148,7 @@ func (f *FileAuthProvider) addPattern(pattern string, strategy authx.AuthStrateg
 
 // addDomain registers strategy for a declared domain, keyed by the host a
 // lookup compares against: lower case, without a port or a root dot. A
-// declared non-default port scopes the entry to that port.
+// declared port scopes the entry to that port.
 func (f *FileAuthProvider) addDomain(key, port string, strategy authx.AuthStrategy) {
 	if key == "" {
 		return
@@ -175,15 +180,13 @@ func (f *FileAuthProvider) compileRegex(pattern string) (*regexp.Regexp, error) 
 // A pattern may end inside a \Q...\E quoted literal, which quotes the closing
 // group and anchor too and makes the anchored expression fail to compile, so
 // the literal is closed first. A pattern with its own end anchor keeps its
-// start free, while a pattern with only a start anchor gets the end anchored.
+// start free and still anchors every branch at the end, while every other
+// pattern is anchored at both ends.
 func anchorPattern(pattern string) string {
 	if hasUnclosedQuotedLiteral(pattern) {
 		pattern += `\E`
 	}
 	if endsWithAnchor(pattern) {
-		return `(?:` + pattern + `)`
-	}
-	if strings.HasPrefix(pattern, "^") {
 		return `(?:` + pattern + `)$`
 	}
 	return `^(?:` + pattern + `)$`
@@ -237,12 +240,12 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 	host := strings.ToLower(rawHost)
 	for _, entry := range f.entries {
 		if entry.domain != "" {
-			if entry.domain == host && (entry.port == "" || entry.port == port) {
+			if entry.domain == host && portMatches(entry.port, port) {
 				strategies = append(strategies, entry.strategy)
 			}
 			continue
 		}
-		if matchesDomainRegex(entry.pattern, rawHost, host) {
+		if matchesDomainRegex(entry.pattern, rawHost, host, port) {
 			strategies = append(strategies, entry.strategy)
 		}
 	}
@@ -250,10 +253,27 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 	return strategies
 }
 
+// portMatches reports whether a lookup port selects an entry declared for
+// declaredPort. A domain with no port applies on every port, a default port
+// applies on no port or either default port, and any other port only itself.
+func portMatches(declaredPort, port string) bool {
+	if declaredPort == "" {
+		return true
+	}
+	if declaredPort == port {
+		return true
+	}
+	return isDefaultPort(declaredPort) && (port == "" || isDefaultPort(port))
+}
+
+func isDefaultPort(port string) bool {
+	return port == "80" || port == "443"
+}
+
 // matchesDomainRegex matches a domain regex against the host spellings that
 // select the same host: lower and original case, with and without its root
-// dot, and bracketed IPv6 form.
-func matchesDomainRegex(pattern *regexp.Regexp, rawHost, host string) bool {
+// dot, bracketed IPv6 form, and the host with its port.
+func matchesDomainRegex(pattern *regexp.Regexp, rawHost, host, port string) bool {
 	candidates := []string{host}
 	if rawHost != host {
 		candidates = append(candidates, rawHost)
@@ -263,10 +283,22 @@ func matchesDomainRegex(pattern *regexp.Regexp, rawHost, host string) bool {
 		if rawHost != host {
 			candidates = append(candidates, "["+rawHost+"]")
 		}
+		if port != "" {
+			candidates = append(candidates, net.JoinHostPort(host, port))
+			if rawHost != host {
+				candidates = append(candidates, net.JoinHostPort(rawHost, port))
+			}
+		}
 	} else {
 		candidates = append(candidates, host+".")
 		if rawHost != host {
 			candidates = append(candidates, rawHost+".")
+		}
+		if port != "" {
+			candidates = append(candidates, host+":"+port, host+"."+":"+port)
+			if rawHost != host {
+				candidates = append(candidates, rawHost+":"+port, rawHost+"."+":"+port)
+			}
 		}
 	}
 	for _, candidate := range candidates {
@@ -277,17 +309,14 @@ func matchesDomainRegex(pattern *regexp.Regexp, rawHost, host string) bool {
 	return false
 }
 
-// splitHostPort returns the host part of addr without its non-default port,
-// in the form the provider keys its domains by: no brackets, and a trailing
-// root dot removed so "example.com" and "example.com." are one host.
+// splitHostPort returns the host part of addr and its declared port, with the
+// host in the form the provider keys its domains by: no brackets, and a
+// trailing root dot removed so "example.com" and "example.com." are one host.
 func splitHostPort(addr string) (host, port string) {
 	addr = strings.TrimSpace(addr)
 	host = addr
 	if h, p, err := net.SplitHostPort(addr); err == nil {
 		host, port = h, p
-		if port == "80" || port == "443" {
-			port = ""
-		}
 	}
 	host = strings.Trim(host, "[]")
 	host = strings.TrimSuffix(host, ".")

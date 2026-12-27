@@ -656,6 +656,70 @@ func TestSecretKeepsDeclaredPort(t *testing.T) {
 	}
 }
 
+// A domain that names a default port stays limited to the default ports.
+func TestSecretKeepsDeclaredDefaultPort(t *testing.T) {
+	for _, domain := range []string{"example.com:80", "example.com:443"} {
+		t.Run(domain, func(t *testing.T) {
+			f := newTestProvider(t, []authx.Secret{{
+				Type:    "BearerToken",
+				Domains: []string{domain},
+				Token:   "secret-token",
+			}})
+
+			for _, host := range []string{"example.com", "example.com:80", "example.com:443"} {
+				if got := len(f.LookupAddr(host)); got != 1 {
+					t.Errorf("%s matched %d strategies, want 1", host, got)
+				}
+			}
+			if got := len(f.LookupAddr("example.com:8080")); got != 0 {
+				t.Errorf("example.com:8080 matched %d strategies, want 0", got)
+			}
+		})
+	}
+}
+
+// A domain regex that names a port still matches the host with that port.
+func TestDomainsRegexNamesPort(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		matches []string
+		misses  []string
+	}{
+		{
+			name:    "host with port",
+			pattern: `example\.com:8443`,
+			matches: []string{"example.com:8443"},
+			misses:  []string{"example.com", "example.com:8080"},
+		},
+		{
+			name:    "bracketed IPv6 with port",
+			pattern: `\[::1\]:8443`,
+			matches: []string{"[::1]:8443"},
+			misses:  []string{"[::1]", "[::1]:8080"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newTestProvider(t, []authx.Secret{{
+				Type:         "BearerToken",
+				DomainsRegex: []string{test.pattern},
+				Token:        "secret-token",
+			}})
+			for _, host := range test.matches {
+				if got := len(f.LookupAddr(host)); got != 1 {
+					t.Errorf("%s matched %d strategies, want 1", host, got)
+				}
+			}
+			for _, host := range test.misses {
+				if got := len(f.LookupAddr(host)); got != 0 {
+					t.Errorf("%s matched %d strategies, want 0", host, got)
+				}
+			}
+		})
+	}
+}
+
 // A domain regex still matches host spellings visitors already used with it.
 func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
 	tests := []struct {
@@ -669,6 +733,18 @@ func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
 			pattern: `^example\.com`,
 			matches: []string{"example.com"},
 			misses:  []string{"example.com.attacker.test", "notexample.com"},
+		},
+		{
+			name:    "alternation with end anchor anchors every branch at the end",
+			pattern: `foo\.com|bar\.com$`,
+			matches: []string{"foo.com", "bar.com"},
+			misses:  []string{"foo.com.attacker.test"},
+		},
+		{
+			name:    "alternation with start anchor anchors every branch at both ends",
+			pattern: `^foo\.com|bar\.com`,
+			matches: []string{"foo.com", "bar.com"},
+			misses:  []string{"notbar.com", "foo.com.attacker.test"},
 		},
 		{
 			name:    "anchored suffix matches subdomains",
