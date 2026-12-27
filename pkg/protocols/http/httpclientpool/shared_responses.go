@@ -125,7 +125,9 @@ func (t *sharingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		// the first send failed or was too large to keep
 		return t.base.RoundTrip(req)
 	}
-	return entry.response.copyFor(req), nil
+	// The stored 3xx never went through the transport below for this request,
+	// so a Location the client cannot parse is kept for this one here.
+	return captureUnresolvableRedirect(req, entry.response.copyFor(req)), nil
 }
 
 // Unwrap returns the underlying transport, so reporting clients that need TLS
