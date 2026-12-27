@@ -15,8 +15,11 @@ import (
 // Authorization, Cookie and the like when the host changes, so a credential in
 // any other header, such as the cloud API key, would follow a redirect to
 // another host. A redirect to the same host, or to a subdomain of it, keeps
-// the headers, as net/http does for its own sensitive headers. After 10
-// redirects it stops, as the default policy does.
+// the headers, as net/http does for its own sensitive headers, but only while
+// no earlier hop left that host: net/http copies the headers from the first
+// request again for each redirect, so a chain that leaves the host and comes
+// back would get them back. After 10 redirects it stops, as the default
+// policy does.
 func DropHeadersOnCrossHostRedirect(names ...string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -25,7 +28,7 @@ func DropHeadersOnCrossHostRedirect(names ...string) func(*http.Request, []*http
 		if len(via) == 0 || req.URL == nil || via[0].URL == nil {
 			return nil
 		}
-		if isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
+		if staysOnHost(via[0].URL.Hostname(), req, via[1:]) {
 			return nil
 		}
 		for _, name := range names {
@@ -33,6 +36,20 @@ func DropHeadersOnCrossHostRedirect(names ...string) func(*http.Request, []*http
 		}
 		return nil
 	}
+}
+
+// staysOnHost reports whether req and every hop before it went to host or a
+// subdomain of it.
+func staysOnHost(host string, req *http.Request, hops []*http.Request) bool {
+	if !isDomainOrSubdomain(req.URL.Hostname(), host) {
+		return false
+	}
+	for _, hop := range hops {
+		if hop.URL == nil || !isDomainOrSubdomain(hop.URL.Hostname(), host) {
+			return false
+		}
+	}
+	return true
 }
 
 // isDomainOrSubdomain reports whether sub is parent or a subdomain of it. An

@@ -40,6 +40,15 @@ func TestDropHeadersOnCrossHostRedirect(t *testing.T) {
 		via[i] = origin
 	}
 	require.Error(t, check(newReq("https://api.projectdiscovery.io/"), via))
+
+	// a chain that leaves the host and comes back keeps the headers off: the
+	// third hop is checked against the hops before it, not only the first
+	other1, err := http.NewRequest(http.MethodPost, "https://other.example/hop", nil)
+	require.NoError(t, err)
+	back := newReq("https://old.api.projectdiscovery.io/any/path")
+	require.NoError(t, check(back, []*http.Request{origin, other1}))
+	require.Empty(t, back.Header.Get("X-Api-Key"))
+	require.Empty(t, back.Header.Get("X-Team-Id"))
 }
 
 func TestIsDomainOrSubdomain(t *testing.T) {
