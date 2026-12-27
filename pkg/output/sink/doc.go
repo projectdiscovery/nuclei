@@ -1,8 +1,8 @@
 // Package sink is the one place nuclei opens a file for scan output.
 //
 // A scan artifact is a file someone else reads later: the -o report, the trace
-// and error logs, a response store, a plan, a replay corpus, an exporter's
-// document. The sink owns what every writer would otherwise decide for itself.
+// and error logs, a response store, a plan and a replay corpus. The sink owns
+// what every writer would otherwise decide for itself.
 //
 // # Permissions
 //
@@ -18,10 +18,8 @@
 //
 //   - Replace writes the document to a temp file next to the destination and
 //     renames it into place on Commit, so a reader sees the previous document
-//     or the new one and never half of either. The whole-document reports
-//     (json, sarif, pdf and each markdown report) use it; the csv report and
-//     the markdown index stream instead, because a row is readable as soon as
-//     it is written.
+//     or the new one and never half of either. The plan file and the replay
+//     corpus use it: each is one document a run rewrites whole.
 //   - Stream truncates the file on Open and writes each record as it comes, so
 //     a report being followed while the scan runs is readable before it ends.
 //     -o uses it.

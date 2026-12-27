@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net"
@@ -129,8 +130,10 @@ type Runner struct {
 	// RunEnumeration because the signal handler exits through Close, which
 	// skips that function's defers: a corpus left in Replace mode's temp file
 	// is a corpus the scan never wrote.
-	recorderMu sync.Mutex
-	recorder   *replay.Recorder
+	recorderMu   sync.Mutex
+	recorder     *replay.Recorder
+	recorderOnce sync.Once
+	recorderErr  error
 
 	// closeOnce makes Close run once: the scan's own exit and the signal
 	// handler both end there, and whichever runs first closes the files.
@@ -160,17 +163,21 @@ func (r *Runner) setRecorder(recorder *replay.Recorder) {
 	r.recorder = recorder
 }
 
-// closeRecorder commits the replay corpus once and reports what went wrong.
+// closeRecorder commits the replay corpus once and reports what went wrong. A
+// second caller waits for the close the first one started instead of finding
+// the recorder detached and returning before the commit landed.
 func (r *Runner) closeRecorder() error {
-	r.recorderMu.Lock()
-	recorder := r.recorder
-	r.recorder = nil
-	r.recorderMu.Unlock()
+	r.recorderOnce.Do(func() {
+		r.recorderMu.Lock()
+		recorder := r.recorder
+		r.recorder = nil
+		r.recorderMu.Unlock()
 
-	if recorder == nil {
-		return nil
-	}
-	return recorder.Close()
+		if recorder != nil {
+			r.recorderErr = recorder.Close()
+		}
+	})
+	return r.recorderErr
 }
 
 // New creates a new client for running the enumeration process.
@@ -492,6 +499,9 @@ func New(options *types.Options) (*Runner, error) {
 		opts.ServerURL = options.InteractshURL
 	}
 	opts.Authorization = options.InteractshToken
+	opts.FeedPath = options.InteractshFeed
+	opts.CorrelationID = options.InteractshCorrelationID
+	opts.Domain = options.InteractshDomain
 	opts.CacheSize = options.InteractionsCacheSize
 	opts.Eviction = time.Duration(options.InteractionsEviction) * time.Second
 	opts.CooldownPeriod = time.Duration(options.InteractionsCoolDownPeriod) * time.Second
@@ -657,8 +667,10 @@ func (r *Runner) close() error {
 	// The replay corpus is written by the scan's own goroutines, so it is
 	// finished here too: a signal handler that reaches Close must not leave it
 	// in the temp file Replace mode writes.
+	var recorderErr error
 	if err := r.closeRecorder(); err != nil {
 		r.Logger.Error().Msgf("Could not write %s: %s", r.options.StoreEvents, err)
+		recorderErr = err
 	}
 
 	// The artifacts go last. Everything that hands out results is stopped
@@ -677,7 +689,9 @@ func (r *Runner) close() error {
 	//this is no-op unless nuclei is built with stats build tag
 	events.Close()
 
-	return artifactErr
+	// A corpus that was not published is a lost artifact like a report that was
+	// not written, so its failure belongs in the close result too.
+	return stderrors.Join(recorderErr, artifactErr)
 }
 
 // setupPDCPUpload sets up the PDCP upload writer
