@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	yaml "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -80,6 +81,13 @@ func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) er
 	if len(template.Workflows) > 0 {
 		// signing workflows is not supported at least yet
 		return ErrNotATemplate
+	}
+	// A template whose content comes from an include cannot be signed into
+	// something that loads: the digest covers the file as written, an included
+	// file is not part of it, and the loader refuses a signed template that
+	// carries a directive because the included content was never signed.
+	if yaml.HasIncludeDirective(bin) {
+		return errkit.Newf("template %s carries include directives and cannot be signed: the included content is not part of the signed bytes, so the signed template would be rejected when it is loaded", templatePath)
 	}
 	if !template.Verified {
 		_, content := signer.ExtractSignatureAndContent(bin)

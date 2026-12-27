@@ -143,3 +143,29 @@ http:
 	_, err := VerifyTemplateSignature(path)
 	require.NoError(t, err)
 }
+
+// TestSignTemplateRefusesAnIncludeDirective guards signing a template whose
+// content comes from an include: the included file is not part of the signed
+// bytes, so the signed file would be rejected when it is loaded. The file is left
+// as it was rather than written with a digest that makes it unloadable.
+func TestSignTemplateRefusesAnIncludeDirective(t *testing.T) {
+	initOnce()
+
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(child, []byte("  users:\n    - admin\n"), 0o600))
+
+	path := filepath.Join(dir, "signed-include.yaml")
+	source := "id: signed-include\ninfo:\n  name: signed include\n  author: test\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{users}}\"\n    payloads:\n      # !include:" + child + "\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	templateSigner, err := signer.NewTemplateSignerFromFiles("signer/testdata/ci.crt", "signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+
+	err = SignTemplate(templateSigner, path)
+	require.ErrorContains(t, err, "cannot be signed")
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, source, string(after), "the refused template was written anyway")
+}
