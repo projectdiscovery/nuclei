@@ -42,7 +42,8 @@ type Request struct {
 	// description: |
 	//   Class is the class of the DNS request.
 	//
-	//   Usually it's enough to just leave it as INET.
+	//   Usually it's enough to just leave it as INET. The first four classes can
+	//   also be written with their two-letter mnemonic: IN, CS, CH and HS.
 	// values:
 	//   - "inet"
 	//   - "csnet"
@@ -50,6 +51,10 @@ type Request struct {
 	//   - "hesiod"
 	//   - "none"
 	//   - "any"
+	//   - "IN"
+	//   - "CS"
+	//   - "CH"
+	//   - "HS"
 	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any,enum=IN,enum=CS,enum=CH,enum=HS"`
 	// description: |
 	//   Retries is the number of retries for the DNS request
