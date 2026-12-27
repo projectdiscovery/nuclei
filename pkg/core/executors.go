@@ -611,7 +611,7 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 
 	switch template.Type() {
 	case types.WorkflowProtocol:
-		return e.executeWorkflow(scanCtx, template.CompiledWorkflow), nil
+		return e.executeWorkflowWithError(scanCtx, template.CompiledWorkflow)
 	default:
 		if e.Callback != nil {
 			results, execErr := template.Executer.ExecuteWithResults(scanCtx)
