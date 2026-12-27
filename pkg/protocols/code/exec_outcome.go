@@ -1,6 +1,9 @@
 package code
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // execResult is what a worker produced, sent once it returns.
 type execResult[T any] struct {
@@ -8,13 +11,19 @@ type execResult[T any] struct {
 	err   error
 }
 
-// execFuncWithOutcome runs fn and reports whether fn's result is what it
-// returned, rather than the context's error.
+// execFuncWithOutcome runs fn and reports whether fn's result is the run's
+// answer, rather than the run being stopped before it produced one.
 //
 // The outcome cannot be read from the context afterwards: a worker that returns
 // its result as the deadline expires leaves ctx.Err() non-nil, and the caller
 // then cannot tell a finished run from one the deadline stopped. A result that
-// is already there when the context is done is the run's result.
+// is already there when the context is done is the run's result, and a result
+// that carries the interruption itself, which is what an engine returns when its
+// command is killed, is a stopped run: the output it carries is partial.
+//
+// fn must not cancel the context it is given: a cancellation from inside the
+// worker is the run stopping itself, and the helper reports it as a stop unless
+// the result arrived first.
 func execFuncWithOutcome[T any](ctx context.Context, fn func() (T, error)) (T, error, bool) {
 	results := make(chan execResult[T], 1)
 	go func() {
@@ -22,23 +31,38 @@ func execFuncWithOutcome[T any](ctx context.Context, fn func() (T, error)) (T, e
 		results <- execResult[T]{value: value, err: err}
 	}()
 
-	var zero T
+	result, produced := awaitOutcome(ctx, results)
+	if !produced {
+		var zero T
+		return zero, ctx.Err(), false
+	}
+	if interrupted(result.err) {
+		var zero T
+		return zero, result.err, false
+	}
+	return result.value, result.err, true
+}
+
+// awaitOutcome waits for the worker's result or for the context to be done, and
+// reports whether a result was produced. A result that has already arrived when
+// the context is done is the run's result.
+func awaitOutcome[T any](ctx context.Context, results <-chan execResult[T]) (execResult[T], bool) {
 	select {
 	case result := <-results:
-		return result.value, result.err, true
+		return result, true
 	case <-ctx.Done():
-		return outcomeWhenDone(ctx, results, zero)
+		select {
+		case result := <-results:
+			return result, true
+		default:
+			return execResult[T]{}, false
+		}
 	}
 }
 
-// outcomeWhenDone decides a run whose context was done while its worker was
-// running: a result that has already arrived is the run's result, and a worker
-// that has not produced one was stopped by the context.
-func outcomeWhenDone[T any](ctx context.Context, results <-chan execResult[T], zero T) (T, error, bool) {
-	select {
-	case result := <-results:
-		return result.value, result.err, true
-	default:
-		return zero, ctx.Err(), false
-	}
+// interrupted reports whether err is the run being stopped rather than the
+// script failing on its own: an engine whose command is killed returns the
+// context's error, and the output it carries is partial.
+func interrupted(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
