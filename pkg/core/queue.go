@@ -22,10 +22,6 @@ const queueResumeID = "@queue"
 // workers and per-host cap.
 const (
 	queueClassDefault = iota
-	// queueClassUngated holds the templates whose protocols never report an
-	// answer to the per-host limit (dns, file, code, whois), so the limit
-	// would keep them at its starting value for the whole scan
-	queueClassUngated
 	queueClassHeadless
 	queueClassCount
 )
@@ -63,13 +59,14 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	results := &atomic.Bool{}
 
 	var classes [queueClassCount][]*templates.Template
+	// ungated marks the default templates the per-host limit doesn't hold
+	var ungated []bool
 	for _, tpl := range templatesList {
 		class := queueClassDefault
-		switch tpl.Type() {
-		case types.HeadlessProtocol:
+		if tpl.Type() == types.HeadlessProtocol {
 			class = queueClassHeadless
-		case types.DNSProtocol, types.FileProtocol, types.CodeProtocol, types.WHOISProtocol, types.OfflineHTTPProtocol:
-			class = queueClassUngated
+		} else {
+			ungated = append(ungated, queueUngated(tpl, e.options.OfflineHTTP))
 		}
 		classes[class] = append(classes[class], tpl)
 	}
@@ -79,12 +76,6 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	config := scheduler.Config{Classes: []scheduler.ClassConfig{
 		queueClassDefault: {
 			Templates: len(classes[queueClassDefault]),
-			Workers:   threads * max(1, e.options.BulkSize),
-			HostCap:   threads,
-		},
-		// these never report an answer, so they keep the fixed cap
-		queueClassUngated: {
-			Templates: len(classes[queueClassUngated]),
 			Workers:   threads * max(1, e.options.BulkSize),
 			HostCap:   threads,
 		},
@@ -102,6 +93,9 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	if e.executerOpts != nil && e.executerOpts.QueueHostLimit != nil {
 		limit = e.executerOpts.QueueHostLimit
 		config.Classes[queueClassDefault].Gate = limit
+		// templates that never report an answer would stay at the limit's
+		// starting value, so they keep the fixed cap
+		config.Classes[queueClassDefault].Ungated = func(template int) bool { return ungated[template] }
 	}
 	sched, err := scheduler.New[*queueTarget](config)
 	if err != nil {
@@ -234,6 +228,21 @@ func (e *Engine) runQueueItem(ctx context.Context, template *templates.Template,
 		e.options.Logger.Warning().Msgf("[%s] Could not execute step on %s: %s\n", template.ID, value.Input, err)
 	}
 	results.CompareAndSwap(false, match)
+}
+
+// queueUngated reports whether every request of tpl is of a protocol that
+// never reports an answer to the per-host limit: dns, file, code, whois, or
+// http read from files with -passive.
+func queueUngated(tpl *templates.Template, offlineHTTP bool) bool {
+	if tpl.HasHTTPRequest() && !offlineHTTP {
+		return false
+	}
+	if tpl.HasHeadlessRequest() || tpl.HasNetworkRequest() || tpl.HasSSLRequest() ||
+		tpl.HasWebsocketRequest() || tpl.HasJavascriptRequest() || tpl.HasWorkflows() {
+		return false
+	}
+	return tpl.HasDNSRequest() || tpl.HasFileRequest() || tpl.HasCodeRequest() ||
+		tpl.HasWHOISRequest() || tpl.HasHTTPRequest()
 }
 
 // queueHostKey returns the host a target's per-host cap applies to: the

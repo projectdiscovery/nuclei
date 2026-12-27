@@ -8,10 +8,14 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/code"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/file"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/whois"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/scanstrategy"
@@ -261,9 +265,46 @@ func (c *concurrentExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.Re
 }
 
 // Templates of protocols that never report an answer to the per-host limit
-// (file here) run up to -c at a time on a host, not at the limit's starting
-// value of 2 for the whole scan.
+// run up to -c at a time on a host, not at the limit's starting value of 2
+// for the whole scan.
 func TestQueueUnreportingProtocolsKeepToTheFixedCap(t *testing.T) {
+	tests := []struct {
+		name    string
+		offline bool
+		set     func(*templates.Template)
+	}{
+		{name: "file", set: func(tpl *templates.Template) { tpl.RequestsFile = []*file.Request{{}} }},
+		{name: "dns", set: func(tpl *templates.Template) { tpl.RequestsDNS = []*dns.Request{{}} }},
+		{name: "code", set: func(tpl *templates.Template) { tpl.RequestsCode = []*code.Request{{}} }},
+		{name: "whois", set: func(tpl *templates.Template) { tpl.RequestsWHOIS = []*whois.Request{{}} }},
+		{name: "offline http", offline: true, set: func(tpl *templates.Template) { tpl.RequestsHTTP = []*http.Request{{}} }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, _ := newTaskEngine(scanstrategy.Queue, nil, nil, nil)
+			engine.options.TemplateThreads = 4
+			engine.options.OfflineHTTP = test.offline
+			engine.executerOpts.QueueHostLimit = hostlimit.ForOptions(engine.options)
+			require.NotNil(t, engine.executerOpts.QueueHostLimit)
+
+			executer := &concurrentExecuter{want: 4}
+			list := make([]*templates.Template, 4)
+			for i := range list {
+				//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+				list[i] = &templates.Template{
+					ID: string(rune('a' + i)), Path: string(rune('a' + i)), TotalRequests: 1, Executer: executer,
+				}
+				test.set(list[i])
+			}
+			<-runQueueScan(t.Context(), engine, list, targetsOf("/tmp/a.txt"))
+			assert.Equal(t, int32(4), executer.peak.Load(), "%s templates on one target ran at once", test.name)
+		})
+	}
+}
+
+// A template with a request that reports its answers stays under the
+// per-host limit, even when its first protocol is dns.
+func TestQueueMixedTemplatesStayGated(t *testing.T) {
 	engine, _ := newTaskEngine(scanstrategy.Queue, nil, nil, nil)
 	engine.options.TemplateThreads = 4
 	engine.executerOpts.QueueHostLimit = hostlimit.ForOptions(engine.options)
@@ -274,10 +315,35 @@ func TestQueueUnreportingProtocolsKeepToTheFixedCap(t *testing.T) {
 	for i := range list {
 		//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
 		list[i] = &templates.Template{
-			ID: string(rune('a' + i)), Path: string(rune('a' + i)), TotalRequests: 1, Executer: executer,
-			RequestsFile: []*file.Request{{}},
+			ID: string(rune('a' + i)), Path: string(rune('a' + i)), TotalRequests: 2, Executer: executer,
+			RequestsDNS: []*dns.Request{{}}, RequestsHTTP: []*http.Request{{}},
 		}
 	}
-	<-runQueueScan(t.Context(), engine, list, targetsOf("/tmp/a.txt"))
-	assert.Equal(t, int32(4), executer.peak.Load(), "file templates on one target ran at once")
+	<-runQueueScan(t.Context(), engine, list, targetsOf("https://example.com"))
+	assert.Equal(t, int32(hostlimit.DefaultInitialLimit), executer.peak.Load(), "dns and http templates on a host that never answered")
+}
+
+// Templates the per-host limit doesn't hold share -c per host with the
+// others, so a mixed scan runs at most -c templates on a host.
+func TestQueueUngatedTemplatesShareTheHostCap(t *testing.T) {
+	engine, _ := newTaskEngine(scanstrategy.Queue, nil, nil, nil)
+	engine.options.TemplateThreads = 4
+	engine.executerOpts.QueueHostLimit = hostlimit.ForOptions(engine.options)
+	require.NotNil(t, engine.executerOpts.QueueHostLimit)
+
+	executer := &concurrentExecuter{want: 8}
+	list := make([]*templates.Template, 8)
+	for i := range list {
+		//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+		list[i] = &templates.Template{
+			ID: string(rune('a' + i)), Path: string(rune('a' + i)), TotalRequests: 1, Executer: executer,
+		}
+		if i < 4 {
+			list[i].RequestsDNS = []*dns.Request{{}}
+		} else {
+			list[i].RequestsHTTP = []*http.Request{{}}
+		}
+	}
+	<-runQueueScan(t.Context(), engine, list, targetsOf("https://example.com"))
+	assert.LessOrEqual(t, executer.peak.Load(), int32(4), "templates in flight on one host")
 }
