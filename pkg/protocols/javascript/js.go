@@ -128,7 +128,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		compiled.ExcludeMatchers = options.ExcludeMatchers
 		compiled.TemplateID = options.TemplateID
 		for _, matcher := range compiled.Matchers {
-			if matcher.Part == "" && matcher.Type.MatcherType != matchers.DSLMatcher {
+			if matcher.Part == "" && matcher.Type.MatcherType != matchers.DSLMatcher && matcher.Type.MatcherType != matchers.ErrorMatcher {
 				matcher.Part = "response"
 			}
 		}
@@ -872,6 +872,12 @@ func (request *Request) executeRequestWithPayloads(
 		},
 	)
 	ticket.Release(hostlimit.Outcome{})
+	if requesterr.Cancelled(err) {
+		// a script that ended with its scan is not a failure to report: it is
+		// still a processed request, but it makes no event for a matcher
+		request.options.Progress.IncrementRequests()
+		return err
+	}
 	if err != nil {
 		// shouldn't fail even if it returned error instead create a failure event
 		results = compiler.ExecuteResult{"success": false, "error": err.Error()}
