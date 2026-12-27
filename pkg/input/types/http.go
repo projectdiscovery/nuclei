@@ -507,11 +507,15 @@ func escapeRawPath(s string) string {
 	b.Grow(len(s))
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '%' && !(i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2])) {
+		if c == '%' {
+			if i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+				b.WriteByte(c)
+				continue
+			}
 			b.WriteString("%25")
 			continue
 		}
-		if c == '%' || canCarry(c) {
+		if canCarry(c) {
 			b.WriteByte(c)
 			continue
 		}
