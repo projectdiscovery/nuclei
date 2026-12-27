@@ -1282,14 +1282,18 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 		return nil, fmt.Errorf("read resume file %s: %w", path, err)
 	}
 
+	// An empty file is checked before the decode: json.Unmarshal fails on it
+	// first, so a checkpoint a version interrupted right after truncating it was
+	// reported as one this version did not write, which is not what happened to
+	// it. "null" decodes into the empty checkpoint without an error, and would
+	// restart the scan from the beginning with nothing said about it.
+	if checkpoint := bytes.TrimSpace(file); len(checkpoint) == 0 || bytes.Equal(checkpoint, []byte("null")) {
+		return nil, fmt.Errorf("resume file %s is empty, so it holds no progress to resume from", path)
+	}
+
 	resumeCfg := types.NewResumeCfg()
 	if err := json.Unmarshal(file, resumeCfg); err != nil {
 		return nil, fmt.Errorf("decode resume file %s, which is not a checkpoint this version wrote: %w", path, err)
-	}
-	// "null" decodes into the empty checkpoint without an error, which would
-	// restart the scan from the beginning with nothing said about it
-	if checkpoint := bytes.TrimSpace(file); len(checkpoint) == 0 || bytes.Equal(checkpoint, []byte("null")) {
-		return nil, fmt.Errorf("resume file %s is empty, so it holds no progress to resume from", path)
 	}
 
 	// The positions in the file are indexes into the list it was written for, and

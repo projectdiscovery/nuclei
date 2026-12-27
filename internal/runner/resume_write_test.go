@@ -586,3 +586,20 @@ func TestSaveResumeConfigKeepsTheSyncedTempWhenNoCopyCanBeSaved(t *testing.T) {
 	require.NoError(t, readErr, "the temporary file the error names is gone: %v", err)
 	require.Contains(t, string(saved), "resumeFrom", "the kept temporary file is not the new progress")
 }
+
+// TestLoadResumeCfgReportsAnEmptyCheckpointAsEmpty guards the message a zero-byte
+// checkpoint produces. A version interrupted right after truncating it leaves one
+// behind, and the decode fails on it first, so the file was reported as one this
+// version did not write rather than as the empty one it is.
+func TestLoadResumeCfgReportsAnEmptyCheckpointAsEmpty(t *testing.T) {
+	dir := t.TempDir()
+
+	for name, content := range map[string]string{"empty.cfg": "", "null.cfg": "null\n"} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+		_, err := loadResumeCfg(path)
+		require.ErrorContains(t, err, "is empty, so it holds no progress to resume from", name)
+		require.NotContains(t, err.Error(), "not a checkpoint this version wrote", name)
+	}
+}
