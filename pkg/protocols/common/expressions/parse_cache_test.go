@@ -2,9 +2,12 @@ package expressions
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
@@ -125,5 +128,37 @@ func BenchmarkEvaluateRepeatedRequestTemplate(b *testing.B) {
 		if err != nil || got == "" {
 			b.Fatalf("unexpected result %q: %v", got, err)
 		}
+	}
+}
+
+// TestCompileExpressionDoesNotRetainTheRequestBuffer guards the cache's
+// retention: a marker cut out of a request buffer shares that buffer's storage,
+// and the cache keeps the key and the parsed expression for the life of the
+// process, so caching the marker as it arrives would pin the whole request.
+func TestCompileExpressionDoesNotRetainTheRequestBuffer(t *testing.T) {
+	freed := make(chan struct{})
+
+	func() {
+		buf := make([]byte, 1<<16)
+		const expr = "abc + def"
+		copy(buf, expr)
+		marker := unsafe.String(&buf[0], len(expr))
+
+		_, err := compileExpression(marker)
+		require.NoError(t, err)
+
+		runtime.SetFinalizer(&buf[0], func(*byte) { close(freed) })
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-freed:
+			return
+		case <-deadline:
+			t.Fatal("the cached parse kept the request buffer alive")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -85,6 +85,13 @@ func compileExpression(source string) (*govaluate.EvaluableExpression, error) {
 		}
 	}
 
+	// The caller's source is usually a slice of a larger request buffer, and the
+	// cache keeps the key and the parsed expression for the life of the process,
+	// so a copy is kept instead of the whole buffer.
+	if cacheable {
+		source = cloneForCache(source)
+	}
+
 	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(source, dsl.HelperFunctions)
 	if err != nil {
 		if cacheable && !mayNameHelper(source) {
@@ -99,6 +106,14 @@ func compileExpression(source string) (*govaluate.EvaluableExpression, error) {
 	}
 
 	return compiled, nil
+}
+
+// cloneForCache copies a source that is about to be stored. A short marker cut
+// out of a large request keeps that request's whole buffer alive through the
+// substring, and the cache would hold it for the life of the process.
+//go:noinline
+func cloneForCache(source string) string {
+	return strings.Clone(source)
 }
 
 // mayNameHelper reports whether source contains a call, and so can name a
