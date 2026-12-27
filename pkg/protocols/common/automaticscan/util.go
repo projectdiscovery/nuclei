@@ -8,6 +8,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
@@ -56,9 +57,9 @@ func LoadTemplatesWithTags(opts Options, templateDirs []string, tags []string, l
 
 	if !opts.ExecuterOpts.Options.DisableClustering {
 		// cluster and reduce requests
-		totalReqBeforeCluster := getRequestCount(finalTemplates) * int(opts.Target.Count())
+		totalReqBeforeCluster := utils.SaturatingMulInt(getRequestCount(finalTemplates), int(opts.Target.Count()))
 		finalTemplates, clusterCount, _ := templates.ClusterTemplates(finalTemplates, opts.ExecuterOpts)
-		totalReqAfterClustering := getRequestCount(finalTemplates) * int(opts.Target.Count())
+		totalReqAfterClustering := utils.SaturatingMulInt(getRequestCount(finalTemplates), int(opts.Target.Count()))
 		if totalReqAfterClustering < totalReqBeforeCluster && logInfo {
 			opts.ExecuterOpts.Logger.Info().Msgf("Automatic scan tech-detect: Templates clustered: %d (Reduced %d Requests)", clusterCount, totalReqBeforeCluster-totalReqAfterClustering)
 		}
@@ -86,7 +87,7 @@ func getRequestCount(templates []*templates.Template) int {
 		if len(template.Workflows) > 0 {
 			continue
 		}
-		count += template.TotalRequests
+		count = utils.SaturatingAddInt(count, template.TotalRequests)
 	}
 	return count
 }

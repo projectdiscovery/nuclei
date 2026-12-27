@@ -26,6 +26,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/useragent"
@@ -128,7 +129,7 @@ func (s *Service) Close() bool {
 func (s *Service) Execute(ctx context.Context) error {
 	gologger.Info().Msgf("Executing Automatic scan on %d target[s]", s.target.Count())
 	if s.opts.Progress != nil {
-		s.opts.Progress.AddToTotal(int64(getRequestCount(s.techTemplates)) * s.target.Count())
+		s.opts.Progress.AddToTotal(utils.SaturatingMulInt64(int64(getRequestCount(s.techTemplates)), s.target.Count()))
 	}
 	// setup host concurrency
 	// syncutil.New rejects a size below 1, so a -bs below 1 scans one host at a time.
