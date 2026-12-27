@@ -28,7 +28,7 @@ export class Buffer {
     * buffer.Write([1, 2, 3]);
     * ```
     */
-    public Write(data: Uint8Array): Buffer {
+    public Write(data: any): Buffer {
         return this;
     }
     

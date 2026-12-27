@@ -59,3 +59,59 @@ func TestWhoisCountsSuccessfulRequest(t *testing.T) {
 	require.Equal(t, uint64(1), progress.requests.Load(), "a completed lookup must be counted as a request")
 	require.Equal(t, int64(0), progress.errors.Load())
 }
+
+// A lookup the server failed is a failed request: the scan counters and the
+// request log have to say so instead of the query disappearing from both.
+func TestWhoisCountsFailedRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-progress-failure"})
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+
+	request := &Request{ID: "whois-progress-failure", Query: "example.com", Server: server.URL}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "example.com")
+	require.Error(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 1, progress.requests.Load(), "a failed lookup must be counted as a request")
+	require.EqualValues(t, 1, progress.errors.Load(), "a failed lookup must be counted as an error")
+}
+
+// A cancelled scan sends nothing and reports the cancellation, not a failure.
+func TestWhoisDoesNotQueryWhenCancelled(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-cancelled"})
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+
+	request := &Request{ID: "whois-cancelled", Query: "example.com", Server: server.URL}
+	require.NoError(t, request.Compile(executerOpts))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	input := contextargs.NewWithInput(ctx, "example.com")
+	require.ErrorIs(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}), context.Canceled)
+
+	require.Zero(t, hits.Load(), "a cancelled scan still queried the server")
+	require.EqualValues(t, 0, progress.errors.Load(), "a cancellation is not a failed request")
+}

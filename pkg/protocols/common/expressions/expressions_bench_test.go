@@ -3,6 +3,7 @@ package expressions
 import (
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
@@ -10,10 +11,10 @@ func BenchmarkEvaluatePureDSL(b *testing.B) {
 	values := map[string]interface{}{"name": "EXAMPLE"}
 	for _, item := range []struct {
 		name    string
-		options *types.Options
+		options *dsl.EvalContext
 	}{
 		{name: "without scan options"},
-		{name: "with scan options", options: &types.Options{RestrictLocalNetworkAccess: true}},
+		{name: "with scan options", options: &dsl.EvalContext{Options: &types.Options{RestrictLocalNetworkAccess: true}}},
 	} {
 		b.Run(item.name, func(b *testing.B) {
 			b.ReportAllocs()

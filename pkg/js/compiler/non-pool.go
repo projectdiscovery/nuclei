@@ -28,7 +28,7 @@ func executeWithoutPooling(ctx context.Context, p *goja.Program, args *ExecuteAr
 	ctx, cancel := executionTimeout(ctx, opts)
 	defer cancel()
 
-	runtime := createNewRuntime()
+	runtime := createNewUnpooledRuntime()
 	session := newSession(sessionConfig{
 		ctx:                  ctx,
 		runtime:              runtime,

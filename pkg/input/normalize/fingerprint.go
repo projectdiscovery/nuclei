@@ -21,9 +21,8 @@ const (
 )
 
 var (
-	numericSegment = regexp.MustCompile(`^\d+$`)
-	uuidSegment    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	hashSegment    = regexp.MustCompile(`(?i)^[0-9a-f]{16,}$`)
+	uuidSegment = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hashSegment = regexp.MustCompile(`(?i)^[0-9a-f]{16,}$`)
 	// a date split across path positions is already caught as numeric segments
 	dateSegment = regexp.MustCompile(`^\d{4}-\d{2}(-\d{2})?$`)
 )
@@ -34,7 +33,7 @@ func classifySegment(segment string) string {
 	switch {
 	case segment == "":
 		return segment
-	case numericSegment.MatchString(segment):
+	case isAllDigits(segment):
 		return placeholderNum
 	case uuidSegment.MatchString(segment):
 		return placeholderUUID

@@ -42,6 +42,7 @@ func TestExtractXPathSkipsEmptyResults(t *testing.T) {
 	})
 	t.Run("xpath attribute-node results are extractions", func(t *testing.T) {
 		e := compile(t, "//a/@href", "href")
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractHTML(`<html><a href="">x</a></html>`))
 		require.Equal(t, map[string]struct{}{"/p": {}}, e.ExtractHTML(`<html><a href="/p">x</a></html>`))
 		e = compile(t, "//item/@id", "id")
 		require.Equal(t, map[string]struct{}{"7": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item id="7"/></r>`))

@@ -114,6 +114,26 @@ func ResolveOverride(ctx context.Context, hostname string) string {
 	return ip
 }
 
+// ReplaceValues drops every key in drop, then sets every value in values, so a
+// key that is in both keeps its new value.
+func (ctx *Context) ReplaceValues(values map[string]interface{}, drop []string) {
+	ctx.args.Lock()
+	for _, key := range drop {
+		delete(ctx.args.Map, key)
+	}
+	for key, value := range values {
+		ctx.args.Map[key] = value
+	}
+	ctx.args.Unlock()
+
+	for _, key := range drop {
+		ctx.clearTemplateVariable(key)
+	}
+	for key := range values {
+		ctx.clearTemplateVariable(key)
+	}
+}
+
 // Set the specific key-value pair
 func (ctx *Context) Set(key string, value interface{}) {
 	_ = ctx.args.Set(key, value)
@@ -184,7 +204,7 @@ func (ctx *Context) UseNetworkPort(port string, excludePorts string) error {
 		// if template does not contain port, do nothing
 		return nil
 	}
-	target, err := urlutil.Parse(ctx.MetaInput.Input)
+	target, err := parseTarget(ctx.MetaInput.Input)
 	if err != nil {
 		return err
 	}
@@ -231,7 +251,7 @@ func rawInputHost(input string) string {
 // Port returns the port of the target. A portless http or https input takes the
 // port its scheme implies, matching MetaInput.Port.
 func (ctx *Context) Port() string {
-	target, err := urlutil.Parse(ctx.MetaInput.Input)
+	target, err := parseTarget(ctx.MetaInput.Input)
 	if err != nil {
 		return ""
 	}
@@ -381,7 +401,7 @@ func copyIfOutdated(ctx *Context, url string, fillScheme bool) *Context {
 		newctx.MetaInput.Input = url
 		return newctx
 	}
-	orig, _ := urlutil.Parse(ctx.MetaInput.Input)
+	orig, _ := parseTarget(ctx.MetaInput.Input)
 	newURL, _ := urlutil.Parse(url)
 
 	if orig == nil || newURL == nil {

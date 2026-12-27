@@ -27,10 +27,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
@@ -240,6 +242,10 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	scope := request.options.NewVariablesScope(variables)
 
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
@@ -248,6 +254,9 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// add template ctx variables to varMap
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		variables = generators.MergeMaps(variables, metadata, variablesMap)
 	}
 
 	variables = generators.MergeMaps(variablesMap, variables, request.options.Constants)
@@ -392,7 +401,7 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         payloads,
 				Values:       generators.MergeMaps(variables, value, payloads),
@@ -479,11 +488,34 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		return errors.Wrap(err, "could not take rate limit")
 	}
 
+	// One stream slot per connection, held until the connection closes. Only
+	// a failed dial counts as strain: a banner read that times out on a port
+	// running another service is expected, not overload.
+	ticket, admitErr := request.options.StreamLimit.Acquire(input.Context(), actualAddress)
+	if admitErr != nil {
+		return errors.Wrap(admitErr, "could not admit request")
+	}
+	var dialErr error
+	// dialed reports that the dial below actually ran: a request skipped before
+	// it never reached the endpoint, so it says nothing about the endpoint.
+	var dialed bool
+	defer func() {
+		ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr), Refused: hostlimit.IsRefused(dialErr), Answered: dialed && dialErr == nil})
+	}()
+	if request.isUnresponsiveAddress(updatedTarget) {
+		// A skip is a processed request, not an error.
+		request.options.Progress.IncrementRequests()
+
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+
+	dialed = true
 	if shouldUseTLS {
 		conn, err = request.dialer.DialTLS(input.Context(), "tcp", actualAddress)
 	} else {
 		conn, err = request.dialer.Dial(input.Context(), "tcp", actualAddress)
 	}
+	dialErr = err
 	// DialTLS fails the handshake after TCP has connected. Backoff follows the
 	// TCP result; the request still returns the handshake error.
 	request.options.HostBackoffObserveDial(actualAddress, tcpDialError(err))
@@ -512,9 +544,38 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	inputEvents := make(map[string]interface{})
 	var stepDurations []time.Duration
 
-	for _, input := range request.Inputs {
+	scanContext := input.Context()
+	var (
+		cancelErr    error
+		inFlightRead bool
+	)
+	for step, input := range request.Inputs {
+		// A cancelled scan stops between the steps of the request. The step in
+		// flight is allowed to finish, because it has already been sent, but
+		// the steps after it are not started: each of them would wait out the
+		// read timeout of a scan that is already over.
+		//
+		// The final read after this loop belongs to that step in flight, not to
+		// a step of its own: it reads the response to data that has already
+		// been sent, and a matcher reads those bytes, so it is not skipped
+		// here. A one-step request therefore still waits out the read timeout
+		// once when the scan is cancelled, which is the same bound the step in
+		// flight already has.
+		//
+		// The steps already answered still go to the matchers below, as they
+		// did before the check, and the request then reports the cancellation.
+		if err := scanContext.Err(); err != nil {
+			if step == 0 {
+				// nothing was sent: a skipped request is a processed request, not a failure.
+				request.options.Progress.IncrementRequests()
+				return err
+			}
+			cancelErr = err
+			inFlightRead = request.Inputs[step-1].Read > 0
+			break
+		}
 		result, err := render.Render(render.Input{
-			Options:      request.options.GetOptions(),
+			EvalContext:  request.options.EvalContext(),
 			Text:         input.Data,
 			Values:       interimValues,
 			Interactsh:   request.options.Interactsh,
@@ -532,10 +593,9 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		interactshURLs = result.InteractURLs
 
 		if err := expressions.ContainsUnresolvedVariables(data); err != nil {
-			gologger.Warning().Msgf("[%s] Could not make network request for %s: %v\n", request.options.TemplateID, actualAddress, err)
+			unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, actualAddress, err)
 			// Unresolved variables are a skip, not an error, as in http.
 			request.options.Progress.IncrementRequests()
-
 			return nil
 		}
 
@@ -557,8 +617,14 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		}
 
 		if input.Read > 0 {
-			buffer, err := ConnReadNWithTimeout(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
+			buffer, err := readExactly(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
+				// A read that ends on a cancelled scan is the cancellation, not a
+				// failed request of a scan that is already over.
+				if ctxErr := scanContext.Err(); ctxErr != nil {
+					request.options.Progress.IncrementRequests()
+					return ctxErr
+				}
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
 			}
@@ -609,12 +675,19 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		bufferSize = -1
 	}
 
-	final, readErr := ConnReadNWithTimeout(conn, int64(bufferSize), request.options.Options.GetTimeouts().TcpReadTimeout)
-	if readErr != nil {
-		// The final read is optional (#4737), so its end is not an error. It
-		// writes no trace entry: that would put an error in -elog and in the
-		// -hps error table for a request that may have matched.
-		gologger.Verbose().Msgf("could not read more data from %s: %s", actualAddress, readErr)
+	// A step in flight that read its own answer has nothing left for the final
+	// read once the scan is cancelled; one that reads nothing gets its answer
+	// here.
+	var final []byte
+	if cancelErr == nil || !inFlightRead {
+		var readErr error
+		final, readErr = ConnReadNWithTimeout(conn, int64(bufferSize), request.options.Options.GetTimeouts().TcpReadTimeout)
+		if readErr != nil {
+			// The final read is optional (#4737), so its end is not an error. It
+			// writes no trace entry: that would put an error in -elog and in the
+			// -hps error table for a request that may have matched.
+			gologger.Verbose().Msgf("could not read more data from %s: %s", actualAddress, readErr)
+		}
 	}
 	responseBuilder.Write(final)
 
@@ -663,7 +736,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 
 	dumpResponse(event, request, response, actualAddress, address)
 
-	return nil
+	return cancelErr
 }
 
 func addDurationFields(event output.InternalEvent, durations []time.Duration) {
@@ -748,6 +821,65 @@ func getAddress(toTest string) (string, error) {
 	return toTest, nil
 }
 
+// readSegmentIdleTimeout is how long a step waits for a further segment once the
+// prompt has started to arrive. A reply shorter than the read is an upper bound
+// reached, so the wait for more of it is short rather than the step's timeout.
+const readSegmentIdleTimeout = 250 * time.Millisecond
+
+// readExactly reads n bytes of a step's prompt, waiting for the segments it
+// arrives in. A step that asks for n bytes means n bytes: one Read returns only
+// what one segment carried, so a server that writes its prompt in two pieces
+// would otherwise leave the next step matching against the first half.
+func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
+	// Compile rejects a larger read; this guards direct callers.
+	if n > maxReadSize {
+		return nil, fmt.Errorf("invalid read %d: maximum is %d bytes", n, maxReadSize)
+	}
+
+	buffer := make([]byte, 0, n)
+	// The step's deadline is absolute: a later idle window may shorten a wait
+	// but must never push the step past the timeout the template set.
+	deadline := time.Now().Add(timeout)
+	_ = conn.SetDeadline(deadline)
+	defer func() {
+		_ = conn.SetDeadline(time.Time{})
+	}()
+
+	chunk := make([]byte, n)
+	for int64(len(buffer)) < n {
+		// The first read waits the step's whole timeout, because the peer may still
+		// be answering. A later one waits only a short idle window: a reply shorter
+		// than the step asked for has already arrived, and holding the step for the
+		// full timeout would make every such template wait for nothing.
+		if len(buffer) > 0 && timeout > readSegmentIdleTimeout {
+			idle := time.Now().Add(readSegmentIdleTimeout)
+			if idle.After(deadline) {
+				idle = deadline
+			}
+			_ = conn.SetReadDeadline(idle)
+		}
+
+		read, err := conn.Read(chunk[:n-int64(len(buffer))])
+		buffer = append(buffer, chunk[:read]...)
+		switch {
+		case err == nil:
+			if read == 0 {
+				return buffer, nil
+			}
+		case len(buffer) > 0:
+			// Any error with the prompt in hand returns the bytes: the peer said
+			// what it was going to say, and a reset or an idle window that closes
+			// after it ends the step's prompt. A failure with nothing read keeps
+			// its error.
+			return buffer, nil
+		default:
+			return nil, err
+		}
+	}
+
+	return buffer, nil
+}
+
 func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
 	switch n {
 	case -1:
@@ -755,6 +887,15 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 		return reader.ConnReadNWithTimeout(conn, -1, timeout)
 	case 0:
 		n = 4096 // default buffer size
+	}
+	// Compile rejects a read-size below -1, but this function is exported, so a
+	// negative size other than -1 (read all) is refused here instead of letting
+	// make panic on it.
+	if n < 0 {
+		return nil, fmt.Errorf("invalid read size %d", n)
+	}
+	if n > maxReadSize {
+		return nil, fmt.Errorf("invalid read size %d: maximum is %d bytes", n, maxReadSize)
 	}
 	b := make([]byte, n)
 	_ = conn.SetDeadline(time.Now().Add(timeout))

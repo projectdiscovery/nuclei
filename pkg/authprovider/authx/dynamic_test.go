@@ -754,6 +754,11 @@ func TestGetStrategies(t *testing.T) {
 
 	t.Run("returns nil without validate", func(t *testing.T) {
 		d := &Dynamic{
+			Secret: &Secret{
+				Type:    "Header",
+				Domains: []string{"example.com"},
+				Headers: []KV{{Key: "X-Token", Value: "{{token}}"}},
+			},
 			TemplatePath: "auth.yaml",
 			Variables:    []KV{{Key: "user", Value: "admin"}},
 		}
@@ -840,5 +845,99 @@ func TestGetDomainAndDomainRegex(t *testing.T) {
 		domains, regexes := d.GetDomainAndDomainRegex()
 		require.Nil(t, domains)
 		require.Nil(t, regexes)
+	})
+}
+
+func TestDynamicAuthStrategyScoping(t *testing.T) {
+	newDynamic := func(t *testing.T) *Dynamic {
+		t.Helper()
+		d := &Dynamic{
+			TemplatePath: "auth.yaml",
+			Variables:    []KV{{Key: "user", Value: "admin"}},
+			Secrets: []*Secret{
+				{
+					Type:    "Header",
+					Domains: []string{"a.com"},
+					Headers: []KV{{Key: "X-A", Value: "{{va}}"}},
+				},
+				{
+					Type:    "Header",
+					Domains: []string{"b.com"},
+					Headers: []KV{{Key: "X-B", Value: "{{vb}}"}},
+				},
+			},
+		}
+		require.NoError(t, d.Validate())
+		d.SetLazyFetchCallback(func(dynamic *Dynamic) error {
+			dynamic.Extracted = map[string]interface{}{"va": "val-a", "vb": "val-b"}
+			return nil
+		})
+		return d
+	}
+
+	t.Run("scoped strategy applies only target secret", func(t *testing.T) {
+		d := newDynamic(t)
+		strategy := &DynamicAuthStrategy{Dynamic: *d, Secret: d.Secrets[0]}
+
+		req, err := http.NewRequest(http.MethodGet, "https://a.com", nil)
+		require.NoError(t, err)
+		strategy.Apply(req)
+		require.Equal(t, "val-a", req.Header.Get("X-A"))
+		require.Empty(t, req.Header.Get("X-B"))
+	})
+
+	t.Run("unscoped strategy preserves backwards-compatible all-secrets behavior", func(t *testing.T) {
+		d := newDynamic(t)
+		strategy := &DynamicAuthStrategy{Dynamic: *d}
+
+		req, err := http.NewRequest(http.MethodGet, "https://a.com", nil)
+		require.NoError(t, err)
+		strategy.Apply(req)
+		require.Equal(t, "val-a", req.Header.Get("X-A"))
+		require.Equal(t, "val-b", req.Header.Get("X-B"))
+	})
+
+	t.Run("GetStrategyFor returns nil on nil secret or failed fetch", func(t *testing.T) {
+		d := &Dynamic{
+			TemplatePath: "auth.yaml",
+			Variables:    []KV{{Key: "user", Value: "admin"}},
+			Secrets: []*Secret{
+				{
+					Type:    "Header",
+					Domains: []string{"a.com"},
+					Headers: []KV{{Key: "X-A", Value: "{{va}}"}},
+				},
+			},
+		}
+		require.NoError(t, d.Validate())
+		var fetchCalls atomic.Int32
+		d.SetLazyFetchCallback(func(_ *Dynamic) error {
+			fetchCalls.Add(1)
+			return errors.New("boom")
+		})
+		require.Nil(t, d.GetStrategyFor(nil))
+		require.Equal(t, int32(0), fetchCalls.Load(), "nil secret must not trigger lazy fetch")
+		require.Nil(t, d.GetStrategyFor(d.Secrets[0]))
+		require.Equal(t, int32(1), fetchCalls.Load())
+	})
+
+	t.Run("GetStrategyFor returns nil without validate or on nil receiver", func(t *testing.T) {
+		d := &Dynamic{
+			TemplatePath: "auth.yaml",
+			Variables:    []KV{{Key: "user", Value: "admin"}},
+			Secrets: []*Secret{
+				{
+					Type:    "Header",
+					Domains: []string{"a.com"},
+					Headers: []KV{{Key: "X-A", Value: "{{va}}"}},
+				},
+			},
+		}
+		require.Nil(t, d.GetStrategyFor(d.Secrets[0]))
+		require.Nil(t, d.GetStrategies())
+
+		var nilDynamic *Dynamic
+		require.Nil(t, nilDynamic.GetStrategies())
+		require.Nil(t, nilDynamic.GetStrategyFor(d.Secrets[0]))
 	})
 }

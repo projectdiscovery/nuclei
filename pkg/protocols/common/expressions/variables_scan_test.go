@@ -19,6 +19,14 @@ func TestScanMarkerEscapedQuotes(t *testing.T) {
 	require.Equal(t, `md5("c\"d")`, m[1][1])
 }
 
+func TestFindVariableMatchesQuoteHeavyTargetTextStaysCheap(t *testing.T) {
+	in := strings.Repeat(strings.Repeat("{{'}", 127)+"}}", 64)
+	allocs := testing.AllocsPerRun(1, func() {
+		_ = findVariableMatches(in)
+	})
+	require.Less(t, allocs, 5000.0, "a brace outside a string cannot parse, so the scan stops without parsing later closers")
+}
+
 func TestFindVariableMatchesLinearOnUnmatchedOpeners(t *testing.T) {
 	for _, in := range []string{
 		strings.Repeat("{", 32*1024),
@@ -36,6 +44,35 @@ func TestFindVariableMatchesLinearOnUnmatchedOpeners(t *testing.T) {
 	m := findVariableMatches(strings.Repeat("{", 8*1024) + "}{{a}}")
 	require.NotEmpty(t, m)
 	require.Equal(t, "a", m[len(m)-1][1])
+}
+
+// TestFindVariableMatchesDoesNotRescanWithoutCloser covers target text holding
+// many unmatched openers: with no closing pair in the window, each marker can
+// reuse the search of the one before it instead of scanning its own window.
+// The two sizes are timed on the same machine and compared with each other, so a
+// loaded runner moves both: four times the text costs about four times the work
+// when the search is reused and sixteen times when every marker rescans its own
+// window. An absolute budget measured 670ms and 807ms on a shared runner for
+// work that takes 44ms and 83ms here, which says nothing about the scan.
+func TestFindVariableMatchesDoesNotRescanWithoutCloser(t *testing.T) {
+	scan := func(in string) time.Duration {
+		best := time.Duration(1<<62 - 1)
+		for range 3 {
+			start := time.Now()
+			require.Empty(t, findVariableMatches(in))
+			if elapsed := time.Since(start); elapsed < best {
+				best = elapsed
+			}
+		}
+
+		return best
+	}
+
+	for _, unit := range []string{`{{"`, "{{"} {
+		small := scan(strings.Repeat(unit, 64*1024))
+		large := scan(strings.Repeat(unit, 256*1024))
+		require.Less(t, large, 8*small+50*time.Millisecond, "unit %q: %v for 64Ki, %v for 256Ki", unit, small, large)
+	}
 }
 
 func TestFindVariableMatchesMemoryFollowsScannedText(t *testing.T) {
@@ -89,6 +126,19 @@ func findVariableMatchesNoMemo(data string) [][]string {
 				break
 			}
 		}
+		searched := true
+		if !ok || !isScanExpression(name) {
+			longer, longerEnd, found, reached := scanToParsingCloser(data, nameStart, end, ok, &scanMemo{})
+			if found {
+				name, end, ok = longer, longerEnd, true
+			}
+			searched = reached
+		}
+		if !ok && searched {
+			if plainName, plainEnd, found := scanPlainName(data, nameStart); found {
+				name, end, ok = plainName, plainEnd, true
+			}
+		}
 		if !ok {
 			i++
 			continue
@@ -113,4 +163,14 @@ func TestFindVariableMatchesMemoMatchesMemoFree(t *testing.T) {
 		in := sb.String()
 		require.Equal(t, findVariableMatchesNoMemo(in), findVariableMatches(in), "%q", in)
 	}
+}
+
+// TestScanMarkerWithABracketEscapedName covers a govaluate escaped name that
+// holds a brace: the brace does not end the expression, so the whole marker is
+// read and its dependency recorded.
+func TestScanMarkerWithABracketEscapedName(t *testing.T) {
+	in := `{{concat('x', [foo}bar], '}}')}}`
+	m := findVariableMatches(in)
+	require.Len(t, m, 1)
+	require.Contains(t, m[0][1], "[foo}bar]")
 }
