@@ -17,11 +17,13 @@ import (
 	"github.com/projectdiscovery/goja"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/gozero"
 	"github.com/projectdiscovery/gozero/sandbox"
 	gozerotypes "github.com/projectdiscovery/gozero/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -534,16 +536,38 @@ func (request *Request) registerInteractshWithoutResponse(input *contextargs.Con
 	})
 }
 
-// matchWithoutResponse matches the event of a run that did not finish. A
-// matcher that reads the response has nothing to read, so it does not match,
-// even when it is negative: the key is missing and a negated DSL on it would
-// otherwise turn the missing answer into a finding. A matcher on the
-// interaction itself is matched as usual.
+// matchWithoutResponse matches the event of a run that did not finish. Such a
+// run has no response, no stderr and, in a flow or multi protocol template, none
+// of the prefixed copies of them. A matcher that reads a key the event does not
+// have has nothing to read, so it does not match, even when it is negative: the
+// key is missing and a negated DSL on it would otherwise turn the missing answer
+// into a finding. A matcher on the interaction itself is matched as usual.
 func (request *Request) matchWithoutResponse(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
-	if matcher.NeedsResponse() {
+	if matcher.NeedsResponse() || dslReadsMissingKey(data, matcher) {
 		return false, nil
 	}
 	return request.Match(data, matcher)
+}
+
+// dslReadsMissingKey reports whether a dsl matcher has an expression that reads
+// a variable the event does not carry.
+func dslReadsMissingKey(data map[string]interface{}, matcher *matchers.Matcher) bool {
+	if matcher.GetType() != matchers.DSLMatcher {
+		return false
+	}
+	for _, expression := range matcher.DSL {
+		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
+		if err != nil {
+			// the matcher reports its own compile problems
+			continue
+		}
+		for _, name := range compiled.Vars() {
+			if _, ok := data[name]; !ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their

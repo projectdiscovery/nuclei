@@ -109,6 +109,13 @@ func TestCodeProtocolRegistersInteractshForATimedOutRun(t *testing.T) {
 	require.True(t, matched, "a late interaction is no longer attributed to the stopped run")
 	matched, _ = recorder.requests[0].MatchFunc(late, newDSL("len(response) == 0", true))
 	require.False(t, matched, "a negative matcher on the output matched a run whose output was never read")
+	// the same holds for every other key the stopped run does not have
+	for _, expr := range []string{`contains(stderr, "x")`, `contains(code_response, "x")`} {
+		matched, _ = recorder.requests[0].MatchFunc(late, newDSL(expr, true))
+		require.False(t, matched, "a negative matcher on %s matched a run that has no such key", expr)
+		matched, _ = recorder.requests[0].MatchFunc(late, newDSL(expr, false))
+		require.False(t, matched, "a matcher on %s matched a run that has no such key", expr)
+	}
 }
 
 // a run the scan itself stopped registers nothing: there is no interaction to
