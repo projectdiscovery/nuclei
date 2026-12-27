@@ -263,6 +263,27 @@ func TestSaveResumeConfigKeepsANestedDanglingLink(t *testing.T) {
 	require.Contains(t, string(written), "resumeFrom")
 }
 
+// TestSaveResumeConfigReportsALinkLoop guards a chain of links that never reaches
+// a file: where the checkpoint belongs cannot be known, so the write reports the
+// chain rather than replacing a link in it with the checkpoint file.
+func TestSaveResumeConfigReportsALinkLoop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	inner := filepath.Join(dir, "inner")
+	require.NoError(t, os.Symlink("inner", inner))
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink("inner", link))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.ErrorContains(t, runner.SaveResumeConfig(link), "links nested")
+
+	info, err := os.Lstat(inner)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "a link in the loop was replaced by a regular file")
+}
+
 // TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails guards the last step of
 // the write: a checkpoint that cannot be replaced, as a bind-mounted file cannot
 // be, is written in place instead of being lost. The rename is failed while the

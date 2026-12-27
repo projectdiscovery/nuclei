@@ -1305,7 +1305,10 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 // the target is also the only copy of the progress being resumed from, so a write
 // that is cut short must not leave a truncated checkpoint behind.
 var writeResumeFile = func(path string, data []byte) error {
-	path = resolveCheckpointPath(path)
+	path, err := resolveCheckpointPath(path)
+	if err != nil {
+		return err
+	}
 
 	// A checkpoint that already exists keeps its mode: a run under sudo must not
 	// leave a file its owner can no longer read.
@@ -1380,15 +1383,16 @@ const maxLinkDepth = 32
 // instead picks an unrelated file in the link's directory, and the rename would
 // overwrite it. filepath.Join cannot be used for this because it cleans the
 // path before anything is resolved.
-func resolveLinkTarget(linkPath, target string) string {
+func resolveLinkTarget(linkPath, target string) (string, error) {
 	return resolveTarget(linkPath, target, 0)
 }
 
-func resolveTarget(linkPath, target string, depth int) string {
+func resolveTarget(linkPath, target string, depth int) (string, error) {
 	if depth > maxLinkDepth {
-		// a loop, or links nested past what is worth following: hand back the
-		// path as written and let the write report what is wrong with it
-		return filepath.Join(filepath.Dir(linkPath), target)
+		// A loop of links, or links nested past what is worth following: where the
+		// checkpoint belongs is not knowable, so the write reports it instead of
+		// replacing a link in the chain with the checkpoint file.
+		return "", fmt.Errorf("resolve the resume checkpoint link %s: more than %d links nested, which is a loop or a chain this will not follow", linkPath, maxLinkDepth)
 	}
 	base, err := filepath.EvalSymlinks(filepath.Dir(linkPath))
 	if err != nil {
@@ -1421,26 +1425,30 @@ func resolveTarget(linkPath, target string, depth int) string {
 				// still a link: following it keeps it, where replacing it with the
 				// checkpoint file would destroy it
 				if linkTarget, err := os.Readlink(next); err == nil {
-					current = resolveTarget(next, linkTarget, depth+1)
+					resolved, err := resolveTarget(next, linkTarget, depth+1)
+					if err != nil {
+						return "", err
+					}
+					current = resolved
 					continue
 				}
 			}
 			current = next
 		}
 	}
-	return current
+	return current, nil
 }
 
 // resolveCheckpointPath follows a checkpoint reached through a symlink to the file
 // the link names. A link whose target does not exist yet resolves to the target it
 // names, so the link stays a link and the checkpoint is created where it points.
-func resolveCheckpointPath(path string) string {
+func resolveCheckpointPath(path string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
+		return resolved, nil
 	}
 	target, err := os.Readlink(path)
 	if err != nil {
-		return path
+		return path, nil
 	}
 	return resolveLinkTarget(path, target)
 }
