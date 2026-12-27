@@ -156,9 +156,6 @@ func DecodeAndValidate(r io.Reader, v interface{}) error {
 	return decodeAndValidate(NewDecoder(r), v)
 }
 
-// DecodeAndValidateStrict is DecodeAndValidate for a file the user writes by
-// hand: a key the struct does not know is reported instead of being dropped, so
-// a misspelled option cannot leave the file silently half applied.
 // isRepeatedKeyError reports whether a decode failed because the document
 // defines the same mapping key twice, which is the one error the normalized
 // decode resolves.
@@ -175,6 +172,10 @@ func isRepeatedKeyError(err error) bool {
 	return false
 }
 
+// DecodeAndValidateStrict is DecodeAndValidate for a file the user writes by
+// hand: a key the struct does not know is reported instead of being dropped, so
+// a misspelled option cannot leave the file silently half applied. The decoded
+// document is validated on either path.
 func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
 	// The document is decoded as it was written, so an unknown field is reported
 	// on the line the user wrote it and an alias keeps the target it names. Only a
@@ -193,8 +194,7 @@ func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
 	}
 
 	// A repeated key is not an unknown one, and a config file that repeats one has
-	// always resolved to the last value (the project's own sample reporting config
-	// does it).
+	// always resolved to the last value, as the lax path does.
 	var node yaml.Node
 	if err := yaml.NewDecoder(bytes.NewReader(raw)).Decode(&node); err != nil {
 		return err
