@@ -130,6 +130,9 @@ type MockOutputWriter struct {
 	RequestCallback func(templateID, url, requestType string, err error)
 	FailureCallback func(result *output.InternalEvent)
 	WriteCallback   func(o *output.ResultEvent)
+	// WriteErr, when set, is what Write returns: a test uses it to stand in for a
+	// sink that refuses a record.
+	WriteErr error
 }
 
 // NewMockOutputWriter creates a new mock output writer.
@@ -155,7 +158,7 @@ func (m *MockOutputWriter) Write(result *output.ResultEvent) error {
 		m.WriteCallback(result)
 	}
 
-	return nil
+	return m.WriteErr
 }
 
 // Request writes a log the requests trace log.
