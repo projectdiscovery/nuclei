@@ -154,14 +154,11 @@ func (t *connTrackingTransport) RoundTrip(req *http.Request) (*http.Response, er
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	resp, err := t.base.RoundTrip(req)
-	// A redirect whose Location the client cannot parse comes back to the caller
-	// as an error with no response, so the 3xx the server sent is kept here for
-	// the caller to report instead (#9203).
-	resp = captureUnresolvableRedirect(req, resp)
 	// A tracked connection is not a *tls.Conn, and that is the only type
 	// net/http reads handshake metadata from, so it leaves resp.TLS nil over
 	// HTTPS. Restore it from the connection that served this exchange, which
-	// is what enrichEventWithTLSMetadata and the DSL fields depend on.
+	// is what enrichEventWithTLSMetadata and the DSL fields depend on, and do
+	// it before the 3xx below is copied so the kept copy carries it too.
 	if err == nil && resp != nil && resp.TLS == nil {
 		if tracked := used.Load(); tracked != nil {
 			if state, ok := tracked.tlsState(); ok {
@@ -169,6 +166,10 @@ func (t *connTrackingTransport) RoundTrip(req *http.Request) (*http.Response, er
 			}
 		}
 	}
+	// A redirect whose Location the client cannot parse comes back to the caller
+	// as an error with no response, so the 3xx the server sent is kept here for
+	// the caller to report instead (#9203).
+	resp = captureUnresolvableRedirect(req, resp)
 	return resp, err
 }
 

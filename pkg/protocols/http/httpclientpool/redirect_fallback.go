@@ -49,6 +49,17 @@ func TakeRedirectFallback(ctx context.Context) *http.Response {
 	return resp
 }
 
+// redirectStatusFollowed reports whether net/http follows this status: the
+// client only fails on a Location it cannot parse for these.
+func redirectStatusFollowed(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
 // captureUnresolvableRedirect keeps the 3xx whose Location the client will fail
 // to parse, and leaves every other response exactly as it is: a Location the
 // client can resolve still goes to the redirect policy, which decides it as
@@ -58,7 +69,9 @@ func captureUnresolvableRedirect(req *http.Request, resp *http.Response) *http.R
 	if resp == nil {
 		return resp
 	}
-	if resp.StatusCode < 300 || resp.StatusCode > 399 || resp.Header.Get("Location") == "" {
+	// only the codes net/http follows are exchanges the client is about to fail
+	// on: 300, 304 and 305 are returned to the caller as they are
+	if !redirectStatusFollowed(resp.StatusCode) || resp.Header.Get("Location") == "" {
 		return resp
 	}
 	// The client parses the Location before it calls the redirect policy. A
@@ -71,13 +84,16 @@ func captureUnresolvableRedirect(req *http.Request, resp *http.Response) *http.R
 	if fallback == nil {
 		return resp
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRedirectFallbackBody+1))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxRedirectFallbackBody+1))
 	if closeErr := resp.Body.Close(); closeErr != nil {
 		_ = closeErr
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
-	if readErr != nil || len(body) > maxRedirectFallbackBody {
-		return resp
+	// the status and the headers are the answer here, the body is not: a body
+	// over the cap or cut by a read error is kept up to what arrived, so the
+	// host is not charged an error for a 3xx it served
+	if len(body) > maxRedirectFallbackBody {
+		body = body[:maxRedirectFallbackBody]
 	}
 	kept := *resp
 	kept.Body = io.NopCloser(bytes.NewReader(body))
