@@ -1,6 +1,7 @@
 package httpclientpool
 
 import (
+	"fmt"
 	"net/http/cookiejar"
 	"sync"
 	"testing"
@@ -207,4 +208,52 @@ func TestPerHostConnectionStats(t *testing.T) {
 	require.Equal(t, int64(2), byHost["a.example.com"].Reused)
 	require.Equal(t, int64(1), byHost["b.example.com"].New)
 	require.Equal(t, int64(0), byHost["b.example.com"].Reused)
+}
+
+func TestPerHostConnectionStatsCapAndConcurrentAdmission(t *testing.T) {
+	ResetConnectionStats()
+	t.Cleanup(ResetConnectionStats)
+
+	const workers = 16
+	const hostsPerWorker = 1000
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < hostsPerWorker; i++ {
+				host := fmt.Sprintf("host-%d-%d.example.com", worker, i)
+				recordHostConn(host, false)
+				recordHostConn(host, true)
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	stats := GetPerHostConnectionStats()
+	require.Len(t, stats, maxPerHostConnStats, "tracked hosts must not exceed maxPerHostConnStats")
+
+	// Existing buckets continue updating even after the cap is reached.
+	existingHost := stats[0].Host
+	prevReused := stats[0].Reused
+	recordHostConn(existingHost, true)
+	recordHostConn("overflow-host.example.com", false)
+
+	after := GetPerHostConnectionStats()
+	require.Len(t, after, maxPerHostConnStats)
+	var updated bool
+	for _, s := range after {
+		if s.Host == existingHost {
+			require.Equal(t, prevReused+1, s.Reused)
+			updated = true
+			break
+		}
+	}
+	require.True(t, updated, "existing host bucket should still be updated")
+
+	// Reset clears both buckets and the cap counter.
+	ResetConnectionStats()
+	require.Empty(t, GetPerHostConnectionStats())
+	recordHostConn("after-reset.example.com", false)
+	require.Len(t, GetPerHostConnectionStats(), 1)
 }

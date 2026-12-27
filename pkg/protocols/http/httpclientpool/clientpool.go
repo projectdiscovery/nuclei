@@ -36,12 +36,19 @@ import (
 
 var connStats ConnectionStats
 
+const maxPerHostConnStats = 10_000
+
 // perHostConnStats buckets connection reuse per normalized host alongside the
 // global connStats counters. It is populated from the same httptrace.GotConn
 // hook in connTrackingTransport, so per-host visibility adds no extra trace
-// plumbing or second round-trip wrapper. Reads are lock-free (sync.Map) and
-// each bucket uses atomics, keeping the hot path cheap.
-var perHostConnStats sync.Map // map[string]*hostConnStat
+// plumbing or second round-trip wrapper. Reads and updates to existing buckets
+// are lock-free (sync.Map + atomics), while new bucket admission is bounded by
+// maxPerHostConnStats under perHostConnStatsMu.
+var (
+	perHostConnStats      sync.Map // map[string]*hostConnStat
+	perHostConnStatsMu    sync.Mutex
+	perHostConnStatsCount int
+)
 
 // ConnectionStats tracks HTTP connection reuse across the scan.
 type ConnectionStats struct {
@@ -70,7 +77,18 @@ func recordHostConn(host string, reused bool) {
 	}
 	v, ok := perHostConnStats.Load(host)
 	if !ok {
-		v, _ = perHostConnStats.LoadOrStore(host, &hostConnStat{})
+		perHostConnStatsMu.Lock()
+		v, ok = perHostConnStats.Load(host)
+		if !ok {
+			if perHostConnStatsCount >= maxPerHostConnStats {
+				perHostConnStatsMu.Unlock()
+				return
+			}
+			v = &hostConnStat{}
+			perHostConnStats.Store(host, v)
+			perHostConnStatsCount++
+		}
+		perHostConnStatsMu.Unlock()
 	}
 	hs := v.(*hostConnStat)
 	if reused {
@@ -111,10 +129,13 @@ func GetConnectionStats() (newConns, reused int64) {
 func ResetConnectionStats() {
 	connStats.New.Store(0)
 	connStats.Reused.Store(0)
+	perHostConnStatsMu.Lock()
 	perHostConnStats.Range(func(k, _ any) bool {
 		perHostConnStats.Delete(k)
 		return true
 	})
+	perHostConnStatsCount = 0
+	perHostConnStatsMu.Unlock()
 }
 
 // connTrackingTransport wraps an http.RoundTripper to track connection reuse
