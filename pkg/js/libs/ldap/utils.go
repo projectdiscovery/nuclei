@@ -1,6 +1,7 @@
 package ldap
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
@@ -122,7 +123,7 @@ func parseLdapEntry(entry *ldap.Entry) LdapEntry {
 	for _, attr := range entry.Attributes {
 		switch attr.Name {
 		case "currentTime":
-			attrs.CurrentTime = decodeTimestamps(attr.Values)
+			attrs.CurrentTime = decodeGeneralizedTimestamps(attr.Values)
 		case "subschemaSubentry":
 			attrs.SubschemaSubentry = attr.Values
 		case "dsServiceName":
@@ -179,13 +180,38 @@ func parseLdapEntry(entry *ldap.Entry) LdapEntry {
 	return e
 }
 
-// decodeTimestamps  decodes multiple timestamps
+// decodeTimestamps decodes multiple Active Directory FILETIME timestamps
 func decodeTimestamps(timestamps []string) []string {
 	res := []string{}
 	for _, timestamp := range timestamps {
 		res = append(res, DecodeADTimestamp(timestamp))
 	}
 	return res
+}
+
+// decodeGeneralizedTimestamps decodes RFC 4517 LDAP GeneralizedTime values
+// (such as Active Directory's currentTime attribute), falling back to
+// DecodeADTimestamp for numeric FILETIME values.
+func decodeGeneralizedTimestamps(timestamps []string) []string {
+	res := make([]string, 0, len(timestamps))
+	for _, timestamp := range timestamps {
+		if decoded, ok := parseGeneralizedTime(timestamp); ok {
+			res = append(res, decoded)
+			continue
+		}
+		res = append(res, DecodeADTimestamp(timestamp))
+	}
+	return res
+}
+
+func parseGeneralizedTime(timestamp string) (string, bool) {
+	// Z0700 matches "Z" or a +/-hhmm offset; time.Parse also accepts a
+	// fractional second that the layout leaves out.
+	t, err := time.Parse("20060102150405Z0700", timestamp)
+	if err != nil {
+		return "", false
+	}
+	return t.UTC().Format("2006-01-02 3:4:5 pm"), true
 }
 
 // DecodeSID decodes a SID string
@@ -207,27 +233,27 @@ func DecodeSID(s string) string {
 		return ""
 	}
 
-	var authority int
+	var authority uint64
 	for i := 2; i <= 7; i++ {
-		authority = authority | int(b[i])<<(8*(5-(i-2)))
+		authority = (authority << 8) | uint64(b[i])
 	}
 
 	var size = 4
 	var offset = 8
-	var subAuthorities []int
+	subAuthorities := make([]uint32, 0, subAuthorityCount)
 	for i := 0; i < subAuthorityCount; i++ {
-		var subAuthority int
-		for k := 0; k < size; k++ {
-			subAuthority = subAuthority | (int(b[offset+k])&0xFF)<<(8*k)
-		}
-		subAuthorities = append(subAuthorities, subAuthority)
+		subAuthorities = append(subAuthorities, binary.LittleEndian.Uint32(b[offset:offset+size]))
 		offset += size
 	}
 
 	var builder strings.Builder
 	builder.WriteString("S-")
 	fmt.Fprintf(&builder, "%d-", revisionLvl)
-	fmt.Fprintf(&builder, "%d", authority)
+	if authority >= 1<<32 {
+		fmt.Fprintf(&builder, "0x%012x", authority)
+	} else {
+		fmt.Fprintf(&builder, "%d", authority)
+	}
 	for _, v := range subAuthorities {
 		fmt.Fprintf(&builder, "-%d", v)
 	}

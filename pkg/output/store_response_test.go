@@ -91,3 +91,20 @@ func TestStoreResponseKeepsMultiByteHostNameValid(t *testing.T) {
 	require.Len(t, names, 1, "got %v", names)
 	require.True(t, utf8.ValidString(names[0]), "the stored name is not valid UTF-8: %q", names[0])
 }
+
+// A colon in a host and an underscore are not the same character: replacing one
+// with the other must not put two hosts' responses in one file.
+func TestSanitizeFileNameKeepsReplacedCharactersDistinct(t *testing.T) {
+	pairs := [][2]string{
+		{"example.com:8080", "example.com_8080"},
+		{"a?b", "a*b"},
+		{"[::1]:8080", "___1__8080"},
+	}
+	for _, pair := range pairs {
+		require.NotEqual(t, sanitizeFileName(pair[0]), sanitizeFileName(pair[1]), "%q and %q", pair[0], pair[1])
+	}
+
+	// a name that needs no replacement keeps its plain form
+	require.Equal(t, "example.com", sanitizeFileName("https://example.com"))
+	require.Equal(t, "foo-bar.example.com", sanitizeFileName("foo-bar.example.com"))
+}

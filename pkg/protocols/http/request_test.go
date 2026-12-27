@@ -1870,19 +1870,12 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
-	var active atomic.Int32
-	var maximum atomic.Int32
-	var total atomic.Int32
+	// GuardThreadsOrDefault takes the 20 threads down to 4, so the guarded run
+	// has to reach 4 requests in flight and the run after the pressure clears
+	// has to go past it.
+	gauge := newOverlapGauge(4)
 	var matched atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		current := active.Add(1)
-		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
-		}
-		time.Sleep(40 * time.Millisecond)
-		active.Add(-1)
-		total.Add(1)
-		writer.WriteHeader(http.StatusOK)
-	}))
+	server := httptest.NewServer(gauge)
 	defer server.Close()
 
 	request := &Request{
@@ -1915,15 +1908,14 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 			}
 		},
 	))
-	require.Equal(t, int32(8), total.Load())
+	require.Equal(t, int32(8), gauge.served.Load())
 	require.Equal(t, int32(8), matched.Load())
-	if compiledThreads != 20 || maximum.Load() <= 1 {
-		t.Fatalf("memory guard applied more than once: compiled threads=%d, maximum concurrent requests=%d", compiledThreads, maximum.Load())
-	}
+	require.Equal(t, 20, compiledThreads, "the memory guard must not rewrite the compiled threads")
+	gauge.requireReached(t, 4, "the guarded run")
+	require.Equal(t, int32(4), gauge.maximum.Load(), "the guard has to cap the payload concurrency at 4")
 
 	memguardian.DefaultMemGuardian.Warning.Store(false)
-	maximum.Store(0)
-	total.Store(0)
+	gauge.reset(5)
 	matched.Store(0)
 	require.NoError(t, request.ExecuteWithResults(
 		contextargs.NewWithInput(t.Context(), server.URL),
@@ -1935,9 +1927,9 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 			}
 		},
 	))
-	require.Equal(t, int32(8), total.Load())
+	require.Equal(t, int32(8), gauge.served.Load())
 	require.Equal(t, int32(8), matched.Load())
-	require.Greater(t, maximum.Load(), int32(4))
+	gauge.requireReached(t, 5, "the run after the memory pressure cleared")
 }
 
 func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
@@ -1951,18 +1943,9 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
-	var active atomic.Int32
-	var maximum atomic.Int32
-	var total atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		current := active.Add(1)
-		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
-		}
-		time.Sleep(40 * time.Millisecond)
-		active.Add(-1)
-		total.Add(1)
-		writer.WriteHeader(http.StatusOK)
-	}))
+	guarded := int32(protocolstate.GuardThreadsOrDefault(options.PayloadConcurrency))
+	gauge := newOverlapGauge(guarded)
+	server := httptest.NewServer(gauge)
 	defer server.Close()
 
 	request := &Request{
@@ -1990,9 +1973,9 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 		make(output.InternalEvent),
 		func(*output.InternalWrappedEvent) {},
 	))
-	require.Equal(t, int32(16), total.Load())
-	require.LessOrEqual(t, maximum.Load(), int32(protocolstate.GuardThreadsOrDefault(options.PayloadConcurrency)))
-	require.Greater(t, maximum.Load(), int32(1))
+	require.Equal(t, int32(16), gauge.served.Load())
+	gauge.requireReached(t, guarded, "the guarded run")
+	require.Equal(t, guarded, gauge.maximum.Load(), "the guard has to cap the payload concurrency")
 }
 
 type timingProgressObserver struct {
@@ -2138,7 +2121,9 @@ func TestSerialHTTPUnresponsiveHostSkipsBeforeRateLimit(t *testing.T) {
 	started := time.Now()
 	err := request.ExecuteWithResults(contextargs.NewWithInput(ctx, server.URL), make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
 	require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
-	require.Less(t, time.Since(started), 250*time.Millisecond)
+	// The skip has to land before the 2s rate-limit wait; a second is well
+	// inside that and leaves the runner room to be slow.
+	require.Less(t, time.Since(started), time.Second)
 	require.Zero(t, requests.Load())
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
@@ -2642,7 +2627,10 @@ func TestPerHostRateLimitHonorsRequestContextCancellation(t *testing.T) {
 	cancellationDelay := time.Since(cancelledAt)
 	t.Logf("request returned %s after its context was cancelled", cancellationDelay.Round(time.Millisecond))
 	require.ErrorIs(t, err, context.Canceled)
-	require.Less(t, cancellationDelay, 250*time.Millisecond)
+	// The request has to come back on the cancel rather than finish on its own,
+	// so a second is the bound: far below the request's own timing, far above a
+	// runner's scheduling noise.
+	require.Less(t, cancellationDelay, time.Second)
 }
 
 func TestDumpedRequestKeepsBodyServerDidNotRead(t *testing.T) {
