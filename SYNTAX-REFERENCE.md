@@ -2925,7 +2925,8 @@ RequestType is the type of DNS request to make.
 
 Class is the class of the DNS request.
 
-Usually it's enough to just leave it as INET. The first four classes can also be written with their two-letter mnemonic: IN, CS, CH and HS.
+Usually it's enough to just leave it as INET. The first four classes can
+also be written with their two-letter mnemonic: IN, CS, CH and HS.
 
 
 Valid values:
