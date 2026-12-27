@@ -495,11 +495,33 @@ func TestSaveResumeConfigCopiesALongNamedCheckpoint(t *testing.T) {
 	err := runner.SaveResumeConfig(path)
 	require.Error(t, err)
 
-	// the copy path is the last word of the error
-	fields := strings.Fields(err.Error())
-	copyPath := fields[len(fields)-1]
-	copyPath = strings.TrimSuffix(strings.TrimPrefix(copyPath, "("), ")")
+	// the copy path is what the error names after its marker, not the last word:
+	// a temporary directory can contain spaces
+	const marker = "(the progress was saved to "
+	message := err.Error()
+	at := strings.LastIndex(message, marker)
+	require.Greater(t, at, -1, "the error does not name a copy: %v", err)
+	copyPath := strings.TrimSuffix(message[at+len(marker):], ")")
 	saved, readErr := os.ReadFile(copyPath)
 	require.NoError(t, readErr, "the error does not name a copy that exists: %v", err)
 	require.Contains(t, string(saved), "resumeFrom")
+}
+
+// A link target that steps through a component which is not a directory is
+// invalid: the kernel never enters it, so the ".." after it must not step out and
+// name an unrelated file.
+func TestSaveResumeConfigRejectsATargetThroughANonDirectory(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.cfg")
+	require.NoError(t, os.WriteFile(victim, []byte("do not touch"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "blocker"), []byte("x"), 0o600))
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink("blocker/../victim.cfg", link))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.Error(t, runner.SaveResumeConfig(link), "an invalid link target was accepted")
+
+	kept, readErr := os.ReadFile(victim)
+	require.NoError(t, readErr)
+	require.Equal(t, "do not touch", string(kept), "the save replaced a file the link target does not name")
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1392,6 +1393,35 @@ var resumeTempFileHook func(name string)
 // which is what proves the checkpoint survives it.
 var renameResumeFile = os.Rename
 
+// syncDirectory flushes a directory entry, which syncing the file it names does
+// not: a new name can be lost in a power loss while the bytes are already on the
+// disk. Windows cannot open a directory to sync it, so it is a no-op there.
+func syncDirectory(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	handle, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = handle.Close() }()
+	return handle.Sync()
+}
+
+// requireDirectory rejects an intermediate component of a link target that is
+// not an existing directory, so a target such as "file/../other.cfg" cannot step
+// out of a component the kernel never entered and replace an unrelated file.
+func requireDirectory(path, target string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("resolve the resume checkpoint link target %q: %w", target, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("resolve the resume checkpoint link target %q: %s is not a directory", target, path)
+	}
+	return nil
+}
+
 // maxLinkDepth bounds the link traversal of resolveLinkTarget, so a loop of
 // links ends at the write instead of spinning here.
 const maxLinkDepth = 32
@@ -1435,7 +1465,9 @@ func resolveTarget(linkPath, target string, depth int) (string, error) {
 		target = strings.TrimPrefix(target, current)
 	}
 
-	for _, part := range strings.Split(filepath.ToSlash(target), "/") {
+	parts := strings.Split(filepath.ToSlash(target), "/")
+	for i, part := range parts {
+		last := i == len(parts)-1
 		switch part {
 		case "", ".":
 		case "..":
@@ -1452,7 +1484,20 @@ func resolveTarget(linkPath, target string, depth int) (string, error) {
 						return "", err
 					}
 					current = resolved
+					if !last {
+						if err := requireDirectory(current, target); err != nil {
+							return "", err
+						}
+					}
 					continue
+				}
+			}
+			if !last {
+				// an intermediate component has to be a directory: consuming a
+				// following ".." from a component the kernel never entered, as in
+				// "file/../other.cfg", would name an unrelated file
+				if err := requireDirectory(next, target); err != nil {
+					return "", err
 				}
 			}
 			current = next
@@ -1489,6 +1534,11 @@ func writeResumeFileInPlace(path string, data []byte) error {
 		return fmt.Errorf("write resume configuration in place: no recovery copy could be saved: %w", copyErr)
 	}
 	if err := writeFileInPlace(path, data, permissionutil.ConfigFilePermission); err != nil {
+		return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
+	}
+	// a checkpoint created where none was before is a new entry in its directory:
+	// the copy stays until that entry is on the disk
+	if err := syncDirectory(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
 	}
 	_ = os.Remove(copyPath)
@@ -1551,6 +1601,13 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		return discard(err)
 	}
 	if err := file.Close(); err != nil {
+		_ = os.Remove(copyPath)
+		return "", err
+	}
+	// the copy's own bytes are on the disk, but the entry naming it is not: the
+	// checkpoint is truncated right after this returns, so the directory has to
+	// survive a power loss too
+	if err := syncDirectory(dir); err != nil {
 		_ = os.Remove(copyPath)
 		return "", err
 	}
