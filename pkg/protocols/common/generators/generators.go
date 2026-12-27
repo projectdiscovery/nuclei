@@ -206,6 +206,15 @@ func (i *Iterator) Total() int {
 // iterator then reported itself finished before its first value and the template
 // sent nothing, with no error.
 func combinationsTotal(count, values int) int {
+	return TotalProduct(count, values)
+}
+
+// TotalProduct returns count multiplied by values, stopping at the largest int
+// rather than wrapping. A total is a count of requests, and one that wrapped
+// negative ends the run before its first request; the http generator multiplies
+// its request count by an iterator's total, which can be at the largest int
+// already.
+func TotalProduct(count, values int) int {
 	if count == 0 || values == 0 {
 		return 0
 	}

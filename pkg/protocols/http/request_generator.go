@@ -1,6 +1,8 @@
 package http
 
 import (
+	"math"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 )
@@ -197,5 +199,9 @@ func (r *requestGenerator) Total() int {
 		return applicableRequests + additionalRequests
 	}
 
-	return (applicableRequests * r.payloadIterator.Total()) + additionalRequests
+	total := generators.TotalProduct(applicableRequests, r.payloadIterator.Total())
+	if total == math.MaxInt {
+		return total
+	}
+	return total + additionalRequests
 }
