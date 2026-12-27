@@ -3,6 +3,7 @@ export * as compress from './compress';
 export * as dcom from './dcom';
 export * as dcerpc from './dcerpc';
 export * as fs from './fs';
+export * as ftp from './ftp';
 export * as goconsole from './goconsole';
 export * as grpc from './grpc';
 export * as hash from './hash';
