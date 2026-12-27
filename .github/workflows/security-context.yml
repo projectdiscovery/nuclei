@@ -80,8 +80,12 @@ jobs:
           ids() {
             grep -oE 'CVE-[0-9]{4}-[0-9]{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}' "$1" | sort -u
           }
+          # A fingerprint counts only where a fix entry carries it. The analyzed
+          # commit in the header has one of the same shape, and it moves with
+          # every refresh, so counting it would refuse every refresh at a new
+          # HEAD; a link definition alone must not stand in for a dropped entry.
           fingerprints() {
-            grep -oE '\[c-[0-9a-f]{7,}\]' "$1" | sort -u
+            grep -oE '^- \[[0-9a-f]{7,}\]\[c-[0-9a-f]{7,}\]' "$1" | grep -oE '\[c-[0-9a-f]{7,}\]' | sort -u
           }
 
           dropped="$(comm -23 <(ids "$RUNNER_TEMP/security-context.prev.md") <(ids SECURITY_CONTEXT.new.md))"
