@@ -586,3 +586,23 @@ func TestPreProcessIncludesAnUpperCaseExtension(t *testing.T) {
 	require.NotContains(t, string(out), "# !include:")
 	require.Contains(t, string(out), "- value")
 }
+
+// TestPreProcessRecursesIntoAnUpperCaseExtension guards the recursion check: a
+// Child.YML include expands its own content, so a directive inside it has to
+// expand as well. The check read the extension in lower case only, and the
+// nested directive stayed in the output as a comment.
+func TestPreProcessRecursesIntoAnUpperCaseExtension(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	grandchildPath := filepath.Join(dir, "grandchild.yaml")
+	require.NoError(t, os.WriteFile(grandchildPath, []byte("  second:\n    - other\n"), 0o600))
+	childPath := filepath.Join(dir, "Child.YML")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n  # !include:"+grandchildPath+"\n"), 0o600))
+
+	out, err := PreProcess([]byte("# !include:"+childPath+"\nid: root\n"), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "# !include:", "a directive inside an upper-case include is left unexpanded")
+	require.Contains(t, string(out), "second:")
+	require.Contains(t, string(out), "- other")
+}

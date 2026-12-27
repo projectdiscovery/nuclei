@@ -13,7 +13,6 @@ import (
 	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
 // reImportsPattern matches the line of an include directive. The directive is
@@ -247,6 +246,18 @@ func includeDirectives(data []byte) []includeDirective {
 	return directives
 }
 
+// hasTemplateExtension reports whether name ends with an extension the directive
+// accepts, without regard to case.
+func hasTemplateExtension(name string) bool {
+	lower := strings.ToLower(name)
+	for _, extension := range includeFileExtensions {
+		if strings.HasSuffix(lower, extension) {
+			return true
+		}
+	}
+	return false
+}
+
 // includePathFromDirective returns the file a directive names. The name is
 // everything up to its template extension, so a path with spaces in it stays
 // whole and a comment written after the name is not part of it.
@@ -408,8 +419,10 @@ func readIncludedFile(includeFileName string, includeStack map[string]struct{}, 
 		return nil, err
 	}
 
-	// if it's yaml, tries to preprocess that too recursively
-	if stringsutil.HasSuffixAny(includeFileName, includeFileExtensions...) {
+	// if it's yaml, tries to preprocess that too recursively. The extension is
+	// read without regard to case here too, or a Child.YML include would expand
+	// its own content and leave the directives inside it unexpanded.
+	if hasTemplateExtension(includeFileName) {
 		if depth >= maxIncludeDepth {
 			return nil, fmt.Errorf("include directive exceeded maximum include depth of %d", maxIncludeDepth)
 		}
