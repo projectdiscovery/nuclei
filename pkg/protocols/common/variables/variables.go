@@ -185,10 +185,12 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	// scope supplies data for a variable, a value that read that variable,
 	// directly or through another variable, was worked out from a value the
 	// request replaces, so only those static values are not used.
+	overridden := scope.overriddenVariableKeys(variables)
 	var staticValues map[string]interface{}
 	if len(variables.staticValues) > 0 {
-		staticValues = variables.keptStaticValues(scope.overriddenVariableKeys(variables))
+		staticValues = variables.keptStaticValues(overridden)
 	}
+	var reusableTemplateValues map[string]bool
 
 	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
@@ -207,6 +209,23 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 			combined.AddTemplateValue(key, staticValue)
 
 			return
+		}
+
+		// A scope-held template value is reused when the variable reads only
+		// declared variables and helpers, nothing it reads is overridden by data,
+		// and the stored value has no marker left. Every other variable is
+		// evaluated again, so a callback allocates per request.
+		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueTemplate {
+			if reusableTemplateValues == nil {
+				reusableTemplateValues = variables.reusableTemplateKeys(overridden)
+			}
+			if reusableTemplateValues[key] && !templateValueHasMarker(existingValue.value) {
+				result[key] = existingValue.value
+				templateValues[key] = existingValue.value
+				combined.AddTemplateValue(key, existingValue.value)
+
+				return
+			}
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
@@ -308,10 +327,12 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 
 	// A static value was worked out from the template's own values, so only the
 	// values that read a variable the scope supplies data for are not used.
+	overridden := scope.overriddenVariableKeys(variables)
 	var staticValues map[string]interface{}
 	if len(variables.staticValues) > 0 {
-		staticValues = variables.keptStaticValues(scope.overriddenVariableKeys(variables))
+		staticValues = variables.keptStaticValues(overridden)
 	}
+	var reusableTemplateValues map[string]bool
 
 	var interactURLs []string
 
@@ -332,6 +353,23 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 			combined.AddTemplateValue(key, staticValue)
 
 			return
+		}
+
+		// A scope-held template value is reused when the variable reads only
+		// declared variables and helpers, nothing it reads is overridden by data,
+		// and the stored value has no marker left. Every other variable is
+		// evaluated again, so a callback allocates per request.
+		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueTemplate {
+			if reusableTemplateValues == nil {
+				reusableTemplateValues = variables.reusableTemplateKeys(overridden)
+			}
+			if reusableTemplateValues[key] && !templateValueHasMarker(existingValue.value) {
+				result[key] = existingValue.value
+				templateValues[key] = existingValue.value
+				combined.AddTemplateValue(key, existingValue.value)
+
+				return
+			}
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
@@ -550,6 +588,131 @@ func (variables *Variable) keptStaticValues(overridden map[string]struct{}) map[
 	}
 
 	return kept
+}
+
+// reusableTemplateKeys returns the variables whose scope-held template value
+// can be used again: the variable reads only declared variables and helpers,
+// directly or through another variable, and none of its inputs are supplied as
+// data by the scope.
+func (variables *Variable) reusableTemplateKeys(overridden map[string]struct{}) map[string]bool {
+	local := variables.localTemplateReads()
+	dirty := variables.dirtyFromData(overridden)
+	reusable := make(map[string]bool, variables.Len())
+
+	for key, localOnly := range local {
+		if localOnly && !dirty[key] {
+			reusable[key] = true
+		}
+	}
+
+	return reusable
+}
+
+// localTemplateReads reports, for each variable, whether its value reads only
+// declared variables and helpers, directly or through another variable.
+func (variables *Variable) localTemplateReads() map[string]bool {
+	references := variables.valueReferences()
+	declared := make(map[string]struct{}, variables.Len())
+	variables.ForEach(func(key string, _ interface{}) {
+		declared[key] = struct{}{}
+	})
+
+	local := make(map[string]bool, len(references))
+	for key, names := range references {
+		local[key] = true
+		for _, name := range names {
+			if _, ok := declared[name]; ok {
+				continue
+			}
+			if isTemplateExpressionReference(name) {
+				continue
+			}
+			local[key] = false
+
+			break
+		}
+	}
+
+	for changed := true; changed; {
+		changed = false
+		for key, names := range references {
+			if !local[key] {
+				continue
+			}
+			for _, name := range names {
+				if _, ok := declared[name]; !ok {
+					continue
+				}
+				if !local[name] {
+					local[key] = false
+					changed = true
+
+					break
+				}
+			}
+		}
+	}
+
+	return local
+}
+
+// isTemplateExpressionReference reports whether a reference that is not a
+// declared variable is an expression or helper call marker written in a value,
+// rather than an undeclared runtime name such as interactsh-url or Host.
+func isTemplateExpressionReference(name string) bool {
+	if isPlainTemplateName(name) {
+		return false
+	}
+	_, err := govaluate.NewEvaluableExpressionWithFunctions(name, dsl.HelperFunctions)
+
+	return err == nil
+}
+
+// isPlainTemplateName reports whether a reference is written as a plain
+// placeholder name rather than an expression or helper call.
+func isPlainTemplateName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for index := 0; index < len(name); index++ {
+		switch char := name[index]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '-' || char == '.':
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// templateValueHasMarker reports whether a stored template value still holds a
+// template marker and therefore cannot be reused as a finished value.
+func templateValueHasMarker(value interface{}) bool {
+	switch typed := value.(type) {
+	case string:
+		return strings.Contains(typed, marker.ParenthesisOpen) || strings.Contains(typed, marker.General)
+	case []interface{}:
+		for _, item := range typed {
+			if templateValueHasMarker(item) {
+				return true
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range typed {
+			if templateValueHasMarker(key) || templateValueHasMarker(item) {
+				return true
+			}
+		}
+	case map[interface{}]interface{}:
+		for key, item := range typed {
+			if templateValueHasMarker(key) || templateValueHasMarker(item) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // dirtyFromData reports which variables read, directly or through another
