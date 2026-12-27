@@ -237,7 +237,11 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 	}
 
 	if protocolstate.ShouldInit(e.opts.ExecutionId) {
-		_ = protocolinit.Init(e.opts)
+		// a failed initialization leaves the engine without dialers, and a
+		// request from a caller that never saw the error panics on them
+		if err := protocolinit.Init(e.opts); err != nil {
+			return err
+		}
 	}
 
 	if e.opts.ProxyInternal && (e.opts.AliveHttpProxy != "" || e.opts.AliveSocksProxy != "") {

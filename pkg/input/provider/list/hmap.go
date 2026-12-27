@@ -114,6 +114,9 @@ func New(opts *Options) (*ListInputProvider, error) {
 		input.hostMapStream = fkv
 	}
 	if initErr := input.initializeInputSources(opts); initErr != nil {
+		// the hybrid store, and the stream store when it is open, are held by
+		// the provider the caller never receives
+		input.Close()
 		return nil, initErr
 	}
 	if input.excludedCount > 0 {
