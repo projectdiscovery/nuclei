@@ -3,12 +3,16 @@ package runner
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -137,4 +141,38 @@ func TestLoadProxyServersStopsWhenNoProxyIsUsable(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no usable proxy: http://")
 	require.NotContains(t, err.Error(), "secret")
+}
+
+// The verbose line naming the selected proxy must not carry its password:
+// -v output ends up in CI logs and bug reports. The proxy that is actually
+// used keeps the credentials, only the log line is redacted.
+func TestLoadProxyServersDoesNotLogProxyPassword(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	parsed, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	parsed.User = url.UserPassword("user", "secret")
+	proxy := parsed.String()
+
+	writer := &directoryLogWriter{}
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(true))
+	logger.SetWriter(writer)
+	logger.SetMaxLevel(levels.LevelVerbose)
+
+	options := &types.Options{
+		Proxy:   goflags.StringSlice{proxy},
+		Timeout: 5,
+		Logger:  logger,
+	}
+
+	require.NoError(t, loadProxyServers(options))
+	require.Equal(t, proxy, options.AliveHttpProxy)
+
+	log := strings.Join(writer.records, "\n")
+	require.Contains(t, log, "xxxxx")
+	require.NotContains(t, log, "secret")
 }

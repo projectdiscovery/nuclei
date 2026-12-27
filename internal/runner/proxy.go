@@ -63,13 +63,13 @@ func loadProxyServers(options *types.Options) error {
 	switch proxyURL.Scheme {
 	case proxyutils.HTTP, proxyutils.HTTPS:
 		if options.Logger != nil {
-			options.Logger.Verbose().Msgf("Using %s as proxy server", proxyURL.String())
+			options.Logger.Verbose().Msgf("Using %s as proxy server", proxyURL.Redacted())
 		}
 		options.AliveHttpProxy = proxyURL.String()
 	case proxyutils.SOCKS5:
 		options.AliveSocksProxy = proxyURL.String()
 		if options.Logger != nil {
-			options.Logger.Verbose().Msgf("Using %s as socket proxy server", proxyURL.String())
+			options.Logger.Verbose().Msgf("Using %s as socket proxy server", proxyURL.Redacted())
 		}
 	}
 	return nil
