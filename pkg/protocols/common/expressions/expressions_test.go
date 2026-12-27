@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -315,4 +316,25 @@ func TestEvaluatePreservesNestedUnresolvedMarker(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "{{md5('{{contact_id}}')}}", value, "a nested unresolved marker is preserved, not encoded")
 	require.ErrorContains(t, ContainsUnresolvedVariables(value), "contact_id")
+}
+
+// TestFindExpressionSpansRendersEveryExpression guards the scan over a string
+// with more expressions than any fixed cap would allow: a generated body or a
+// long payload list repeats one expression hundreds of times, and the ones past
+// the cap used to be sent as literal "{{...}}" text.
+func TestFindExpressionSpansRendersEveryExpression(t *testing.T) {
+	const repeats = 600
+	text := strings.Repeat("{{to_upper('a')}}", repeats)
+
+	rendered, err := Evaluate(text, nil)
+	require.NoError(t, err)
+	require.NotContains(t, rendered, "{{", "an expression was left unrendered")
+	require.Equal(t, strings.Repeat("A", repeats), rendered)
+}
+
+// TestFindExpressionSpansStopsAtAnEmptyOpenMarker guards the loop's termination
+// without the cap it used to rely on: an empty open marker matches everywhere and
+// never moves the scan forward.
+func TestFindExpressionSpansStopsAtAnEmptyOpenMarker(t *testing.T) {
+	require.Nil(t, findExpressionSpans("{{a}}", "", "}}", nil))
 }

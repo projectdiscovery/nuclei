@@ -235,9 +235,6 @@ func EscapeStringValue(value string, quote byte) string {
 	return builder.String()
 }
 
-// maxIterations to avoid infinite loop
-const maxIterations = 250
-
 // FindExpressions returns the expressions in data, the text between each
 // matching OpenMarker and CloseMarker pair, in order.
 func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]interface{}) []string {
@@ -266,9 +263,18 @@ type expressionSpan struct {
 // between them an expression. When none does, the search resumes right after
 // the open marker.
 func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) []expressionSpan {
+	// An empty open marker would match at every offset without moving it, so the
+	// scan refuses it rather than relying on a cap to end.
+	if openMarker == "" {
+		return nil
+	}
+
 	var spans []expressionSpan
 
-	for offset, iterations := 0, 0; iterations <= maxIterations; iterations++ {
+	// Every pass moves offset past the marker it looked at, whether it found an
+	// expression or not, so the scan ends with the data and a string may hold as
+	// many expressions as it likes.
+	for offset := 0; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
 		if openIndex < 0 {
 			break
