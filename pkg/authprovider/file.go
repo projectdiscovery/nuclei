@@ -239,18 +239,19 @@ func endsWithAnchor(pattern string) bool {
 func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 	var strategies []authx.AuthStrategy
 
-	// A secret names a host, not a port: the same host reached on another port
-	// is the same host, and a domain regex must not see the port either.
+	// An exact domain matches the host without case and keeps its declared
+	// port scope. A domain regex sees the host as written, with its other
+	// spellings and port.
 	rawHost, port := splitHostPort(addr)
-	host := strings.ToLower(rawHost)
+	key := strings.ToLower(rawHost)
 	for _, entry := range f.entries {
 		if entry.domain != "" {
-			if entry.domain == host && portMatches(entry.port, port) {
+			if entry.domain == key && portMatches(entry.port, port) {
 				strategies = append(strategies, entry.strategy)
 			}
 			continue
 		}
-		if matchesDomainRegex(entry.pattern, rawHost, host, port) {
+		if matchesDomainRegex(entry.pattern, rawHost, port) {
 			strategies = append(strategies, entry.strategy)
 		}
 	}
@@ -275,35 +276,20 @@ func isDefaultPort(port string) bool {
 	return port == "80" || port == "443"
 }
 
-// matchesDomainRegex matches a domain regex against the host spellings that
-// select the same host: lower and original case, with and without its root
-// dot, bracketed IPv6 form, and the host with its port.
-func matchesDomainRegex(pattern *regexp.Regexp, rawHost, host, port string) bool {
+// matchesDomainRegex matches a domain regex against the host as written and
+// the other spellings that select the same host: with its root dot,
+// bracketed IPv6 form, and the host with its port.
+func matchesDomainRegex(pattern *regexp.Regexp, host, port string) bool {
 	candidates := []string{host}
-	if rawHost != host {
-		candidates = append(candidates, rawHost)
-	}
 	if strings.Contains(host, ":") {
 		candidates = append(candidates, "["+host+"]")
-		if rawHost != host {
-			candidates = append(candidates, "["+rawHost+"]")
-		}
 		if port != "" {
 			candidates = append(candidates, net.JoinHostPort(host, port))
-			if rawHost != host {
-				candidates = append(candidates, net.JoinHostPort(rawHost, port))
-			}
 		}
 	} else {
 		candidates = append(candidates, host+".")
-		if rawHost != host {
-			candidates = append(candidates, rawHost+".")
-		}
 		if port != "" {
 			candidates = append(candidates, host+":"+port, host+"."+":"+port)
-			if rawHost != host {
-				candidates = append(candidates, rawHost+":"+port, rawHost+"."+":"+port)
-			}
 		}
 	}
 	for _, candidate := range candidates {

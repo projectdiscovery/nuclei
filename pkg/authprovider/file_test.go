@@ -611,8 +611,8 @@ func TestDomainsRegexMatchesOnlyTheNamedHost(t *testing.T) {
 	}
 }
 
-// A secret names a host, not a port: the same host on another port, or written
-// with a root dot, is the same host.
+// A secret declared without a port applies on every port of its host, and a
+// host written with a root dot is the same host.
 func TestSecretAppliesOnEveryPort(t *testing.T) {
 	f := newTestProvider(t, []authx.Secret{{
 		Type:    "BearerToken",
