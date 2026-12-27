@@ -1535,17 +1535,23 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		return "", err
 	}
 	copyPath := file.Name()
-	if _, err := file.Write(data); err != nil {
+	// a copy that did not finish is not a copy: it is removed rather than left in
+	// the cache as a truncated checkpoint
+	discard := func(err error) (string, error) {
 		_ = file.Close()
+		_ = os.Remove(copyPath)
 		return "", err
+	}
+	if _, err := file.Write(data); err != nil {
+		return discard(err)
 	}
 	// the copy is the progress when the checkpoint is being truncated, so it has
 	// to be on the disk before the in-place write starts
 	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return "", err
+		return discard(err)
 	}
 	if err := file.Close(); err != nil {
+		_ = os.Remove(copyPath)
 		return "", err
 	}
 	return copyPath, nil
