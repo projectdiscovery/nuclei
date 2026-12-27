@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 // sessionState represents the various states a session can be in during its lifecycle.
@@ -167,7 +168,7 @@ func (s *session) start() {
 			}
 		}()
 
-		result, err := s.config.runtime.RunProgram(s.config.program)
+		result, err := protocolstate.RunProgram(s.config.runtime, s.config.program)
 		s.resultChan <- gojaRunResult{result: result, err: err}
 	}()
 }
