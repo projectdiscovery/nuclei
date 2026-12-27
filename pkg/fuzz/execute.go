@@ -492,6 +492,20 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 			rule.partType = valueType
 		}
 	}
+	// A name in the parts list is checked the same way a name in part is.
+	// An unchecked name compiles, matches no component, and the rule then
+	// fuzzes nothing at all, which looks exactly like a target with no fuzz
+	// points. "request" in the list means every part, the same as it does on
+	// its own, because it is not the name of any component.
+	for _, part := range rule.Parts {
+		valueType, ok := stringToPartType[part]
+		if !ok {
+			return errors.Errorf("invalid part value specified: %s", part)
+		}
+		if valueType == requestPartType {
+			rule.partType = requestPartType
+		}
+	}
 	if rule.Part == "" && len(rule.Parts) == 0 {
 		return errors.Errorf("no part specified for rule")
 	}
@@ -562,7 +576,7 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 
 	if rule.ruleType != replaceRegexRuleType {
 		if rule.ReplaceRegex != "" {
-			return errors.Errorf("replace-regex is only applicable for replace and replace-regex rule types")
+			return errors.Errorf("replace-regex is only applicable for the replace-regex rule type")
 		}
 	} else {
 		if rule.ReplaceRegex == "" {
