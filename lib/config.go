@@ -224,6 +224,11 @@ func WithHostRateLimit(_ context.Context, maxTokens int, duration time.Duration)
 		if duration < 0 {
 			return errors.New("host rate limit duration must not be negative")
 		}
+		// A zero duration means unlimited here, so store no budget: the
+		// engine defaults a limit without a duration to one second.
+		if duration == 0 {
+			maxTokens = 0
+		}
 		e.opts.PerHostRateLimit = true
 		e.opts.RateLimit = maxTokens
 		e.opts.RateLimitDuration = duration

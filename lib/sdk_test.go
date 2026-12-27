@@ -167,6 +167,19 @@ func TestWithOptionsPerHostRateLimitUsesUnlimitedGlobal(t *testing.T) {
 	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter should be unlimited in per-host mode")
 }
 
+func TestWithOptionsPerHostRateLimitDefaultsDuration(t *testing.T) {
+	opts := types.DefaultOptions().Copy()
+	opts.PerHostRateLimit = true
+	opts.RateLimit = 5
+	opts.RateLimitDuration = 0
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(), nuclei.WithOptions(opts), nuclei.DisableUpdateCheck())
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	require.Equal(t, time.Second, ne.Options().RateLimitDuration, "a limit without a duration defaults to one second")
+}
+
 func TestHostRateLimitThenWithOptionsUsesFinalGlobalLimit(t *testing.T) {
 	opts := types.DefaultOptions().Copy()
 	opts.RateLimit = 50

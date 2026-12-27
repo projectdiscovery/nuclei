@@ -191,6 +191,28 @@ func TestWithHostRateLimitOverridesRateLimitMinute(t *testing.T) {
 	require.Equal(t, 2*time.Second, ne.opts.RateLimitDuration)
 }
 
+func TestWithHostRateLimitZeroDurationStaysUnlimited(t *testing.T) {
+	ne := &NucleiEngine{opts: pkgtypes.DefaultOptions()}
+	require.NoError(t, WithHostRateLimit(context.Background(), 5, 0)(ne))
+	// no budget is stored, so the one second default cannot turn it into a limit
+	require.True(t, ne.opts.PerHostRateLimit)
+	require.Zero(t, ne.opts.RateLimit)
+	require.Zero(t, ne.opts.RateLimitDuration)
+}
+
+func TestCreateEphemeralObjectsDefaultsPerHostDuration(t *testing.T) {
+	opts := pkgtypes.DefaultOptions().Copy()
+	opts.PerHostRateLimit = true
+	opts.RateLimit = 5
+	opts.RateLimitDuration = 0
+
+	base := &NucleiEngine{executerOpts: &protocols.ExecutorOptions{}}
+	u, err := createEphemeralObjects(context.Background(), base, opts, nil)
+	require.NoError(t, err)
+	t.Cleanup(u.executerOpts.RateLimiter.Stop)
+	require.Equal(t, time.Second, opts.RateLimitDuration)
+}
+
 func TestCreateEphemeralObjectsUsesUnlimitedGlobalWhenPerHost(t *testing.T) {
 	opts := pkgtypes.DefaultOptions().Copy()
 	opts.PerHostRateLimit = true

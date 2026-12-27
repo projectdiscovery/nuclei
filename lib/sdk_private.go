@@ -151,7 +151,7 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 			e.opts.RateLimitDuration = time.Minute
 		}
 
-		if !e.opts.PerHostRateLimit && e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
+		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
 		if e.opts.PerHostRateLimit {
@@ -367,7 +367,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 			e.opts.RateLimit = e.opts.RateLimitMinute
 			e.opts.RateLimitDuration = time.Minute
 		}
-		if !e.opts.PerHostRateLimit && e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
+		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
 		if e.opts.PerHostRateLimit || (e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0) {
