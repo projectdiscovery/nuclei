@@ -139,8 +139,10 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	decodeSavedBody(resp, int64(request.options.Options.ResponseReadSize))
 
 	if request.options.Options.Debug || request.options.Options.DebugRequests {
-		gologger.Info().Msgf("[%s] Dumped offline-http request for %s", request.options.TemplateID, data)
-		gologger.Print().Msgf("%s", data)
+		// a saved response holds whatever the server sent, Set-Cookie included, so
+		// the printed copy is masked; the event keeps the saved bytes
+		gologger.Info().Msgf("[%s] Dumped offline-http request for %s", request.options.TemplateID, request.debugRedactor.Redact(data))
+		gologger.Print().Msgf("%s", request.debugRedactor.Redact(data))
 	}
 	gologger.Verbose().Msgf("[%s] Sent OFFLINE-HTTP request to %s", request.options.TemplateID, data)
 

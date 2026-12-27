@@ -99,6 +99,8 @@ type Request struct {
 
 	// cache any variables that may be needed for operation.
 	options *protocols.ExecutorOptions `yaml:"-" json:"-"`
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 
 	preConditionCompiled *goja.Program `yaml:"-" json:"-"`
 
@@ -110,6 +112,7 @@ type Request struct {
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	request.options = options
 	request.nonHTTPOnly = speaksOnlyNonHTTP(request.Code, request.PreCondition)
 
@@ -881,7 +884,9 @@ func (request *Request) executeRequestWithPayloads(
 	gologger.Verbose().Msgf("[%s] Sent Javascript request to %s", request.options.TemplateID, hostPort)
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(argsCopy.Args))
+		// the variables a script was handed can hold a token, so the copy that is
+		// printed and stored is masked; the script runs with the real values
+		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(argsCopy.Args)))
 
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
 			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
@@ -913,7 +918,7 @@ func (request *Request) executeRequestWithPayloads(
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(results))
+		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(results)))
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
 			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
 		}

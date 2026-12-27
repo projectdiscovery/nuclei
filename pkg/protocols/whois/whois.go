@@ -56,11 +56,14 @@ type Request struct {
 	// cache any variables that may be needed for operation.
 	client          *rdapclientpool.Client
 	options         *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 	parsedServerURL *url.URL
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	var err error
 	if request.Server != "" {
 		request.parsedServerURL, err = url.Parse(request.Server)
@@ -238,7 +241,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
 	if request.options.Options.Debug || request.options.Options.DebugResponse {
 		gologger.Debug().Msgf("[%s] Dumped WHOIS response for %s", request.options.TemplateID, query)
-		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, jsonDataString, request.options.Options.NoColor, false))
+		// the registry answer can echo a token back, so the printed copy is masked
+		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, request.debugRedactor.Redact(jsonDataString), request.options.Options.NoColor, false))
 	}
 
 	callback(event)

@@ -4,6 +4,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 )
 
@@ -14,6 +15,8 @@ type Request struct {
 	Operators *operators.Operators
 
 	options           *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 	compiledOperators []*operators.Operators
 }
 
@@ -46,6 +49,7 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	operatorsList := options.Operators
 	if request.Operators != nil {
 		operatorsList = []*operators.Operators{request.Operators}

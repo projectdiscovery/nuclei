@@ -109,6 +109,8 @@ type Request struct {
 	// replaced by a ctls to ztls chain because openssl cannot use the proxy.
 	tlsxFallback *tlsx.Service
 	options      *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 }
 
 // TmplClusterKey generates a unique key for the request
@@ -125,6 +127,7 @@ func (request *Request) IsClusterable() bool {
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
@@ -601,13 +604,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 	event := eventcreator.CreateEvent(request, data, requestOptions.Options.Debug || requestOptions.Options.DebugResponse)
 	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse || requestOptions.Options.StoreResponse {
+		// the certificate response is dumped as it came back, and the copy that is
+		// printed and stored is masked; the event keeps the response as read
+		displayResponse := request.debugRedactor.Redact(jsonDataString)
 		msg := fmt.Sprintf("[%s] Dumped SSL response for %s", requestOptions.TemplateID, input.MetaInput.Input)
 		if requestOptions.Options.Debug || requestOptions.Options.DebugResponse {
 			gologger.Debug().Msg(msg)
-			gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, jsonDataString, requestOptions.Options.NoColor, false))
+			gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, displayResponse, requestOptions.Options.NoColor, false))
 		}
 		if requestOptions.Options.StoreResponse {
-			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, jsonDataString))
+			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, displayResponse))
 		}
 	}
 	callback(event)

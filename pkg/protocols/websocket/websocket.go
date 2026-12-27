@@ -75,6 +75,8 @@ type Request struct {
 	// cache any variables that may be needed for operation.
 	dialer  *fastdialer.Dialer
 	options *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 }
 
 // Input is an input for the websocket protocol
@@ -101,6 +103,7 @@ const (
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
@@ -430,7 +433,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
 		gologger.Debug().Str("address", input).Msgf("[%s] Dumped Websocket request for %s", requestOptions.TemplateID, input)
-		gologger.Print().Msgf("%s", requestOutput)
+		// the frame carries whatever the template sends, so the printed copy is
+		// masked; the event keeps the frame as written
+		gologger.Print().Msgf("%s", request.debugRedactor.Redact(requestOutput))
 	}
 
 	requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
@@ -466,7 +471,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		internalWrappedEvent.OperatorsResult.PayloadValues = payloadValues
 	})
 	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse {
-		responseOutput := responseBuilder.String()
+		responseOutput := request.debugRedactor.Redact(responseBuilder.String())
 		gologger.Debug().Msgf("[%s] Dumped Websocket response for %s", requestOptions.TemplateID, input)
 		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, responseOutput, requestOptions.Options.NoColor, false))
 	}

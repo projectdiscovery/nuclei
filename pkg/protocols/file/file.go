@@ -26,6 +26,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 )
 
@@ -88,6 +89,8 @@ type Request struct {
 
 	// cache any variables that may be needed for operation.
 	options             *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 	mimeTypesChecks     []string
 	extensions          map[string]struct{}
 	denyList            map[string]struct{}
@@ -147,6 +150,7 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	// if there are no matchers/extractors, we trigger an error as no operation would be performed on the template
 	if request.IsEmpty() {
 		return errors.New("empty operators")
