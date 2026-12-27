@@ -35,7 +35,6 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	contextutil "github.com/projectdiscovery/utils/context"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -312,8 +311,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	runMetaSrc := metaSrc
 	ctx, cancel := context.WithTimeoutCause(input.Context(), request.options.Options.GetTimeouts().CodeExecutionTimeout, ErrCodeExecutionDeadline)
 	defer cancel()
-	// Note: we use contextutil despite the fact that gozero accepts context as argument
-	gOutput, err := contextutil.ExecFuncWithTwoReturns(ctx, func() (*gozerotypes.Result, error) {
+	// the run is given its own context with the code execution deadline
+	gOutput, err, completed := execFuncWithOutcome(ctx, func() (*gozerotypes.Result, error) {
 		// Cleanup runs in the worker so a timed-out run still owns its source
 		// until the engine returns. gozero closes this descriptor before it runs
 		// the source (EarlyCloseFileDescriptor), and its Cleanup stops at that
@@ -342,10 +341,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		}
 		return request.gozero.Eval(ctx, src, metaSrc)
 	})
-	// the outcome is read here, at the execution boundary: a run that finished
-	// before its deadline is a finished run, even if the deadline passes while
-	// its output is logged
-	unfinished := ctx.Err() != nil
+	// the outcome is the one the helper reported: a run that finished before its
+	// deadline is a finished run, even if the deadline passes while its output is
+	// logged, and reading ctx.Err() here could not tell the two apart
+	unfinished := !completed
 	if gOutput == nil {
 		// write error to stderr buff
 		var buff bytes.Buffer
