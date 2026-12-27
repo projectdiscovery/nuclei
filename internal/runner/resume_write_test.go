@@ -327,6 +327,9 @@ func TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails(t *testing.T) {
 // is replaced: a run under sudo must not leave a file its owner can no longer
 // read, so the new file keeps the permissions the old one had.
 func TestSaveResumeConfigKeepsTheCheckpointMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Chmod only clears the read-only attribute on Windows, so the mode it reports is not the one set here")
+	}
 	path := filepath.Join(t.TempDir(), "checkpoint.cfg")
 	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
 	require.NoError(t, os.Chmod(path, 0o644))
