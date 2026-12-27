@@ -39,6 +39,9 @@ func TestAnUnusableRedirectIsReportedAsTheRedirect(t *testing.T) {
 		// a host with a scheme the client cannot speak: the empty-host check
 		// passes, so only the scheme check stops it
 		{name: "scheme the client cannot speak", loc: "ftp://127.0.0.1:1/x"},
+		// a port with no host name: Host holds the port, so the check has to
+		// read the host name or the hop is followed and the 3xx lost
+		{name: "port with no host name", loc: "http://:80/x"},
 	}
 
 	for _, test := range locations {

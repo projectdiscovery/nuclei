@@ -903,7 +903,7 @@ func stopRetryOnHeldRedirect(policy retryablehttp.CheckRetry) retryablehttp.Chec
 // scheme the client cannot speak, is a hop that would fail in the transport,
 // and failing there drops the response that carried the redirect.
 func isUsableRedirectTarget(target *url.URL) bool {
-	if target == nil || target.Host == "" {
+	if target == nil || target.Hostname() == "" {
 		return false
 	}
 	return target.Scheme == "http" || target.Scheme == "https"
