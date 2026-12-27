@@ -81,7 +81,7 @@ func rejectInlineDirectives(data []byte) error {
 		if len(match) < 4 || match[2] < 0 {
 			continue
 		}
-		if quoted[match[2]] {
+		if match[2] < len(quoted) && quoted[match[2]] {
 			// the text is part of a quoted value, not a directive
 			continue
 		}
@@ -336,7 +336,7 @@ func includeDirectives(data []byte) []includeDirective {
 		if len(match) < 6 || match[4] < 0 {
 			continue
 		}
-		if quoted[match[4]] {
+		if match[4] < len(quoted) && quoted[match[4]] {
 			// the text is part of a quoted value, not a directive
 			continue
 		}
