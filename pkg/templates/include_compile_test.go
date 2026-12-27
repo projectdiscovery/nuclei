@@ -130,10 +130,11 @@ func TestParsePicksUpAChangedInclude(t *testing.T) {
 	require.Equal(t, []interface{}{"operator"}, second.RequestsHTTP[0].Payloads["users"], "the second parse served the previous include from the cache")
 }
 
-// TestParsePicksUpAnIncludeCreatedLater guards both caches against a directive
-// that could not be resolved: the parent's bytes are unchanged, so nothing about
-// the file says the template is settled, and the parse after the included file
-// appears has to expand it.
+// TestParsePicksUpAnIncludeCreatedLater guards the compile path against a
+// directive that could not be resolved: the parent's bytes are unchanged, so
+// nothing about the file says the template is settled, and the parse after the
+// included file appears has to expand it. The parser's own cache is covered by
+// TestParseTemplateKeepsAnIncludeTemplateListed.
 func TestParsePicksUpAnIncludeCreatedLater(t *testing.T) {
 	setup()
 

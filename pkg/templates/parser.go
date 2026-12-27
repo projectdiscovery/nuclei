@@ -300,12 +300,14 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 	// comments, so it is cached as before.
 	expandsIncludes := yamlutil.HasIncludeDirective(sourceData) &&
 		fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML
-	if !expandsIncludes {
-		if cacheSource {
-			p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
-		} else {
-			p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
-		}
+	if expandsIncludes {
+		// a listing of the templates has to find this one, so it is stored; a
+		// parse does not get it back, so the directive is expanded again
+		p.parsedTemplatesCache.StoreUnsettledForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
+	} else if cacheSource {
+		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
+	} else {
+		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
 	}
 
 	return template, nil

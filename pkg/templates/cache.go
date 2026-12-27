@@ -30,6 +30,10 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	// unsettled marks an entry whose source carries an include directive: it is
+	// kept so that a listing of the templates finds it, but it is never served to
+	// a parse, which has to expand the directive again.
+	unsettled bool
 }
 
 // setModTime sets the modification time of the file if it exists.
@@ -105,11 +109,27 @@ func (t *Cache) StoreForSyntax(id string, tpl *Template, raw []byte, err error, 
 }
 
 func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error) {
+	t.storeEntryIn(store, id, tpl, raw, err, false)
+}
+
+// StoreUnsettledForSyntax stores a template whose source carries an include
+// directive: a listing finds it, and a parse does not, so the directive is
+// expanded again on the next parse.
+func (t *Cache) StoreUnsettledForSyntax(id string, tpl *Template, raw []byte, err error, noStrictSyntax bool) {
+	if noStrictSyntax {
+		t.storeEntryIn(t.laxItems, id, tpl, raw, err, true)
+		return
+	}
+	t.storeEntryIn(t.items, id, tpl, raw, err, true)
+}
+
+func (t *Cache) storeEntryIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error, unsettled bool) {
 	entry := parsedTemplate{
-		template: tpl,
-		err:      err,
-		raw:      conversion.String(raw),
-		filePath: id,
+		template:  tpl,
+		err:       err,
+		raw:       conversion.String(raw),
+		filePath:  id,
+		unsettled: unsettled,
 	}
 
 	entry.setModTime(id)
@@ -121,19 +141,32 @@ func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id 
 // lax lookups; a lax entry only satisfies lax lookups.
 func (t *Cache) HasForSyntax(template string, noStrictSyntax bool) (*Template, []byte, error) {
 	if noStrictSyntax {
-		if tpl, raw, err, ok := lookupValid(t.laxItems, template); ok {
+		if tpl, raw, err, ok := lookupSettled(t.laxItems, template); ok {
 			return tpl, raw, err
 		}
-		if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+		if tpl, raw, err, ok := lookupSettled(t.items, template); ok {
 			return tpl, raw, err
 		}
 		return nil, nil, nil
 	}
 
-	if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+	if tpl, raw, err, ok := lookupSettled(t.items, template); ok {
 		return tpl, raw, err
 	}
 	return nil, nil, nil
+}
+
+// lookupSettled is lookupValid for a caller that has to parse the template: an
+// unsettled entry is reported as absent, so the caller parses the source again.
+func lookupSettled(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
+	if store == nil {
+		return nil, nil, nil, false
+	}
+	value, ok := store.Get(template)
+	if !ok || value.unsettled {
+		return nil, nil, nil, false
+	}
+	return lookupValid(store, template)
 }
 
 // Get returns only the template without raw bytes

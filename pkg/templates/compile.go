@@ -818,10 +818,6 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 	return template, err
 }
 
-// parseTemplateFromData parses and compiles template data while also returning
-// the prepared pre-compilation template definition that is safe to cache.
-// honourParserStrictness is true for [ParseTemplateFromReader]; file parsing
-// keeps its historical lax decoding.
 // preprocessTemplateIncludes expands the include directives of a local template
 // file, and the expanded bytes are what the template is parsed and verified
 // from. A signed template that carries an include therefore fails verification:
@@ -838,6 +834,10 @@ func preprocessTemplateIncludes(data []byte, filePath string) ([]byte, error) {
 	return yaml.PreProcess(data, filePath)
 }
 
+// parseTemplateFromData parses and compiles template data while also returning
+// the prepared pre-compilation template definition that is safe to cache.
+// honourParserStrictness is true for [ParseTemplateFromReader]; file parsing
+// keeps its historical lax decoding.
 func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, *Template, error) {
 	// a preprocessor is a variable like
 	// {{randstr}} which is replaced before unmarshalling
