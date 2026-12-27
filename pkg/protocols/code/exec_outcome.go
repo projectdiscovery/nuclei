@@ -36,7 +36,10 @@ func execFuncWithOutcome[T any](ctx context.Context, fn func() (T, error)) (T, e
 		var zero T
 		return zero, ctx.Err(), false
 	}
-	if interrupted(result.err) {
+	// a local engine whose command the deadline killed returns the command's
+	// own error ("signal: killed"), not the context's: a failure that comes
+	// back once the context is done is the stop, and its output is partial
+	if interrupted(result.err) || (result.err != nil && ctx.Err() != nil) {
 		var zero T
 		return zero, result.err, false
 	}

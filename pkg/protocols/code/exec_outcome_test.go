@@ -3,8 +3,11 @@ package code
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/gozero/cmdexec"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,20 +42,19 @@ func TestExecFuncWithOutcomeReportsAWorkerThatIsStillRunning(t *testing.T) {
 	})
 
 	blocked := make(chan struct{})
-	done := make(chan struct{})
+	done := make(chan bool, 1)
 	go func() {
-		defer close(done)
 		_, _, completed := execFuncWithOutcome(ctx, func() (string, error) {
 			close(blocked)
 			<-release
 			return "patched", nil
 		})
-		require.False(t, completed)
+		done <- completed
 	}()
 
 	<-blocked
 	cancel()
-	<-done
+	require.False(t, <-done)
 }
 
 // an engine that is killed returns the interruption with its partial output: the
@@ -107,4 +109,33 @@ func TestAwaitOutcomeReportsAWorkerThatDidNotPublish(t *testing.T) {
 	result, produced := awaitOutcome(ctx, make(chan execResult[string], 1))
 	require.False(t, produced)
 	require.Equal(t, "", result.value)
+}
+
+// lateWaiter is the run's context as seen by a caller scheduled only after the
+// worker returned: its Done is never read first, and Err is the deadline's.
+type lateWaiter struct{ context.Context }
+
+func (lateWaiter) Done() <-chan struct{} { return nil }
+
+// a script the deadline killed comes back from gozero with "signal: killed",
+// not the context's error: when that result reaches a late caller first, the
+// run is still a stopped run and its partial output is not its answer
+func TestExecFuncWithOutcomeTreatsAKilledScriptAsUnfinished(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is not available")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	value, err, completed := execFuncWithOutcome(lateWaiter{ctx}, func() (string, error) {
+		cmd, err := cmdexec.NewCommand("sh", "-c", "echo partial; exec sleep 5")
+		if err != nil {
+			return "", err
+		}
+		res, err := cmd.Execute(ctx)
+		return res.Stdout.String(), err
+	})
+	require.Error(t, err)
+	require.False(t, completed, "a killed script's partial output was reported as a finished run: %v", err)
+	require.Equal(t, "", value)
 }
