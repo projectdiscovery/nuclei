@@ -437,3 +437,32 @@ func TestEvaluateKeepsAQuoteInABracketedName(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "X", rendered)
 }
+
+// TestEvaluateRendersALongExpression guards the length of a candidate: a helper
+// call that embeds a large literal, such as a serialized payload, is a real
+// template expression and has to render whatever its length.
+func TestEvaluateRendersALongExpression(t *testing.T) {
+	payload := strings.Repeat("a", 5000)
+
+	rendered, err := Evaluate("{{to_upper('"+payload+"')}}", nil)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("A", 5000), rendered)
+}
+
+// TestEvaluateKeepsACloserInsideABracketedName guards the closer check: a "}}"
+// inside a bracketed variable name is part of the name, not the end of the
+// expression.
+func TestEvaluateKeepsACloserInsideABracketedName(t *testing.T) {
+	rendered, err := Evaluate("{{to_upper([a'}}'b])}}", map[string]interface{}{"a'}}'b": "x"})
+	require.NoError(t, err)
+	require.Equal(t, "X", rendered)
+}
+
+// TestEvaluateEndsABracketedNameAtItsFirstBracket guards the name's extent: the
+// parser ends a bracketed name at its first ']', so the quote after it starts a
+// string and a "}}" inside that string is not the closer.
+func TestEvaluateEndsABracketedNameAtItsFirstBracket(t *testing.T) {
+	rendered, err := Evaluate("{{concat([a[b], '}}')}}", map[string]interface{}{"a[b": "x"})
+	require.NoError(t, err)
+	require.Equal(t, "x}}", rendered)
+}

@@ -251,16 +251,11 @@ func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]inter
 	return exps
 }
 
-const (
-	// maxFailedLooks bounds how many open markers may look for a closer and find
-	// none within the length an expression may have.
-	maxFailedLooks = 4096
-
-	// maxExpressionLen is the longest expression the scan reads between its
-	// markers. A template expression is a short call or a comparison, and a
-	// candidate longer than this is text that happens to sit between two markers.
-	maxExpressionLen = 4096
-)
+// maxWastedScanBytes bounds the bytes the scan reads on looks that yield no
+// expression. A look that finds an expression costs nothing, so a long expression
+// is read in full; text that repeats an open marker and closes it only at the end
+// of the string spends this on looks that found nothing.
+const maxWastedScanBytes = 64 << 20
 
 // expressionSpan is one expression in template text: data[start:end] is the
 // whole marker and expression is the text between its markers.
@@ -281,12 +276,12 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 
 	var spans []expressionSpan
 
-	// failedLooks bounds the open markers whose look finds no closer within the
-	// length an expression may have. Text whose markers each close a few bytes
-	// later never spends one; text that repeats an open marker and closes it only
-	// at the end of the string spends one per marker, so the scan ends instead of
-	// reading a bounded window for every marker in the string.
-	failedLooks := 0
+	// budget bounds the bytes read by looks that yielded no expression. A look
+	// that finds the expression it is looking for costs nothing, so an expression
+	// may be as long as it likes; text that repeats an open marker and closes it
+	// only at the end of the string spends the budget on looks that found
+	// nothing, and the scan ends instead of reading the suffix once per marker.
+	budget := maxWastedScanBytes
 
 	for offset := 0; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
@@ -303,22 +298,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		// spans one can parse. Looking no further than that marker and moving on
 		// when its candidate is not an expression keeps a string of plain
 		// placeholders from trying every later close marker in the suffix.
-		// The look stops at the longest candidate that could be an expression. A
-		// gap longer than that cannot end an expression, so the opener costs one
-		// bounded look and nothing else, and it does not spend the budget: the
-		// expressions after a run of them still get theirs.
-		limit := inner + maxExpressionLen + len(closeMarker)
-		if limit > len(data) {
-			limit = len(data)
-		}
-		closeIndex, _ := firstUnquotedClose(data[:limit], closeMarker, inner)
-		if closeIndex < 0 && limit < len(data) {
-			failedLooks++
-			if failedLooks > maxFailedLooks {
-				break
-			}
-			continue
-		}
+		closeIndex, scanned := firstUnquotedClose(data, closeMarker, inner)
 
 		if closeIndex < 0 {
 			// A failed search that found no close marker at all means no later open
@@ -327,9 +307,17 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			if !strings.Contains(data[inner:], closeMarker) {
 				break
 			}
+			budget -= scanned
 		} else if expression := data[inner:closeIndex]; isExpression(expression, base) {
 			spans = append(spans, expressionSpan{start: start, end: closeIndex + len(closeMarker), expression: expression})
 			offset = closeIndex + len(closeMarker)
+		} else {
+			// a candidate that is not an expression is work that bought nothing
+			budget -= scanned
+		}
+
+		if budget < 0 {
+			break
 		}
 
 	}
@@ -343,12 +331,17 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 // so a candidate that ends there cannot parse.
 func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 	var quote byte
-	depth, brackets := 0, 0
+	depth := 0
+	// A close marker that is itself a bracket, such as "]]", is the template's
+	// marker rather than a variable name, so brackets are not tracked for it.
+	trackBrackets := !strings.HasPrefix(closeMarker, "]")
+	inBracket := false
 	for i := start; i+len(closeMarker) <= len(data); i++ {
-		// The closer is matched before the character is read as anything else:
-		// a closer that is itself a bracket, such as "]]", would otherwise be
-		// counted as a closing bracket and never end the expression.
-		if quote == 0 && strings.HasPrefix(data[i:], closeMarker) {
+		// The closer is matched before the character is read as anything else: a
+		// closer that is itself a bracket would otherwise be counted as a closing
+		// bracket and never end the expression. A closer inside a bracketed name
+		// is not the template's, so the name has to be closed first.
+		if quote == 0 && !inBracket && strings.HasPrefix(data[i:], closeMarker) {
 			return i, i - start + len(closeMarker)
 		}
 
@@ -360,17 +353,14 @@ func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 			case quote:
 				quote = 0
 			}
-		case brackets > 0:
+		case inBracket:
 			// A bracketed name is a variable, not a string: a quote inside it is
-			// part of the name, as in [a'b].
-			switch char {
-			case '[':
-				brackets++
-			case ']':
-				brackets--
+			// part of the name, and the name ends at its first ']'.
+			if char == ']' {
+				inBracket = false
 			}
-		case char == '[':
-			brackets++
+		case trackBrackets && char == '[':
+			inBracket = true
 		case char == '\'' || char == '"':
 			quote = char
 		case char == '(':
