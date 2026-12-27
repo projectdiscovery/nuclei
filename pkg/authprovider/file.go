@@ -174,13 +174,17 @@ func (f *FileAuthProvider) compileRegex(pattern string) (*regexp.Regexp, error) 
 //
 // A pattern may end inside a \Q...\E quoted literal, which quotes the closing
 // group and anchor too and makes the anchored expression fail to compile, so
-// the literal is closed first.
+// the literal is closed first. A pattern with its own end anchor keeps its
+// start free, while a pattern with only a start anchor gets the end anchored.
 func anchorPattern(pattern string) string {
 	if hasUnclosedQuotedLiteral(pattern) {
 		pattern += `\E`
 	}
-	if strings.HasPrefix(pattern, "^") || endsWithAnchor(pattern) {
+	if endsWithAnchor(pattern) {
 		return `(?:` + pattern + `)`
+	}
+	if strings.HasPrefix(pattern, "^") {
+		return `(?:` + pattern + `)$`
 	}
 	return `^(?:` + pattern + `)$`
 }

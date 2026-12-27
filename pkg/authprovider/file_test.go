@@ -665,6 +665,12 @@ func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
 		misses  []string
 	}{
 		{
+			name:    "start anchor matches only the named host",
+			pattern: `^example\.com`,
+			matches: []string{"example.com"},
+			misses:  []string{"example.com.attacker.test", "notexample.com"},
+		},
+		{
 			name:    "anchored suffix matches subdomains",
 			pattern: `\.example\.com$`,
 			matches: []string{"api.example.com", "api.example.com:8443"},
