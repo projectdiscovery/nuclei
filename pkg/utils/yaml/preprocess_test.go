@@ -267,3 +267,37 @@ func TestPreProcessChargesAnIncludeOncePerExpansion(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(out), "value-0", "the payload did not reach the output")
 }
+
+// TestPaddedSizeCountsThePaddingAlone guards the size the expansion is charged
+// for. The padding is written in place of the newline it follows, so a line grows
+// by the indentation and not by the indentation plus the newline that the content
+// already carries. Counting the newline twice refused valid includes well under
+// the limit.
+func TestPaddedSizeCountsThePaddingAlone(t *testing.T) {
+	content := []byte("a\nb\nc\n")
+	require.Equal(t, len(content), paddedSize(content, []byte("\n")), "an unindented directive adds nothing")
+	require.Equal(t, len(content)+3*4, paddedSize(content, []byte("\n    ")))
+	require.Equal(t, len(content), paddedSize(content, nil))
+}
+
+// TestPreProcessAcceptsAnIncludeJustUnderTheLimit is the same rule end to end: a
+// file of 8,388,000 bytes under an unindented directive is inside the limit, and
+// the newline counting used to charge it another 2,097,000 bytes and refuse it.
+func TestPreProcessAcceptsAnIncludeJustUnderTheLimit(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	line := []byte("- x\n")
+	lines := (maxExpandedIncludeBytes - 600) / len(line)
+	content := bytes.Repeat(line, lines)
+	require.Less(t, len(content), maxExpandedIncludeBytes)
+
+	childPath := filepath.Join(dir, "big.yaml")
+	require.NoError(t, os.WriteFile(childPath, content, 0o600))
+
+	out, err := PreProcess([]byte("# !include:"+childPath+"\nid: root\n"), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	// the newline that ended the directive line stays, and the rest is the
+	// content written unchanged
+	require.Equal(t, len(content)+1, len(out)-len("id: root\n"))
+}

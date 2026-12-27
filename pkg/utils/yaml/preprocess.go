@@ -55,11 +55,15 @@ const maxExpandedIncludeBytes = 8 << 20
 // so a large indentation cannot wrap into a small number.
 func paddedSize(content, pad []byte) int {
 	newlines := bytes.Count(content, []byte("\n"))
-	if len(pad) == 0 || newlines == 0 {
+	// The padding is written in place of the newline it follows, so a line grows
+	// by the indentation alone and not by the indentation plus the newline that
+	// was already counted in the content.
+	growth := len(pad) - 1
+	if growth <= 0 || newlines == 0 {
 		return len(content)
 	}
-	padded := newlines * len(pad)
-	if padded/newlines != len(pad) || padded > math.MaxInt-len(content) {
+	padded := newlines * growth
+	if padded/newlines != growth || padded > math.MaxInt-len(content) {
 		return math.MaxInt
 	}
 	return len(content) + padded
