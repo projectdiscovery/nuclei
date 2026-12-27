@@ -202,19 +202,27 @@
         },
         "class": {
           "default": "inet",
-          "description": "DNS request class\nSupported values: inet, csnet, chaos, hesiod, none, any",
+          "description": "DNS request class\nSupported values: inet, csnet, chaos, hesiod, none, any,\nor the standard mnemonics IN, CS, CH, HS in either case",
           "enum": [
             "inet",
             "csnet",
             "chaos",
             "hesiod",
             "none",
-            "any"
+            "any",
+            "IN",
+            "CS",
+            "CH",
+            "HS",
+            "in",
+            "cs",
+            "ch",
+            "hs"
           ],
           "examples": [
             "inet"
           ],
-          "markdownDescription": "DNS request class\nSupported values: inet, csnet, chaos, hesiod, none, any",
+          "markdownDescription": "DNS request class\nSupported values: inet, csnet, chaos, hesiod, none, any,\nor the standard mnemonics IN, CS, CH, HS in either case",
           "title": "class of DNS request",
           "type": "string"
         },
