@@ -76,7 +76,7 @@ func PreProcess(data []byte, templatePath string) ([]byte, error) {
 // where the included content was meant to be.
 func rejectInlineDirectives(data []byte) error {
 	valueLines := blockScalarLines(data)
-	quoted := quotedScalarBytes(data)
+	quoted := quotedScalarBytes(data, valueLines)
 	for _, match := range reInlineImportsPattern.FindAllSubmatchIndex(data, -1) {
 		if len(match) < 4 || match[2] < 0 {
 			continue
@@ -232,22 +232,33 @@ type includeDirective struct {
 	path       string
 }
 
-// includeDirectives returns the directives of data that name a template file. A
-// directive naming anything else is not an include and keeps the meaning it has
-// always had, which is the comment it was written as, so a template that
-// mentions one in a comment still loads.
 // quotedScalarBytes marks the bytes that are inside a quoted scalar value, single
 // or double quoted, including a quoted value that runs over several lines. A
 // directive written there is part of a string and not a directive: expanding it
 // would rewrite the value, and refusing it would stop a template that only
-// mentions the directive from loading.
-func quotedScalarBytes(data []byte) []bool {
+// mentions the directive from loading. A quote on a line of a block scalar or in
+// a comment starts no value, so an unmatched quote there does not hide the
+// directives that follow.
+func quotedScalarBytes(data []byte, valueLines map[int]bool) []bool {
 	inside := make([]bool, len(data))
 	var quote byte
+	line := 1
+	inComment := false
 	for index := 0; index < len(data); index++ {
 		char := data[index]
+		if char == '\n' {
+			line++
+			inComment = false
+		}
 		if quote == 0 {
-			if (char == '\'' || char == '"') && opensQuotedScalar(data, index) {
+			if inComment {
+				continue
+			}
+			if char == '#' && startsComment(data, index) {
+				inComment = true
+				continue
+			}
+			if (char == '\'' || char == '"') && !valueLines[line] && opensQuotedScalar(data, index) {
 				quote = char
 				inside[index] = true
 			}
@@ -257,6 +268,9 @@ func quotedScalarBytes(data []byte) []bool {
 		if quote == '"' && char == '\\' && index+1 < len(data) {
 			index++
 			inside[index] = true
+			if data[index] == '\n' {
+				line++
+			}
 			continue
 		}
 		if char != quote {
@@ -271,6 +285,19 @@ func quotedScalarBytes(data []byte) []bool {
 		quote = 0
 	}
 	return inside
+}
+
+// startsComment reports whether the '#' at index begins a comment: it is at the
+// start of a line or follows a space or a tab.
+func startsComment(data []byte, index int) bool {
+	if index == 0 {
+		return true
+	}
+	switch data[index-1] {
+	case ' ', '\t', '\n', '\r':
+		return true
+	}
+	return false
 }
 
 // opensQuotedScalar reports whether the quote at index starts a value: it follows
@@ -296,10 +323,14 @@ func opensQuotedScalar(data []byte, index int) bool {
 	return false
 }
 
+// includeDirectives returns the directives of data that name a template file. A
+// directive naming anything else is not an include and keeps the meaning it has
+// always had, which is the comment it was written as, so a template that
+// mentions one in a comment still loads.
 func includeDirectives(data []byte) []includeDirective {
 	matches := reImportsPattern.FindAllSubmatchIndex(data, -1)
 	valueLines := blockScalarLines(data)
-	quoted := quotedScalarBytes(data)
+	quoted := quotedScalarBytes(data, valueLines)
 	directives := make([]includeDirective, 0, len(matches))
 	for _, match := range matches {
 		if len(match) < 6 || match[4] < 0 {
@@ -397,10 +428,6 @@ func trailingCommentIndex(line string) int {
 	return -1
 }
 
-// templateNameEndingAt returns the template file the text names, when a template
-// extension ends it or is followed by a space or a tab. "data.yml.txt" names no
-// template file, and a name that carries an extension inside it is not cut short
-// of the extension that ends it.
 // asciiLower lowercases the ASCII letters in line and leaves every other byte
 // alone, so an offset into the result is an offset into line.
 func asciiLower(line string) string {
@@ -413,6 +440,10 @@ func asciiLower(line string) string {
 	return string(lower)
 }
 
+// templateNameEndingAt returns the template file the text names, when a template
+// extension ends it or is followed by a space or a tab. "data.yml.txt" names no
+// template file, and a name that carries an extension inside it is not cut short
+// of the extension that ends it.
 func templateNameEndingAt(line string) (string, bool) {
 	end := -1
 	// The loader reads a template extension without regard to case, so an
