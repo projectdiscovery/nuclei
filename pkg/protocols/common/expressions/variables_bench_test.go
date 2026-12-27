@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -24,6 +25,20 @@ func BenchmarkContainsUnresolvedVariables(b *testing.B) {
 				if (err != nil) != tc.unresolved {
 					b.Fatalf("unexpected variable check result: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// BenchmarkReferencedNamesNestedMarkers measures the dependency scan over a
+// value that nests a marker in every one of its markers.
+func BenchmarkReferencedNamesNestedMarkers(b *testing.B) {
+	for _, count := range []int{400, 800} {
+		value := strings.Repeat(`{{to_upper('{{second}}')}}`, count)
+		b.Run(fmt.Sprintf("%d markers", count), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ReferencedNames(value)
 			}
 		})
 	}

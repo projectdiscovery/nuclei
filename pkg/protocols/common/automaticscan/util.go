@@ -22,11 +22,20 @@ func getTemplateDirs(opts Options) ([]string, error) {
 	// Collect path for default directories we want to look for templates in
 	var allTemplates []string
 	for _, directory := range defaultTemplatesDirectories {
-		templates, err := opts.ExecuterOpts.Catalog.GetTemplatePath(directory)
+		paths, err := opts.ExecuterOpts.Catalog.GetTemplatePath(directory)
 		if err != nil {
-			return nil, errors.Wrap(err, "could not get templates in directory")
+			// A tree that could only be read in part still gives the automatic
+			// scan templates to work with, so the readable part is used and the
+			// part that could not be read is reported. Only a directory that
+			// produced nothing at all fails here.
+			if len(paths) == 0 {
+				return nil, errors.Wrap(err, "could not get templates in directory")
+			}
+			if logger := opts.ExecuterOpts.Logger; logger != nil {
+				logger.Warning().Msgf("Could not read every template in %s: %s", directory, err)
+			}
 		}
-		allTemplates = append(allTemplates, templates...)
+		allTemplates = append(allTemplates, paths...)
 	}
 	allTemplates = sliceutil.Dedupe(allTemplates)
 	if len(allTemplates) == 0 {

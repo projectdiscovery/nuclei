@@ -309,6 +309,7 @@ func (e *NucleiEngine) closeInternal() {
 	if e.opts != nil {
 		generators.ClearOptionsPayloadMap(e.opts)
 	}
+	generators.ClearPayloadFileCache()
 	// Purge engine-owned template caches. A caller-supplied parser remains
 	// untouched, while its engine-local compiled cache is always released.
 	if e.compiledParser != nil && e.compiledParser != e.parser {
@@ -358,6 +359,8 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 		return ErrNoTemplatesAvailable
 	}
 
+	// Reset service placement and adaptive limits in place for compiled templates.
+	e.executerOpts.ResetScanState()
 	e.resetResumeProgress()
 
 	_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)

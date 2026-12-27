@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 var (
 	knownConfigFiles     = []string{"cves.json", "contributors.json", "TEMPLATES-STATS.json"}
 	knownMiscDirectories = []string{".git", ".github", "helpers"}
+	// TrustedTemplateDomains lists remote hosts allowed for remote templates without extra config.
+	TrustedTemplateDomains = []string{"cloud.projectdiscovery.io"}
 )
 
 // TemplateFormat
@@ -63,16 +66,32 @@ func GetKnownMiscDirectories() []string {
 //
 // A URL that names the file only in its query, such as
 // https://host/download?file=t.yaml, has no extension in its path, so the
-// URL's own suffix decides. The path keeps precedence whenever it has an
-// extension, and the URL is never rewritten here because it is fetched as
-// written. Classification and decoding both read the extension through this
-// function, so a URL cannot be accepted as a template and then fail to decode
-// for want of a format.
+// query decides: the first parameter naming a YAML or JSON file, so a later
+// parameter (?file=t.yaml&raw=1) is not glued onto it and a dotted value
+// (?ref=v1.2) does not hide the fragment. A fragment is never sent to the
+// server, but a URL that names the file only there (https://host/download#t.yaml) has always been read as a
+// format hint for an endpoint without an extension, so it stays the last
+// fallback. Reading each part of the URL on its own is what keeps a fragment
+// from leaving the query's name as ".yaml#top", which is no extension at all.
+//
+// The URL is never rewritten here because it is fetched as written, and
+// classification and decoding both read the extension through this function,
+// so a URL cannot be accepted as a template and then fail to decode for want
+// of a format.
 func templateExtension(pathOrURL string) string {
 	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 		if ext := strings.ToLower(filepath.Ext(parsed.Path)); ext != "" {
 			return ext
 		}
+		for param := range strings.SplitSeq(parsed.RawQuery, "&") {
+			if ext := strings.ToLower(filepath.Ext(param)); slices.Contains(GetSupportTemplateFileExtensions(), ext) {
+				return ext
+			}
+		}
+		if ext := strings.ToLower(filepath.Ext(parsed.Fragment)); ext != "" {
+			return ext
+		}
+		return strings.ToLower(filepath.Ext(parsed.RawQuery))
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
 }
@@ -104,10 +123,113 @@ func IsTemplateURL(rawURL string) bool {
 	return slices.Contains(GetSupportTemplateFileExtensions(), templateExtension(rawURL))
 }
 
+// IsRemoteTemplateURL reports whether rawURL is an http(s) URL targeting a supported template file.
+func IsRemoteTemplateURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	return IsTemplateURL(rawURL)
+}
+
+// EffectiveRemoteTemplateDomains returns configured domains combined with built-in trusted domains.
+func EffectiveRemoteTemplateDomains(configured []string) []string {
+	return slices.Concat(configured, TrustedTemplateDomains)
+}
+
+// ValidateRemoteTemplateURL validates that rawURL uses http(s) and targets
+// a host present in remoteTemplateDomainList.
+func ValidateRemoteTemplateURL(rawURL string, remoteTemplateDomainList []string) error {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(parsedURL.Scheme, "http") && !strings.EqualFold(parsedURL.Scheme, "https") {
+		return fmt.Errorf("remote template URL %s has an unsupported scheme %q", rawURL, parsedURL.Scheme)
+	}
+	if !isAllowedRemoteTemplateHost(parsedURL, remoteTemplateDomainList) {
+		return fmt.Errorf("remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
+	}
+	return nil
+}
+
+// ValidateRemoteTemplateStepURL validates that rawURL targets an http(s) template file
+// hosted on an allowlisted remote template domain.
+func ValidateRemoteTemplateStepURL(rawURL string, remoteTemplateDomainList []string) error {
+	if !IsRemoteTemplateURL(rawURL) {
+		return fmt.Errorf("remote template URL %s has an unsupported scheme or format", rawURL)
+	}
+	return ValidateRemoteTemplateURL(rawURL, remoteTemplateDomainList)
+}
+
+// isAllowedRemoteTemplateHost reports whether the host of the URL is in the
+// allowlist. Host names are case-insensitive. An entry without a port admits
+// only the scheme's default port, so another service on the same host needs
+// its own entry; an entry with a port admits exactly that port.
+func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []string) bool {
+	hostname := parsedURL.Hostname()
+	port := parsedURL.Port()
+	if port == "" {
+		port = defaultRemoteTemplatePort(parsedURL.Scheme)
+	}
+	for _, entry := range remoteTemplateDomainList {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		entryHost, entryPort := splitAllowlistEntry(entry)
+		if !strings.EqualFold(entryHost, hostname) {
+			continue
+		}
+		if entryPort == "" {
+			if port == defaultRemoteTemplatePort(parsedURL.Scheme) {
+				return true
+			}
+			continue
+		}
+		if entryPort == port {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultRemoteTemplatePort returns the default port for an http(s) scheme.
+func defaultRemoteTemplatePort(scheme string) string {
+	if strings.EqualFold(scheme, "http") {
+		return "80"
+	}
+	return "443"
+}
+
+// splitAllowlistEntry splits a host or host:port allowlist entry into host and
+// optional port, stripping brackets from bare IPv6 literals.
+func splitAllowlistEntry(entry string) (string, string) {
+	if host, port, err := net.SplitHostPort(entry); err == nil {
+		return host, port
+	}
+	return strings.Trim(entry, "[]"), ""
+}
+
 // IsTemplate returns true if the file is a template based on its path.
 // It used by goflags and other places to filter out non-template files.
 func IsTemplate(fpath string) bool {
 	return IsTemplateWithRoot(fpath, "")
+}
+
+// IsExcludedDirectory reports whether a directory name is one templates are
+// never loaded from. A walk can skip such a directory instead of reporting the
+// errors it hits inside it, since no template can come from there.
+func IsExcludedDirectory(name string) bool {
+	for _, excluded := range knownMiscDirectories {
+		if strings.EqualFold(name, excluded) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsTemplateWithRoot returns true if the file is a template based on its path

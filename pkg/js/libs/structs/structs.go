@@ -6,7 +6,9 @@ import (
 	"reflect"
 	"strconv"
 
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/gostruct"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 )
 
 // StructsUnpack the byte slice (presumably packed by Pack(format, msg)) according to the given format.
@@ -19,7 +21,15 @@ import (
 // const structs = require('nuclei/structs');
 // const result = structs.Unpack('H', [0]);
 // ```
-func Unpack(format string, msg []byte) ([]interface{}, error) {
+func Unpack(format string, msg goja.Value) ([]interface{}, error) {
+	data, err := byteconv.ToBytes(msg)
+	if err != nil {
+		return nil, err
+	}
+	return unpack(format, data)
+}
+
+func unpack(format string, msg []byte) ([]interface{}, error) {
 	return gostruct.UnPack(buildFormatSliceFromStringFormat(format), msg)
 }
 

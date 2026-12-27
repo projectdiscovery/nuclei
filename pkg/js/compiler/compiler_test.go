@@ -277,20 +277,23 @@ func TestNonPooledRuntimeAbandonedWhenNativeCallbackStuck(t *testing.T) {
 	lazyFixedSgInit()
 	initialCurrent := ephemeraljsc.Current()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	cancelOnceBlocked(t, entered, cancel)
 
 	_, err = executeWithoutPooling(ctx, p, NewExecuteArgs(), &ExecuteOptions{
 		Source: &src,
 		Callback: func(rt *goja.Runtime) error {
 			return rt.Set("block", func() {
+				signalEntered(entered)
 				<-release
 			})
 		},
 	})
 	require.Error(t, err)
 	require.ErrorIs(t, err, errRuntimeTerminationTimeout)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.Canceled)
 	require.GreaterOrEqual(t, ephemeraljsc.Current(), initialCurrent+1,
 		"abandoned non-pooled runtime must keep its concurrency slot while the orphan is still alive")
 
@@ -419,13 +422,16 @@ func TestPooledRuntimeAbandonedReleasesSlotOnlyAfterOrphanExits(t *testing.T) {
 	lazySgInit()
 	initialCurrent := pooljsc.Current()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	cancelOnceBlocked(t, entered, cancel)
 
 	_, err = executeWithPoolingProgram(ctx, p, NewExecuteArgs(), &ExecuteOptions{
 		Source: &src,
 		Callback: func(rt *goja.Runtime) error {
 			return rt.Set("block", func() {
+				signalEntered(entered)
 				<-release
 			})
 		},
@@ -442,6 +448,32 @@ func TestPooledRuntimeAbandonedReleasesSlotOnlyAfterOrphanExits(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return pooljsc.Current() == initialCurrent
 	}, 5*time.Second, 10*time.Millisecond, "concurrency slot must be released once the orphan goroutine exits")
+}
+
+// cancelOnceBlocked cancels an execution's context once the script reports it is
+// inside the native call it blocks in, so the interrupt lands on a goroutine that
+// cannot return before release is closed and the runtime is abandoned. Raised
+// earlier, before the goroutine reaches the call, the program unwinds at its
+// first instruction instead and the runtime goes back to the pool, which is what
+// TestPooledRuntimeTerminatesOnContextExpiry covers.
+func cancelOnceBlocked(t *testing.T, entered <-chan struct{}, cancel context.CancelFunc) {
+	t.Helper()
+	go func() {
+		select {
+		case <-entered:
+			cancel()
+		case <-time.After(10 * time.Second):
+		}
+	}()
+}
+
+// signalEntered reports the first time a script reaches its blocking call.
+func signalEntered(entered chan struct{}) {
+	select {
+	case <-entered:
+	default:
+		close(entered)
+	}
 }
 
 // TestPooledRuntimeAbandonedWhenInterruptStuck reproduces the conditions
@@ -461,7 +493,7 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 	p, err := SourceAutoMode(src, false)
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	// The native Go function blocks until release is closed. We close it
@@ -469,6 +501,7 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 	// goroutine eventually unwinds and the abandoned runtime is GC-able.
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
+	entered := make(chan struct{})
 
 	done := make(chan error, 1)
 	go func() {
@@ -476,6 +509,7 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 			Source: &src,
 			Callback: func(rt *goja.Runtime) error {
 				return rt.Set("block", func() {
+					close(entered)
 					<-release
 				})
 			},
@@ -483,13 +517,26 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 		done <- err
 	}()
 
-	// 100ms ctx + 1s goja interrupt grace period + slack
+	// The interrupt has to be raised while the goroutine sits inside block():
+	// the call cannot return before release is closed, so the runtime is
+	// abandoned. Raised earlier, before the goroutine reaches the call, the
+	// program unwinds at its first instruction instead and the runtime goes
+	// back to the pool, which is a different case and is covered by
+	// TestPooledRuntimeTerminatesOnContextExpiry.
+	select {
+	case <-entered:
+		cancel()
+	case <-time.After(10 * time.Second):
+		t.Fatal("script never reached the blocking native call")
+	}
+
+	// 1s goja interrupt grace period + slack
 	select {
 	case err := <-done:
 		require.Error(t, err)
 		require.ErrorIs(t, err, errRuntimeTerminationTimeout,
 			"runtime should be flagged as abandoned when its goroutine outlives the interrupt grace period")
-		require.ErrorIs(t, err, context.DeadlineExceeded,
+		require.ErrorIs(t, err, context.Canceled,
 			"the underlying context cancellation cause should still be reachable for callers using errors.Is")
 	case <-time.After(5 * time.Second):
 		t.Fatal("executeWithPoolingProgram did not return within the grace period")
@@ -517,8 +564,10 @@ func TestSessionAbandonmentSkipsFinalizeCleanupAndNormalRelease(t *testing.T) {
 	returnCalled := false
 	releaseCalled := false
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	cancelOnceBlocked(t, entered, cancel)
 
 	session := newSession(sessionConfig{
 		ctx:     ctx,
@@ -528,6 +577,7 @@ func TestSessionAbandonmentSkipsFinalizeCleanupAndNormalRelease(t *testing.T) {
 		opts: &ExecuteOptions{
 			Callback: func(rt *goja.Runtime) error {
 				return rt.Set("block", func() {
+					signalEntered(entered)
 					<-release
 				})
 			},
@@ -558,7 +608,7 @@ func TestSessionAbandonmentSkipsFinalizeCleanupAndNormalRelease(t *testing.T) {
 
 	_, err = session.run()
 	require.ErrorIs(t, err, errRuntimeTerminationTimeout)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, cleanupCalled)
 	require.False(t, pathCleanupCalled)
 	require.False(t, finalizeCalled)
@@ -590,13 +640,20 @@ func TestPooledRuntimeAbandonmentSkipsCleanupAndRuntimeAccess(t *testing.T) {
 	report := make(chan []string, 1)
 	cleanupCalled := false
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	// the deadline is raised only once the program is inside block(): a fixed
+	// window would have to cover building the runtime and freezing its globals
+	// as well, which on a loaded runner is tens of milliseconds and not
+	// something this test is about.
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	cancelOnceBlocked(t, entered, cancel)
 
 	_, err = executeWithPoolingProgram(ctx, p, args, &ExecuteOptions{
 		Source: &src,
 		Callback: func(rt *goja.Runtime) error {
 			return rt.Set("block", func() {
+				signalEntered(entered)
 				<-release
 				template := rt.Get("template").ToObject(rt)
 				exportType := "missing"
@@ -620,7 +677,7 @@ func TestPooledRuntimeAbandonmentSkipsCleanupAndRuntimeAccess(t *testing.T) {
 		},
 	})
 	require.ErrorIs(t, err, errRuntimeTerminationTimeout)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, cleanupCalled, "caller cleanup must not touch an abandoned runtime")
 
 	releaseOrphan()
@@ -643,13 +700,16 @@ func TestPooledAbandonedRuntimeIsNotReused(t *testing.T) {
 	releaseOrphan := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseOrphan)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	cancelOnceBlocked(t, entered, cancel)
 
 	_, err = executeWithPoolingProgram(ctx, p, NewExecuteArgs(), &ExecuteOptions{
 		Source: &src,
 		Callback: func(rt *goja.Runtime) error {
 			return rt.Set("block", func() {
+				signalEntered(entered)
 				<-release
 			})
 		},

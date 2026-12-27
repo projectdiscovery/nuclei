@@ -79,6 +79,15 @@ func TestIsClusterable(t *testing.T) {
 		require.False(t, req.IsClusterable())
 	})
 
+	t.Run("retry-after prevents clustering", func(t *testing.T) {
+		req := &Request{
+			Path:       []string{"{{BaseURL}}"},
+			Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+			RetryAfter: true,
+		}
+		require.False(t, req.IsClusterable())
+	})
+
 	t.Run("redirects do not prevent clustering", func(t *testing.T) {
 		req := &Request{
 			Path:      []string{"{{BaseURL}}"},

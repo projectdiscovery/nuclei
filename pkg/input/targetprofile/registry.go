@@ -301,6 +301,21 @@ func (s *Selection) SkipsForVersion(templatePath string) bool {
 	return m != nil && !s.Allows(templatePath) && slices.ContainsFunc(s.rules, func(r *rule) bool { return r.outsideAffectedVersions(m) })
 }
 
+// Key identifies the selection: the canonical keys of its rules, sorted. Targets
+// that select the same templates share a key, and a profile that now selects
+// another set for a target changes it.
+func (s *Selection) Key() string {
+	if s == nil {
+		return ""
+	}
+	keys := make([]string, len(s.rules))
+	for i, compiled := range s.rules {
+		keys[i] = compiled.key
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, "\x00")
+}
+
 // Allows reports whether the template loaded from templatePath is selected.
 // Templates unknown to Prepare are allowed rather than silently dropped.
 func (s *Selection) Allows(templatePath string) bool {

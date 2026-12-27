@@ -14,6 +14,51 @@ import (
 	"github.com/segmentio/ksuid"
 )
 
+// parseTarget parses input like urlutil.Parse. The scheme is case-insensitive,
+// but the parser refuses "HTTP://host", so such an input is parsed again with
+// a lower-case scheme, and keeps the original error if that fails too.
+func parseTarget(input string) (*urlutil.URL, error) {
+	parsed, err := urlutil.Parse(input)
+	if err == nil {
+		return parsed, nil
+	}
+	if lowered, ok := lowerCaseScheme(input); ok {
+		if reparsed, reparseErr := urlutil.Parse(lowered); reparseErr == nil {
+			return reparsed, nil
+		}
+	}
+	return nil, err
+}
+
+// parseAbsoluteTarget is parseTarget for urlutil.ParseAbsoluteURL.
+func parseAbsoluteTarget(input string) (*urlutil.URL, error) {
+	parsed, err := urlutil.ParseAbsoluteURL(input, false)
+	if err == nil {
+		return parsed, nil
+	}
+	if lowered, ok := lowerCaseScheme(input); ok {
+		if reparsed, reparseErr := urlutil.ParseAbsoluteURL(lowered, false); reparseErr == nil {
+			return reparsed, nil
+		}
+	}
+	return nil, err
+}
+
+// lowerCaseScheme returns input with a lower-case scheme, and whether it had a
+// scheme that was not lower case.
+func lowerCaseScheme(input string) (string, bool) {
+	idx := strings.Index(input, "://")
+	if idx <= 0 {
+		return input, false
+	}
+	scheme := input[:idx]
+	lower := strings.ToLower(scheme)
+	if scheme == lower {
+		return input, false
+	}
+	return lower + input[idx:], true
+}
+
 // MetaInput represents a target with metadata (TODO: replace with https://github.com/projectdiscovery/metainput)
 type MetaInput struct {
 	// Input represent the target
@@ -49,7 +94,7 @@ func (metaInput *MetaInput) Target() string {
 
 // URL returns request url
 func (metaInput *MetaInput) URL() (*urlutil.URL, error) {
-	instance, err := urlutil.ParseAbsoluteURL(metaInput.Target(), false)
+	instance, err := parseAbsoluteTarget(metaInput.Target())
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +104,7 @@ func (metaInput *MetaInput) URL() (*urlutil.URL, error) {
 // Hostname returns the hostname of the target without the port, or an empty
 // string when the target cannot be parsed.
 func (metaInput *MetaInput) Hostname() string {
-	target, err := urlutil.Parse(metaInput.Target())
+	target, err := parseTarget(metaInput.Target())
 	if err != nil {
 		return ""
 	}
@@ -70,7 +115,7 @@ func (metaInput *MetaInput) Hostname() string {
 // port its scheme implies, the same one Address uses, so a template that builds
 // an address as {{Host}}:{{Port}} never dials an empty port (#8738).
 func (metaInput *MetaInput) Port() string {
-	target, err := urlutil.ParseAbsoluteURL(metaInput.Input, false)
+	target, err := parseAbsoluteTarget(metaInput.Input)
 	if err != nil {
 		return ""
 	}
@@ -99,7 +144,7 @@ func defaultPortForScheme(scheme string) string {
 // is provided then it uses a random ksuid as hostname to avoid skipping valid targets
 func (metaInput *MetaInput) Address() string {
 	var hostname, port string
-	target, err := urlutil.ParseAbsoluteURL(metaInput.Target(), false)
+	target, err := parseAbsoluteTarget(metaInput.Target())
 	if err != nil {
 		if metaInput.CustomIP == "" {
 			// since this is used in hosterrorscache we add a random id
