@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -14,12 +15,19 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// ErrPoolClosed is returned by GetOrCreate after the pool has been closed.
+var ErrPoolClosed = errors.New("per-host rate limit pool is closed")
+
 type PerHostRateLimitPool struct {
 	cache       *expirable.LRU[string, *rateLimitEntry]
 	capacity    int
 	mu          sync.Mutex
+	closed      atomic.Bool
 	options     *types.Options
 	maxLifetime time.Duration // Maximum lifetime for entries regardless of access
+
+	evictedMu      sync.Mutex
+	evictedLimiters map[*PerHostRateLimiter]struct{}
 
 	hits      atomic.Uint64
 	misses    atomic.Uint64
@@ -213,18 +221,24 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 	}
 
 	pool := &PerHostRateLimitPool{
-		cache: expirable.NewLRU[string, *rateLimitEntry](
-			size,
-			func(key string, value *rateLimitEntry) {
-				gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
-					key, time.Since(value.createdAt), value.accessCount.Load())
-			},
-			ttl,
-		),
-		capacity:    size,
-		options:     options,
-		maxLifetime: maxLifetime,
+		capacity:        size,
+		options:         options,
+		maxLifetime:     maxLifetime,
+		evictedLimiters: make(map[*PerHostRateLimiter]struct{}),
 	}
+	pool.cache = expirable.NewLRU[string, *rateLimitEntry](
+		size,
+		func(key string, value *rateLimitEntry) {
+			if value != nil && value.limiter != nil {
+				pool.evictedMu.Lock()
+				pool.evictedLimiters[value.limiter] = struct{}{}
+				pool.evictedMu.Unlock()
+			}
+			gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
+				key, time.Since(value.createdAt), value.accessCount.Load())
+		},
+		ttl,
+	)
 
 	pool.cache.Purge()
 
@@ -234,6 +248,9 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 func (p *PerHostRateLimitPool) GetOrCreate(
 	host string,
 ) (*PerHostRateLimiter, error) {
+	if p.closed.Load() {
+		return nil, ErrPoolClosed
+	}
 	normalizedHost := NormalizeHostPort(host)
 
 	// Try to get entry (this refreshes TTL in expirable LRU)
@@ -272,6 +289,10 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 
 	// At this point we have the lock and need to create a new entry
 	defer p.mu.Unlock()
+
+	if p.closed.Load() {
+		return nil, ErrPoolClosed
+	}
 
 	// Double-check after acquiring lock (another goroutine might have created it)
 	if entry, ok := p.cache.Peek(normalizedHost); ok {
@@ -352,6 +373,12 @@ func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 }
 
 func (p *PerHostRateLimitPool) EvictAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.evictAllLocked()
+}
+
+func (p *PerHostRateLimitPool) evictAllLocked() {
 	keys := p.cache.Keys()
 	for _, key := range keys {
 		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {
@@ -361,6 +388,15 @@ func (p *PerHostRateLimitPool) EvictAll() {
 	count := p.cache.Len()
 	p.cache.Purge()
 	p.evictions.Add(uint64(count))
+
+	p.evictedMu.Lock()
+	evicted := p.evictedLimiters
+	p.evictedLimiters = make(map[*PerHostRateLimiter]struct{})
+	p.evictedMu.Unlock()
+
+	for limiter := range evicted {
+		limiter.Stop()
+	}
 }
 
 func (p *PerHostRateLimitPool) Size() int {
@@ -377,7 +413,10 @@ func (p *PerHostRateLimitPool) Stats() RateLimitPoolStats {
 }
 
 func (p *PerHostRateLimitPool) Close() {
-	p.EvictAll()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed.Store(true)
+	p.evictAllLocked()
 }
 
 type RateLimitPoolStats struct {

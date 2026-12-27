@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -205,5 +206,121 @@ func TestPerHostRateLimitPoolRejectsNegativeSettings(t *testing.T) {
 			require.Nil(t, limiter)
 			require.Zero(t, pool.Size())
 		})
+	}
+}
+
+func TestPerHostRateLimitPoolCloseReturnsErrPoolClosed(t *testing.T) {
+	opts := &types.Options{RateLimit: 1, RateLimitDuration: time.Second}
+	pool := NewPerHostRateLimitPool(4, time.Hour, time.Hour, opts)
+	pool.Close()
+
+	limiter, err := pool.GetOrCreate("https://closed.example.com")
+	require.ErrorIs(t, err, ErrPoolClosed)
+	require.Nil(t, limiter)
+	require.Zero(t, pool.Size())
+}
+
+func TestPerHostRateLimitPoolConcurrentCloseAndGetOrCreate(t *testing.T) {
+	for range 20 {
+		opts := &types.Options{RateLimit: 1, RateLimitDuration: 5 * time.Second}
+		pool := NewPerHostRateLimitPool(16, time.Hour, time.Hour, opts)
+
+		const workers = 16
+		var wg sync.WaitGroup
+		wg.Add(workers + 1)
+		for w := range workers {
+			go func(id int) {
+				defer wg.Done()
+				limiter, err := pool.GetOrCreate(fmt.Sprintf("https://race-%d.example.com", id))
+				if err != nil {
+					require.ErrorIs(t, err, ErrPoolClosed)
+					return
+				}
+				// Consume the burst and queue a second Wait; Close must release it promptly.
+				_ = limiter.Wait(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- limiter.Wait(context.Background()) }()
+				select {
+				case err := <-done:
+					require.NoError(t, err)
+				case <-time.After(2 * time.Second):
+					t.Errorf("queued waiter on limiter %d did not unblock on Close", id)
+				}
+			}(w)
+		}
+		go func() {
+			defer wg.Done()
+			runtime.Gosched()
+			pool.Close()
+		}()
+		wg.Wait()
+	}
+}
+
+func TestPerHostRateLimitPoolCapacityEvictionPreservesRateAndEvictAllReleasesWaiters(t *testing.T) {
+	opts := &types.Options{RateLimit: 1, RateLimitDuration: 2 * time.Second}
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, opts)
+	t.Cleanup(pool.Close)
+
+	evictedLimiter, err := pool.GetOrCreate("https://evicted.example.com")
+	require.NoError(t, err)
+	require.NoError(t, evictedLimiter.Wait(context.Background()))
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- evictedLimiter.Wait(context.Background()) }()
+	require.Eventually(t, func() bool { return len(evictedLimiter.admission) == 1 }, time.Second, time.Millisecond)
+
+	// Capacity eviction removes evicted.example.com from the LRU, but must NOT stop it.
+	_, err = pool.GetOrCreate("https://other.example.com")
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), pool.Stats().Evictions)
+
+	select {
+	case err := <-waitDone:
+		t.Fatalf("capacity eviction should not release queued waiter early (got %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// EvictAll must stop both cached and previously evicted limiters, releasing the waiter.
+	pool.EvictAll()
+	select {
+	case err := <-waitDone:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("EvictAll did not release waiter on previously evicted limiter")
+	}
+}
+
+func TestPerHostRateLimitPoolTTLEvictionAndEvictAllReleasesWaiters(t *testing.T) {
+	opts := &types.Options{RateLimit: 1, RateLimitDuration: 2 * time.Second}
+	pool := NewPerHostRateLimitPool(4, 30*time.Millisecond, 30*time.Millisecond, opts)
+	t.Cleanup(pool.Close)
+
+	limiter, err := pool.GetOrCreate("https://ttl.example.com")
+	require.NoError(t, err)
+	require.NoError(t, limiter.Wait(context.Background()))
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- limiter.Wait(context.Background()) }()
+	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, time.Second, time.Millisecond)
+
+	// Trigger TTL expiration in expirable.LRU.
+	time.Sleep(50 * time.Millisecond)
+	_, err = pool.GetOrCreate("https://fresh.example.com")
+	require.NoError(t, err)
+
+	// Waiter should still be rate-limited until EvictAll.
+	select {
+	case err := <-waitDone:
+		t.Fatalf("TTL eviction should not release queued waiter early (got %v)", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	pool.EvictAll()
+	select {
+	case err := <-waitDone:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("EvictAll did not release waiter on TTL-evicted limiter")
 	}
 }
