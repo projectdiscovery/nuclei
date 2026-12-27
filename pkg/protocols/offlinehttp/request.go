@@ -105,10 +105,11 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 
 			if err := request.executeRawInput(dataStr, data, input, callback); err != nil {
 				gologger.Error().Msgf("Could not execute raw input %s: %s\n", data, err)
-				// The input failed to scan: counted as a failed request so a
-				// non-match and a scan that never ran are told apart in the
-				// progress the scan reports.
-				request.options.Progress.IncrementFailedRequestsBy(1)
+				// The input failed to scan: counted as an error, not as a second
+				// request, so a non-match and a scan that never ran are told apart
+				// and the request count still matches the total the template
+				// declares for its inputs.
+				request.options.Progress.IncrementErrorsBy(1)
 				return
 			}
 		}(data)

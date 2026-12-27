@@ -51,18 +51,27 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 	// length, or the dump of it fails and nothing is scanned at all.
 	restore := func() {
 		resp.Body = io.NopCloser(bytes.NewReader(compressed))
-		// A dump with no body at all - a HEAD response, which still declares the
-		// length of the body it would have carried - keeps the length it declared
-		// rather than being told it is zero.
-		if len(compressed) > 0 || resp.ContentLength <= 0 {
-			resp.ContentLength = int64(len(compressed))
-			// The dump's Content-Length header is the length the server declared and
-			// the bytes here are fewer. Left at the declared length, the header
-			// matcher would report a length the response no longer has, so the header
-			// follows the body the scan reads.
-			if resp.Header.Get("Content-Length") != "" {
-				resp.Header.Set("Content-Length", strconv.FormatInt(int64(len(compressed)), 10))
+		if len(compressed) == 0 && readErr == nil {
+			// No body was read and none was missing: a HEAD response declares the
+			// length of the body it never carries, and a 304 carries none at all.
+			// Their headers and their length are what the server sent, so they are
+			// left alone - except for a declared length the dump cannot write. An
+			// empty body under a nonzero length fails to dump, so the length is
+			// unknown to the writer while the header keeps what the server said.
+			if resp.Request == nil || resp.Request.Method != http.MethodHead {
+				if resp.ContentLength > 0 {
+					resp.ContentLength = -1
+				}
 			}
+			return
+		}
+		resp.ContentLength = int64(len(compressed))
+		// The dump's Content-Length header is the length the server declared and
+		// the bytes here are fewer. Left at the declared length, the header
+		// matcher would report a length the response no longer has, so the header
+		// follows the body the scan reads.
+		if resp.Header.Get("Content-Length") != "" {
+			resp.Header.Set("Content-Length", strconv.FormatInt(int64(len(compressed)), 10))
 		}
 	}
 	if readErr != nil && len(compressed) == 0 {
@@ -110,6 +119,7 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 // leaves only the first member to scan.
 func readGzipMembers(compressed []byte, limit int64) ([]byte, bool) {
 	var decoded bytes.Buffer
+	completed := false
 	rest := compressed
 	for len(rest) > 0 && int64(decoded.Len()) <= limit {
 		source := bytes.NewReader(rest)
@@ -131,11 +141,15 @@ func readGzipMembers(compressed []byte, limit int64) ([]byte, bool) {
 			decoded.Truncate(before)
 			break
 		}
+		completed = true
 		consumed := len(rest) - source.Len()
 		if consumed <= 0 {
 			break
 		}
 		rest = rest[consumed:]
 	}
-	return decoded.Bytes(), decoded.Len() > 0
+	// A member that completed is a decoded body even when it decodes to nothing:
+	// a gzip stream of an empty body is what a server sends for one, and a scan
+	// reads it as an empty body with no encoding left, as it does live.
+	return decoded.Bytes(), completed
 }

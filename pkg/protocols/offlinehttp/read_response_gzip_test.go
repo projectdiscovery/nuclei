@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httputil"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -325,7 +326,7 @@ func TestOfflineHTTPKeepsEveryMemberBeforeTrailingBytes(t *testing.T) {
 // wraps: the reader then returns no bytes and a body that was there is lost.
 func TestOfflineHTTPDecodesABodyAtTheLargestReadLimit(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
-	options.ResponseReadSize = math.MaxInt64
+	options.ResponseReadSize = math.MaxInt
 
 	results, events := runOffline(t, options, wordAndExtract("offline-marker-value"), gzipDump(t, offlineResponse()))
 
@@ -381,6 +382,7 @@ func TestOfflineHTTPDecodesADechunkedGzipDump(t *testing.T) {
 // the server declared stays.
 func TestOfflineHTTPKeepsAHeadResponsesDeclaredLength(t *testing.T) {
 	resp := &http.Response{
+		Request: &http.Request{Method: http.MethodHead},
 		Header: http.Header{
 			"Content-Encoding": []string{"gzip"},
 			"Content-Length":   []string{"123"},
@@ -420,5 +422,98 @@ func TestTheHarnessFailsWhenTheInputDoesNotScan(t *testing.T) {
 
 	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), path), nil, nil, func(*output.InternalWrappedEvent) {}))
 
-	require.EqualValues(t, 1, progress.failed.Load(), "an input that could not be scanned has to count as a failed request")
+	require.EqualValues(t, 1, progress.errors.Load(), "an input that could not be scanned has to count as an error")
+	require.EqualValues(t, 0, progress.failed.Load(), "an input that could not be scanned is not a second request")
+}
+
+// TestOfflineHTTPScansADumpWithNoBody covers header-only dumps, such as the
+// output of `curl -I`: the response declares a gzip body and a length, and
+// carries neither. The length the server declared stays in the header, and the
+// response is still dumped and scanned, so a status or header matcher runs.
+func TestOfflineHTTPScansADumpWithNoBody(t *testing.T) {
+	raw := []byte("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 123\r\nX-Answer: yes\r\n\r\n")
+
+	results, events := runOffline(t, nil, wordsIn("header", "X-Answer: yes"), raw)
+
+	require.Equal(t, 1, events, "a header-only dump was never scanned")
+	require.Len(t, results, 1, "a header-only dump lost its header match")
+}
+
+// TestOfflineHTTPKeepsADeclaredLengthOnANotModified covers a 304: net/http reads
+// its length as zero whatever the header says, and the header is what the server
+// sent, so it is not rewritten to the length net/http reports.
+func TestOfflineHTTPKeepsADeclaredLengthOnANotModified(t *testing.T) {
+	raw := []byte("HTTP/1.1 304 Not Modified\r\nContent-Encoding: gzip\r\nContent-Length: 133\r\n\r\n")
+
+	results, events := runOffline(t, nil, wordsIn("header", "Content-Length: 133"), raw)
+
+	require.Equal(t, 1, events, "a 304 was never scanned")
+	require.Len(t, results, 1, "the length a 304 declared was rewritten")
+}
+
+// TestOfflineHTTPDecodesAnEmptyGzipBody covers a body that is a valid gzip stream
+// of nothing: live, the transport decodes it to an empty body with no encoding
+// left, so a matcher on the body or its length has to read the same here instead
+// of the compressed bytes.
+func TestOfflineHTTPDecodesAnEmptyGzipBody(t *testing.T) {
+	var stream bytes.Buffer
+	writer := gzip.NewWriter(&stream)
+	require.NoError(t, writer.Close())
+	compressed := stream.Bytes()
+
+	resp := &http.Response{
+		Header: http.Header{
+			"Content-Encoding": []string{"gzip"},
+			"Content-Length":   []string{strconv.Itoa(len(compressed))},
+		},
+		Body:          io.NopCloser(bytes.NewReader(compressed)),
+		ContentLength: int64(len(compressed)),
+	}
+
+	decodeSavedBody(resp, 0)
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Empty(t, body, "a body that decodes to nothing kept its compressed bytes")
+	require.Empty(t, resp.Header.Get("Content-Encoding"), "the encoding header survived a decoded body")
+	require.Equal(t, int64(-1), resp.ContentLength, "a decoded body states no length")
+}
+
+// TestTheRepairedResponsePartKeepsItsFramingHeader covers a de-chunked dump: the
+// body is the server's, so the response part keeps Transfer-Encoding: chunked and
+// states no Content-Length of its own, as the live response does not.
+func TestTheRepairedResponsePartKeepsItsFramingHeader(t *testing.T) {
+	raw := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nadmin-panel-marker"
+
+	resp, err := readResponseFromString(raw)
+	require.NoError(t, err)
+	require.Equal(t, []string{"chunked"}, resp.TransferEncoding)
+	require.Equal(t, int64(-1), resp.ContentLength, "the repair invented a length")
+	require.Empty(t, resp.Header.Get("Content-Length"), "the repair invented a length header")
+
+	dump, err := httputil.DumpResponse(resp, true)
+	require.NoError(t, err)
+	require.Contains(t, string(dump), "Transfer-Encoding: chunked")
+	require.NotContains(t, string(dump), "Content-Length:")
+}
+
+// TestOfflineHTTPDecodesABodyAtTheLargestReadLimitDirectly covers the int64
+// boundary itself, which no scan can set on a 32-bit build: the decoder asks for
+// one byte past the limit, and at that value the addition wraps.
+func TestOfflineHTTPDecodesABodyAtTheLargestReadLimitDirectly(t *testing.T) {
+	compressed := gzippedBody(t, offlineResponse())
+	resp := &http.Response{
+		Header: http.Header{
+			"Content-Encoding": []string{"gzip"},
+			"Content-Length":   []string{strconv.Itoa(len(compressed))},
+		},
+		Body:          io.NopCloser(bytes.NewReader(compressed)),
+		ContentLength: int64(len(compressed)),
+	}
+
+	decodeSavedBody(resp, math.MaxInt64)
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "offline-marker-value", "a read limit at the largest int64 lost the body")
 }

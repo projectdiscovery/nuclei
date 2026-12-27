@@ -152,9 +152,12 @@ func repairDechunkedBody(resp *http.Response, rawBody string) *http.Response {
 	_ = resp.Body.Close()
 
 	resp.Body = io.NopCloser(strings.NewReader(rawBody))
-	resp.ContentLength = int64(len(rawBody))
-	resp.TransferEncoding = nil
-	resp.Header.Del("Transfer-Encoding")
+	// The body is the server's, already de-chunked, and the dump's own framing
+	// header says so. Keeping it is what a template matching Transfer-Encoding in
+	// the response part reads on a live response, and the length stays unknown
+	// because the framing is what states it, not a Content-Length the dump never
+	// carried.
+	resp.ContentLength = -1
 	resp.Header.Del("Content-Length")
 	return resp
 }
