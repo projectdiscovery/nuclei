@@ -278,7 +278,9 @@ func dslHeaderName(name string) string {
 		return cached.(string)
 	}
 	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
-	if len(name) <= dslHeaderNameMaxLen {
+	// A cache that is full takes no lock: the pre-check can read a stale count,
+	// and a stale value only sends a miss to the locked check, which decides.
+	if len(name) <= dslHeaderNameMaxLen && dslHeaderNamesCount.Load() < dslHeaderNamesMax {
 		dslHeaderNamesMu.Lock()
 		if dslHeaderNamesCount.Load() < dslHeaderNamesMax {
 			if _, loaded := dslHeaderNames.LoadOrStore(strings.Clone(name), strings.Clone(normalized)); !loaded {
