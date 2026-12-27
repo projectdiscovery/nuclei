@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@v3
       - uses: projectdiscovery/actions/golangci-lint/v2@v1
       # go vet runs once here (not per-OS in the tests matrix): it is platform
@@ -44,7 +44,7 @@ jobs:
     runs-on: "${{ matrix.os }}"
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@v3
       # The data-race detector is OS-independent, so we only pay its ~2-3x cost
       # on ubuntu; windows/macOS run the same suite without instrumentation.
@@ -82,7 +82,7 @@ jobs:
       GITHUB_TOKEN: "${{ github.token }}"
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@v3
       - name: "Simple"
         run: go run .
@@ -108,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: projectdiscovery/actions/setup/python@v1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@v3
       # The suite launches one nuclei process per case, ~175 of them, and the
       # binary is around 200MB. This job takes roughly four times longer on
@@ -140,7 +140,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: projectdiscovery/actions/setup/python@v1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@v3
       - uses: projectdiscovery/nuclei-action@v3
         with:
@@ -156,7 +156,7 @@ jobs:
       GITHUB_TOKEN: "${{ github.token }}"
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@v3
       - run: make template-validate
 
@@ -208,7 +208,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/actions/goreleaser@v1
 
   flamegraph:

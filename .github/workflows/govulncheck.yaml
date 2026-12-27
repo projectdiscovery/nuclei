@@ -17,7 +17,7 @@ jobs:
       OUTPUT: "/tmp/results.sarif"
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: projectdiscovery/actions/setup/go@v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
         with:
           go-version-file: go.tool.mod
           cache-dependency-path: go.tool.sum
