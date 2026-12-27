@@ -274,7 +274,11 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		}
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options, false)
-		if expanded || yaml.HasIncludeDirective(asWritten) {
+		carriesDirective := expanded || yaml.HasIncludeDirective(asWritten)
+		if template != nil {
+			template.ExpandedIncludes = carriesDirective
+		}
+		if carriesDirective {
 			// the cache is keyed on the modification time of the file alone, so
 			// a cached expanded template would keep serving the previous include
 			// after the included file changed, and a directive whose target did

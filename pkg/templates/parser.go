@@ -251,6 +251,10 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 
 	data := sourceData
 	cacheSource := true
+	// set when the file as written carries an include directive: the parsed
+	// template then describes content the file does not hold, so a cache keyed on
+	// the file, such as the metadata index, cannot store it
+	carriesDirective := false
 
 	// For local YAML files, check if preprocessing is needed.
 	if fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML {
@@ -264,6 +268,7 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 		// a source that carries a directive is never cached, and the next parse
 		// expands it again
 		cacheSource = bytes.Equal(data, sourceData) && !yamlutil.HasIncludeDirective(sourceData)
+		carriesDirective = yamlutil.HasIncludeDirective(sourceData)
 	} else if config.GetTemplateFormatFromExt(templatePath) == config.YAML && yamlutil.HasIncludeDirective(data) {
 		// A template that is not a local file is never preprocessed: a directive names
 		// a file beside the template, and a URL has no directory to resolve it against.
@@ -294,6 +299,10 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 	if err != nil {
 		return nil, err
 	}
+
+	// set after the decode: unmarshalling the source into the template resets the
+	// value, so it is written once the template holds the parsed file
+	template.ExpandedIncludes = carriesDirective
 
 	if bypassCache {
 		return template, nil
