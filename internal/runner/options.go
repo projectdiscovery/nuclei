@@ -212,6 +212,12 @@ func ValidateOptions(options *types.Options) error {
 	if options.RateLimitMinute < 0 {
 		return fmt.Errorf("-rate-limit-minute cannot be negative, got %d (0 means unlimited)", options.RateLimitMinute)
 	}
+	// A negative timeout reaches the HTTP client as a negative duration, which it
+	// reads as no timeout at all: a user who asked for a shorter wait gets an
+	// unbounded one. 0 already means no timeout.
+	if options.Timeout < 0 {
+		return fmt.Errorf("-timeout cannot be negative, got %d (0 means no timeout)", options.Timeout)
+	}
 
 	// loading the proxy server list from file or cli and test the connectivity
 	if err := loadProxyServers(options); err != nil {
