@@ -87,13 +87,17 @@ func TestCheckMaxRedirectsKeepsASingleLabelHost(t *testing.T) {
 	require.Equal(t, "/login", req.URL.Path)
 }
 
-// The same rebuild still runs for a host it can read.
+// The same rebuild still runs for a host it can read. The URL has to be one
+// URL.String does not change: the rebuild is skipped for an encoded URL, and a
+// path with a space is written as %20 by String, which would make this test
+// pass without ever reaching the code it is about.
 func TestCheckMaxRedirectsStillRebuildsANormalURL(t *testing.T) {
-	req, err := http.NewRequest(http.MethodGet, "http://intranet:8080/a b", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://intranet:8080/a", nil)
 	require.NoError(t, err)
 
 	require.NoError(t, checkMaxRedirects(req, []*http.Request{req}, 10))
 	require.Equal(t, "intranet:8080", req.URL.Host)
+	require.Equal(t, "/a", req.URL.Path)
 }
 
 // A Location net/http cannot parse is not a redirect policy's business: the
