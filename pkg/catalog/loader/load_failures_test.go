@@ -1,0 +1,127 @@
+package loader
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/stretchr/testify/require"
+)
+
+const loadFailureGoodTemplate = `id: load-failure-good
+
+info:
+  name: Load Failure Good
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+
+// TestScanReportsTemplatesThatFailedToLoad covers the scan path rather than
+// -validate: a directory with one good template and one that does not parse
+// loads the good one, and the broken one is reported with its path and cause
+// instead of vanishing. Before this the only trace of it was a loader warning
+// that the default verbosity hides, so the run printed "Templates loaded for
+// current scan: 1" and the user could not tell whether the directory held one
+// template or two.
+func TestScanReportsTemplatesThatFailedToLoad(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.yaml")
+	broken := filepath.Join(dir, "broken.yaml")
+	require.NoError(t, os.WriteFile(good, []byte(loadFailureGoodTemplate), 0o600))
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	store := newScanStore(t, "loader-load-failures", dir)
+	require.NoError(t, store.Load())
+
+	require.Len(t, store.Templates(), 1, "the template that parses still loads")
+	failures := store.LoadFailures()
+	require.Len(t, failures, 1, "the template that does not parse has to be reported")
+	require.Equal(t, broken, failures[0].Path)
+	require.Contains(t, failures[0].Cause.Error(), "Could not load template")
+}
+
+// TestScanReportsEachFailingTemplateOnce keeps the report readable: a parse
+// failure reaches the recording twice, where the template is parsed and where
+// the load returns, and the user should read the file once.
+func TestScanReportsEachFailingTemplateOnce(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.yaml")
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-once", dir)
+	require.NoError(t, store.Load())
+
+	failures := store.LoadFailures()
+	require.Len(t, failures, 1)
+	require.Equal(t, broken, failures[0].Path)
+}
+
+// TestScanWithoutFailuresReportsNone is the other half: a directory whose
+// templates all load leaves nothing to report, so the summary line stays as it
+// was.
+func TestScanWithoutFailuresReportsNone(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(loadFailureGoodTemplate), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-none", dir)
+	require.NoError(t, store.Load())
+
+	require.Len(t, store.Templates(), 1)
+	require.Empty(t, store.LoadFailures())
+}
+
+// newScanStore builds the store a scan uses, with validation off, so the tests
+// exercise the load path the CLI runs rather than the -validate path.
+func newScanStore(t *testing.T, executionID, templatePath string) *Store {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = executionID
+	options.Templates = []string{templatePath}
+	options.Validate = false
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+	return store
+}

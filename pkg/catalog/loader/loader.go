@@ -116,6 +116,13 @@ type Store struct {
 	// NotFoundCallback is called for each not found template
 	// This overrides error handling for not found templates
 	NotFoundCallback func(template string) bool
+
+	// loadFailuresMu guards loadFailures, which the per-template load
+	// goroutines append to.
+	loadFailuresMu sync.Mutex
+	// loadFailures holds every template that could not be loaded, so a scan can
+	// report what it did not run instead of only counting what it did.
+	loadFailures []TemplateLoadFailure
 }
 
 // NewConfig returns a new loader config
@@ -1117,6 +1124,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					if !errors.Is(err, templates.ErrIncompatibleWithOfflineMatching) {
 						stats.Increment(templates.TemplateRuntimeWarningStats)
 					}
+					store.recordLoadFailure(templatePath, err)
 					store.logger.Warning().Msgf("Could not parse template %s: %s\n", templatePath, err)
 				} else if parsed != nil {
 					if !parsed.Verified && typesOpts.DisableUnsignedTemplates {
@@ -1175,6 +1183,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					}
 					return
 				}
+				store.recordLoadFailure(templatePath, err)
 				store.logger.Warning().Msg(err.Error())
 			}
 		}(templatePath)

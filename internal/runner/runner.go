@@ -1204,6 +1204,18 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	stats.Display(templates.TemplateSyntaxErrorStats)
 	stats.Display(templates.TemplateRuntimeWarningStats)
 
+	// A template that could not be loaded is named here at the default
+	// verbosity. The loader's own warning for it is only shown with -v, and
+	// without this line a run that was given more templates than it loaded
+	// reports plain success.
+	// gologger.Print rather than r.Logger: the runner's logger is capped at
+	// info by default, which hides a warning, and a template that did not load
+	// has to be readable without -v.
+	loadFailures := store.LoadFailures()
+	for _, failure := range loadFailures {
+		gologger.Print().Msgf("[%v] Template not loaded: %v", aurora.BrightYellow("WRN"), failure)
+	}
+
 	tmplCount := len(store.Templates())
 	workflowCount := len(store.Workflows())
 	if r.options.Verbose || (tmplCount == 0 && workflowCount == 0) {
@@ -1247,7 +1259,11 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	if tmplCount > 0 || workflowCount > 0 {
 		if len(store.Templates()) > 0 {
 			r.Logger.Info().Msgf("New templates added in latest release: %d", len(config.DefaultConfig.GetNewAdditions()))
-			r.Logger.Info().Msgf("Templates loaded for current scan: %d", len(store.Templates()))
+			if len(loadFailures) > 0 {
+				r.Logger.Info().Msgf("Templates loaded for current scan: %d (%d failed to load)", len(store.Templates()), len(loadFailures))
+			} else {
+				r.Logger.Info().Msgf("Templates loaded for current scan: %d", len(store.Templates()))
+			}
 		}
 		if len(store.Workflows()) > 0 {
 			r.Logger.Info().Msgf("Workflows loaded for current scan: %d", len(store.Workflows()))
