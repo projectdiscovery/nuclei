@@ -93,6 +93,13 @@ func TestDecodeAndValidateStrictResolvesRepeatedKeys(t *testing.T) {
 
 	unknown := []byte("allow-lists:\n  severity: [high]\n")
 	require.ErrorContains(t, DecodeAndValidateStrict(bytes.NewReader(unknown), &config{}), "allow-lists")
+
+	// A repeated key and an unknown one in the same document: the repeat is
+	// resolved first and the document is then decoded strictly, so the unknown key
+	// is still refused. Without the strict setting on that second decode the
+	// unknown key is dropped silently and nothing else here fails.
+	repeatedAndUnknown := []byte("allow-list:\n  severity: [high]\nallow-list:\n  severity: [low]\nallow-lists:\n  severity: [high]\n")
+	require.ErrorContains(t, DecodeAndValidateStrict(bytes.NewReader(repeatedAndUnknown), &config{}), "allow-lists")
 }
 
 // TestDecodeAndValidateStrictKeepsTheOriginalDocument guards what the normalized
