@@ -434,23 +434,16 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
-	var active atomic.Int32
-	var maximum atomic.Int32
-	var served atomic.Int32
+	gauge := newOverlapGauge(1)
+	gauge.status = http.StatusInternalServerError
 	var keysMu sync.Mutex
 	keys := make(map[string]int)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		current := active.Add(1)
-		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
-		}
 		key := strings.SplitN(request.URL.RawQuery, "=", 2)[0]
 		keysMu.Lock()
 		keys[key]++
 		keysMu.Unlock()
-		time.Sleep(5 * time.Millisecond)
-		active.Add(-1)
-		served.Add(1)
-		writer.WriteHeader(http.StatusInternalServerError)
+		gauge.ServeHTTP(writer, request)
 	}))
 	defer server.Close()
 
@@ -471,8 +464,7 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			memguardian.DefaultMemGuardian.Warning.Store(tc.lowMemory)
-			maximum.Store(0)
-			served.Store(0)
+			gauge.reset(tc.minimumActive)
 			keysMu.Lock()
 			clear(keys)
 			keysMu.Unlock()
@@ -516,13 +508,13 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 				},
 			))
 			require.Zero(t, matches.Load())
-			require.Equal(t, int32(204), served.Load())
+			require.Equal(t, int32(204), gauge.served.Load())
 			require.Equal(t, int64(204), progressCounter.sent.Load())
 			require.Zero(t, progressCounter.skipped.Load())
 			require.Zero(t, progressCounter.failed.Load())
-			require.GreaterOrEqual(t, maximum.Load(), tc.minimumActive)
+			gauge.requireReached(t, tc.minimumActive, "the "+tc.name+" run")
 			if tc.maximumActive > 0 {
-				require.LessOrEqual(t, maximum.Load(), tc.maximumActive)
+				require.LessOrEqual(t, gauge.maximum.Load(), tc.maximumActive, "the "+tc.name+" run has to stay within its cap")
 			}
 			keysMu.Lock()
 			require.Len(t, keys, 102)

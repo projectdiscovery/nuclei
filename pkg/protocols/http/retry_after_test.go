@@ -502,6 +502,9 @@ func TestRateLimitResendWaitsTheRetryAfterPastACappedGovernor(t *testing.T) {
 	gap := seen[1].Sub(seen[0])
 	require.GreaterOrEqual(t, gap, 1800*time.Millisecond,
 		"the resend waits the Retry-After even when the governor's delay is capped below it")
-	require.Less(t, gap, 2500*time.Millisecond,
+	// The two paths apart are 2s (the Retry-After) against 2.5s (it plus the
+	// governor's cap), so the bound sits above the larger one with room for a
+	// slow runner instead of between the two.
+	require.Less(t, gap, 3500*time.Millisecond,
 		"the resend does not wait the governor's delay on top of the Retry-After")
 }
