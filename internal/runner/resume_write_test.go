@@ -2,6 +2,7 @@ package runner
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -194,13 +195,24 @@ func TestSaveResumeConfigResolvesALinkTargetThroughAnotherLink(t *testing.T) {
 // name: it is built from a short fixed pattern, so a checkpoint whose own name is
 // near the filesystem's limit still gets its progress saved.
 func TestSaveResumeConfigWritesACheckpointWithALongName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a renamed file can keep the identity the previous one had on Windows")
+	}
 	path := filepath.Join(t.TempDir(), strings.Repeat("c", 246)+".cfg")
 	// an existing checkpoint is the case that matters: the write has to replace it
 	// without truncating it, so it cannot fall back to writing in place
 	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+
 	runner := &Runner{resumeCfg: types.NewResumeCfg()}
 	require.NoError(t, runner.SaveResumeConfig(path))
 
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	// the in-place fallback would also succeed here, so the identity is what tells
+	// a replacement from a write that leaves the file in the state it was in
+	require.False(t, os.SameFile(before, after), "the checkpoint was written in place")
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(written), "resumeFrom")
@@ -291,7 +303,9 @@ func TestSaveResumeConfigReportsALinkLoop(t *testing.T) {
 // error is returned.
 func TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checkpoint.cfg")
-	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+	// the seed must not satisfy the assertion below, or a fallback that writes
+	// nothing would pass
+	require.NoError(t, os.WriteFile(path, []byte(`{"stale":true}`), 0o600))
 
 	original := renameResumeFile
 	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
@@ -303,6 +317,7 @@ func TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails(t *testing.T) {
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(written), "resumeFrom", "the checkpoint was not written in place")
+	require.NotContains(t, string(written), "stale", "the seed is still there, so nothing was written")
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "a temporary file was left behind: %v", entries)
@@ -333,7 +348,7 @@ func TestSaveResumeConfigWritesInPlaceWhenTheDirectoryRejectsATempFile(t *testin
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "checkpoint.cfg")
-	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"stale":true}`), 0o600))
 	require.NoError(t, os.Chmod(dir, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
@@ -343,4 +358,36 @@ func TestSaveResumeConfigWritesInPlaceWhenTheDirectoryRejectsATempFile(t *testin
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(written), "resumeFrom", "the checkpoint was not written in place")
+	require.NotContains(t, string(written), "stale", "the seed is still there, so nothing was written")
+}
+
+// TestSaveResumeFileInPlaceSavesTheCopyBeforeTheWrite guards the order of the
+// fallback: the in-place write truncates the only checkpoint, so the copy has to
+// be on the disk before the write starts, not after it fails. A process killed
+// inside the write never returns an error and never reaches a copy made later.
+func TestSaveResumeFileInPlaceSavesTheCopyBeforeTheWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the cache directory comes from LocalAppData on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "checkpoint.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+
+	copyPresent := false
+	original := writeFileInPlace
+	writeFileInPlace = func(string, []byte, fs.FileMode) error {
+		copies, err := filepath.Glob(filepath.Join(cache, "nuclei", "resume", "*.cfg"))
+		require.NoError(t, err)
+		copyPresent = len(copies) == 1
+		return errors.New("interrupted")
+	}
+	t.Cleanup(func() { writeFileInPlace = original })
+
+	err := writeResumeFileInPlace(path, []byte(`{"resumeFrom":{"position":3}}`))
+	require.Error(t, err)
+	require.True(t, copyPresent, "the copy was not on the disk when the in-place write started")
+	require.Contains(t, err.Error(), filepath.Join(cache, "nuclei", "resume"), "the error does not name the copy")
 }

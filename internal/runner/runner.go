@@ -1355,12 +1355,11 @@ var writeResumeFile = func(path string, data []byte) error {
 	preserveResumeOwner(tempName, previous)
 
 	if err := renameResumeFile(tempName, path); err != nil {
-		if previous != nil {
-			// The checkpoint exists but cannot be replaced, as a bind-mounted file
-			// cannot be: write it in place rather than lose the progress.
-			return writeResumeFileInPlace(path, data)
-		}
-		return err
+		// The checkpoint cannot be replaced, as a bind-mounted file cannot be:
+		// write it in place rather than lose the progress. A first checkpoint has
+		// nothing to replace and the same fallback keeps it, instead of the temp
+		// file being removed with the only copy of the progress in it.
+		return writeResumeFileInPlace(path, data)
 	}
 	return nil
 }
@@ -1454,18 +1453,29 @@ func resolveCheckpointPath(path string) (string, error) {
 }
 
 // writeResumeFileInPlace writes the checkpoint where it lives, which is what a
-// plain os.WriteFile does. The new bytes are first saved as a copy in the user's
-// cache directory, so an interrupted in-place write still leaves the progress
-// somewhere and the error can name it.
+// plain os.WriteFile does. The copy is saved before the write and not after it:
+// an in-place write truncates the only checkpoint, so a process that dies inside
+// os.WriteFile leaves nothing behind unless the bytes are already somewhere else.
+// The copy is removed once the checkpoint holds them, and named in the error when
+// the write fails.
 func writeResumeFileInPlace(path string, data []byte) error {
-	if err := os.WriteFile(path, data, permissionutil.ConfigFilePermission); err != nil {
-		if copyPath, copyErr := saveResumeCopy(path, data); copyErr == nil {
+	copyPath, copyErr := saveResumeCopy(path, data)
+	if err := writeFileInPlace(path, data, permissionutil.ConfigFilePermission); err != nil {
+		if copyErr == nil {
 			return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
 		}
 		return fmt.Errorf("write resume configuration in place: %w", err)
 	}
+	if copyErr == nil {
+		_ = os.Remove(copyPath)
+	}
 	return nil
 }
+
+// writeFileInPlace is the truncating write of the fallback, a variable so a test
+// can fail it at the moment the checkpoint has lost its bytes and prove the copy
+// was already on the disk.
+var writeFileInPlace = os.WriteFile
 
 // saveResumeCopy writes the checkpoint bytes somewhere that can hold them and
 // returns the path, so a checkpoint that cannot be written where it lives is not
@@ -1480,7 +1490,21 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		return "", err
 	}
 	copyPath := filepath.Join(dir, fmt.Sprintf("%s-%d.cfg", filepath.Base(path), time.Now().UnixNano()))
-	if err := os.WriteFile(copyPath, data, permissionutil.ConfigFilePermission); err != nil {
+	file, err := os.OpenFile(copyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, permissionutil.ConfigFilePermission)
+	if err != nil {
+		return "", err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return "", err
+	}
+	// the copy is the progress when the checkpoint is being truncated, so it has
+	// to be on the disk before the in-place write starts
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return "", err
+	}
+	if err := file.Close(); err != nil {
 		return "", err
 	}
 	return copyPath, nil
