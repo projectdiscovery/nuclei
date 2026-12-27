@@ -32,6 +32,11 @@ type xmlSource struct {
 	raw    string
 	spans  map[string]xmlSpan
 	values map[string]string
+	// content holds the range of the content of every element the map keeps as
+	// a container, keyed by the element's path. A value the fuzzer puts in
+	// place of such an element is written over its content, so the element
+	// keeps its tags, its prefixes and its place in the document.
+	content map[string]xmlSpan
 	// decls holds the namespace declarations taken out of the map, so a
 	// document rebuilt from the map can keep them.
 	decls map[string]string
@@ -51,10 +56,11 @@ type xmlSpan struct {
 // xmlSourceRecord is the form xmlSource takes in the map, so that a clone, a
 // flatten and an unflatten of the map all carry it unchanged.
 type xmlSourceRecord struct {
-	Raw    string            `json:"raw"`
-	Spans  map[string][2]int `json:"spans"`
-	Values map[string]string `json:"values"`
-	Decls  map[string]string `json:"decls,omitempty"`
+	Raw     string            `json:"raw"`
+	Spans   map[string][2]int `json:"spans"`
+	Values  map[string]string `json:"values"`
+	Content map[string][2]int `json:"content,omitempty"`
+	Decls   map[string]string `json:"decls,omitempty"`
 	// Quotes holds the delimiter of every attribute, so a value written back
 	// into one is escaped for the delimiter the document used.
 	Quotes map[string]uint8 `json:"quotes,omitempty"`
@@ -62,6 +68,12 @@ type xmlSourceRecord struct {
 
 func (s *xmlSource) record() (string, error) {
 	rec := xmlSourceRecord{Raw: s.raw, Spans: make(map[string][2]int, len(s.spans)), Values: s.values, Decls: s.decls}
+	if len(s.content) > 0 {
+		rec.Content = make(map[string][2]int, len(s.content))
+		for path, span := range s.content {
+			rec.Content[path] = [2]int{span.start, span.end}
+		}
+	}
 	for path, span := range s.spans {
 		rec.Spans[path] = [2]int{span.start, span.end}
 		if span.quote != 0 {
@@ -95,6 +107,12 @@ func loadXMLSource(data KV) *xmlSource {
 	for path, span := range rec.Spans {
 		source.spans[path] = xmlSpan{start: span[0], end: span[1], quote: rec.Quotes[path]}
 	}
+	if len(rec.Content) > 0 {
+		source.content = make(map[string]xmlSpan, len(rec.Content))
+		for path, span := range rec.Content {
+			source.content[path] = xmlSpan{start: span[0], end: span[1]}
+		}
+	}
 	return source
 }
 
@@ -106,10 +124,12 @@ type xmlNode struct {
 	attrs    []xmlNodeAttr
 	children []*xmlNode
 	texts    []xmlSpan
+	// contentEnd is the offset where the element's content ends, at its end tag.
 	// contentStart is the offset just after the element's start tag, where text
 	// goes when the element has none. selfClosing marks an element that has no
 	// place to put text.
 	contentStart int
+	contentEnd   int
 	selfClosing  bool
 }
 
@@ -149,6 +169,7 @@ func parseXMLTree(doc string) (*xmlNode, bool) {
 			if len(stack) == 1 {
 				return nil, false
 			}
+			stack[len(stack)-1].contentEnd = before
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
 			top.texts = append(top.texts, xmlSpan{start: before, end: after})
@@ -298,6 +319,9 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 		}
 		return value
 	case map[string]interface{}:
+		if node.contentEnd > node.contentStart {
+			source.content[path] = xmlSpan{start: node.contentStart, end: node.contentEnd}
+		}
 		for key, child := range typed {
 			switch {
 			case key == "#text":
@@ -405,19 +429,54 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 		}
 		collectXMLLeaves(value, key, leaves)
 	}
-	// every value of the document has to still be there: the document's text
-	// keeps an element the map no longer names, and Encode cannot remove it
-	for path := range s.values {
-		if _, ok := leaves[path]; !ok {
-			return "", false
-		}
-	}
 	type splice struct {
 		span xmlSpan
 		text string
 	}
 	var splices []splice
+	// a value the fuzzer put in place of an element's content is written over
+	// that content: the children of the element are gone from the map with it,
+	// and the element itself keeps its tags and its prefixes
+	replacedContent := make(map[string]bool)
 	for path, raw := range leaves {
+		span, ok := s.content[path]
+		if !ok {
+			continue
+		}
+		replacedContent[path] = true
+		text := escapeXMLForSpan(toStringValue(raw), span)
+		if rawXML, isRaw := raw.(RawXML); isRaw {
+			text = string(rawXML)
+		}
+		splices = append(splices, splice{span: span, text: s.fill(span, text)})
+	}
+	underReplacedContent := func(path string) bool {
+		for candidate := range replacedContent {
+			if path == candidate || strings.HasPrefix(path, candidate+xmlPathSeparator) {
+				return true
+			}
+		}
+		return false
+	}
+	// every value of the document has to still be there: the document's text
+	// keeps an element the map no longer names, and Encode cannot remove it
+	for path := range s.values {
+		if _, ok := leaves[path]; ok {
+			continue
+		}
+		if underReplacedContent(path) {
+			continue
+		}
+		return "", false
+	}
+	for path, raw := range leaves {
+		if _, ok := s.content[path]; ok {
+			continue
+		}
+		if underReplacedContent(path) {
+			// the element's content is written again as a whole
+			continue
+		}
 		original, ok := s.values[path]
 		if !ok {
 			// a value the document does not have: an element cannot be added

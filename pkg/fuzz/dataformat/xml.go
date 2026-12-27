@@ -265,7 +265,7 @@ func (x *XML) Decode(data string) (KV, error) {
 	// record where each decoded value sits in the document, so Encode writes a
 	// changed value back in place instead of rebuilding the document
 	if root, ok := parseXMLTree(data); ok {
-		source := &xmlSource{raw: data, spans: make(map[string]xmlSpan), values: make(map[string]string), decls: make(map[string]string)}
+		source := &xmlSource{raw: data, spans: make(map[string]xmlSpan), values: make(map[string]string), decls: make(map[string]string), content: make(map[string]xmlSpan)}
 		for key, value := range decoded {
 			if key == "#_xml_header" {
 				continue
