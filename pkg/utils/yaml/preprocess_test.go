@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -237,4 +238,32 @@ func TestPreProcessBoundsTheExpansionOfIncludes(t *testing.T) {
 
 	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", next)), filepath.Join(dir, "root.yaml"))
 	require.ErrorContains(t, err, "expand to more than")
+}
+
+// TestPreProcessChargesAnIncludeOncePerExpansion guards the size bound: a file
+// that reaches a large wordlist through one intermediate include is charged for
+// that content when it is spliced in, not at every level of the tree. Charging a
+// running total across levels refused a 5 MiB wordlist behind one intermediate
+// file, and the error named a size the expansion never reached.
+func TestPreProcessChargesAnIncludeOncePerExpansion(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	var payload strings.Builder
+	payload.WriteString("payloads:\n  words:\n")
+	for i := 0; i < 400000; i++ {
+		payload.WriteString("    - value-")
+		payload.WriteString(strconv.Itoa(i))
+		payload.WriteString("\n")
+	}
+	require.Greater(t, payload.Len(), 5<<20, "the payload has to be large enough to be charged twice")
+
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte(payload.String()), 0o600))
+	middlePath := filepath.Join(dir, "middle.yaml")
+	require.NoError(t, os.WriteFile(middlePath, []byte(fmt.Sprintf("# !include:%s\n", childPath)), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", middlePath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(out), "value-0", "the payload did not reach the output")
 }

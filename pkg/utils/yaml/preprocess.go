@@ -65,28 +65,14 @@ func paddedSize(content, pad []byte) int {
 	return len(content) + padded
 }
 
-// includeBudget is the expansion left for one template, shared by the whole
-// expansion of that template.
-type includeBudget struct {
-	remaining int
-}
-
-func (b *includeBudget) take(size int) error {
-	if size > b.remaining {
-		return fmt.Errorf("include directives expand to more than %d bytes", maxExpandedIncludeBytes)
-	}
-	b.remaining -= size
-	return nil
-}
-
 // PreProcess all include directives. templatePath is the path of the template
 // currently being processed and is used to resolve relative include paths and
 // to validate them.
 func PreProcess(data []byte, templatePath string) ([]byte, error) {
-	return preProcess(data, templatePath, make(map[string]struct{}), 0, &includeBudget{remaining: maxExpandedIncludeBytes})
+	return preProcess(data, templatePath, make(map[string]struct{}), 0)
 }
 
-func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int, budget *includeBudget) ([]byte, error) {
+func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
 	// find all matches like !include:path\n
 	// FindAllSubmatchIndex is used (instead of FindAllSubmatch) so each match
 	// carries its own offset; relying on bytes.Index would always resolve to the
@@ -108,6 +94,11 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 	// for every later occurrence.
 	var out bytes.Buffer
 	lastEnd := 0
+	// The expansion of this template is bounded by the bytes it writes. A nested
+	// include is bounded by its own expansion, and its content is counted once
+	// here, when it is spliced in: charging it at every level refused a template
+	// that reaches a large wordlist through one intermediate file.
+	written := 0
 
 	for _, match := range importMatches {
 		matchStart, matchEnd := match[0], match[1]
@@ -136,7 +127,7 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			continue
 		}
 
-		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth, budget)
+		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -150,12 +141,14 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			padBytes = data[lastNewLineIndex:matchStart]
 		}
 
-		// The expansion of one template is bounded, and the padded size is what
-		// it costs: every newline of the included content becomes the indentation
-		// of the directive, so a deep indentation multiplies as well.
-		if err := budget.take(paddedSize(includeFileContent, padBytes)); err != nil {
-			return nil, err
+		// The padded size is what the expansion costs: every newline of the
+		// included content becomes the indentation of the directive, so a deep
+		// indentation multiplies as well.
+		size := paddedSize(includeFileContent, padBytes)
+		if size > maxExpandedIncludeBytes-written {
+			return nil, fmt.Errorf("include directives expand to more than %d bytes", maxExpandedIncludeBytes)
 		}
+		written += size
 
 		// pad each line of file content with padBytes
 		includeFileContent = bytes.ReplaceAll(includeFileContent, []byte("\n"), padBytes)
@@ -171,7 +164,7 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 	return out.Bytes(), nil
 }
 
-func readIncludedFile(includeFileName string, includeStack map[string]struct{}, depth int, budget *includeBudget) ([]byte, error) {
+func readIncludedFile(includeFileName string, includeStack map[string]struct{}, depth int) ([]byte, error) {
 	includePath := includePathKey(includeFileName)
 	if _, ok := includeStack[includePath]; ok {
 		return nil, fmt.Errorf("circular include directive detected: %s", includeFileName)
@@ -200,7 +193,7 @@ func readIncludedFile(includeFileName string, includeStack map[string]struct{}, 
 		if depth >= maxIncludeDepth {
 			return nil, fmt.Errorf("include directive exceeded maximum include depth of %d", maxIncludeDepth)
 		}
-		includeFileContent, err = preProcess(includeFileContent, includeFileName, includeStack, depth+1, budget)
+		includeFileContent, err = preProcess(includeFileContent, includeFileName, includeStack, depth+1)
 		if err != nil {
 			return nil, err
 		}
