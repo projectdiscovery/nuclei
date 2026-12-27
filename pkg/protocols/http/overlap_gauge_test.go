@@ -46,6 +46,10 @@ type overlapGauge struct {
 	// the quiet window.
 	cap   int32
 	quiet time.Duration
+	// floor is how many requests the run has to have overlapped before the quiet
+	// window may open the gate. Without it a slow runner's first request could
+	// be released before the overlap the case requires ever arrived.
+	floor int32
 
 	active  atomic.Int32
 	maximum atomic.Int32
@@ -65,7 +69,7 @@ func newOverlapGauge(want int32) *overlapGauge {
 
 // newOverlapCapGauge checks that a run keeps at most cap requests in flight.
 func newOverlapCapGauge(cap int32) *overlapGauge {
-	gauge := &overlapGauge{allowance: overlapAllowance, status: http.StatusOK, cap: cap, quiet: overlapQuiet}
+	gauge := &overlapGauge{allowance: overlapAllowance, status: http.StatusOK, cap: cap, quiet: overlapQuiet, floor: cap}
 	gauge.reset(cap + 1)
 	return gauge
 }
@@ -104,7 +108,7 @@ func (g *overlapGauge) ServeHTTP(writer http.ResponseWriter, _ *http.Request) {
 	for {
 		g.mu.Lock()
 		opened := g.opened
-		if !opened && g.cap > 0 && time.Since(g.lastArrival) >= g.quiet {
+		if !opened && g.cap > 0 && g.seen >= g.floor && time.Since(g.lastArrival) >= g.quiet {
 			g.opened = true
 			opened = true
 		}
