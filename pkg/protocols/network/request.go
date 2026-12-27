@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/hex"
 	stderrors "errors"
@@ -617,13 +618,32 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		}
 
 		if input.Read > 0 {
-			buffer, err := readExactly(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
+			buffer, err := readExactly(scanContext, conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
 				// A read that ends on a cancelled scan is the cancellation, not a
-				// failed request of a scan that is already over.
+				// failed request of a scan that is already over. The bytes it got
+				// are this step's reply, named and extracted as a completed read
+				// names them, and the request still reports the result it has.
 				if ctxErr := scanContext.Err(); ctxErr != nil {
-					request.options.Progress.IncrementRequests()
-					return ctxErr
+					if len(buffer) > 0 {
+						responseBuilder.Write(buffer)
+						bufferStr := string(buffer)
+						if input.Name != "" {
+							inputEvents[input.Name] = bufferStr
+							interimValues[input.Name] = bufferStr
+						}
+						if request.CompiledOperators != nil {
+							values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{input.Name: bufferStr}, request.Extract)
+							maps.Copy(payloads, values)
+						}
+					}
+					// the cut step still took its time, as a completed one records it
+					stepDurations = append(stepDurations, time.Since(timeStart))
+					cancelErr = ctxErr
+					// a cut read that got nothing leaves the answer to the final
+					// read, which is the one that can still collect it
+					inFlightRead = len(buffer) > 0
+					break
 				}
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
@@ -680,8 +700,15 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	// here.
 	var final []byte
 	if cancelErr == nil || !inFlightRead {
+		finalTimeout := request.options.Options.GetTimeouts().TcpReadTimeout
+		if cancelErr != nil {
+			// The scan is over and this read exists only to collect an answer that
+			// may already be in flight, so it gets the short idle window rather
+			// than the step's whole timeout.
+			finalTimeout = readSegmentIdleTimeout
+		}
 		var readErr error
-		final, readErr = ConnReadNWithTimeout(conn, int64(bufferSize), request.options.Options.GetTimeouts().TcpReadTimeout)
+		final, readErr = ConnReadNWithTimeout(conn, int64(bufferSize), finalTimeout)
 		if readErr != nil {
 			// The final read is optional (#4737), so its end is not an error. It
 			// writes no trace entry: that would put an error in -elog and in the
@@ -830,7 +857,7 @@ const readSegmentIdleTimeout = 250 * time.Millisecond
 // arrives in. A step that asks for n bytes means n bytes: one Read returns only
 // what one segment carried, so a server that writes its prompt in two pieces
 // would otherwise leave the next step matching against the first half.
-func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
+func readExactly(ctx context.Context, conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
 	// Compile rejects a larger read; this guards direct callers.
 	if n > maxReadSize {
 		return nil, fmt.Errorf("invalid read %d: maximum is %d bytes", n, maxReadSize)
@@ -843,6 +870,26 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 	_ = conn.SetDeadline(deadline)
 	defer func() {
 		_ = conn.SetDeadline(time.Time{})
+	}()
+
+	// A cancel ends the read now, not at the deadline above: the scan it belongs
+	// to is over, and waiting the timeout out would hold the whole scan open. The
+	// watcher is joined before the deadline is cleared, so one that took the
+	// cancel branch cannot leave a past deadline on a connection that goes back
+	// to the pool.
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	defer func() {
+		close(stopWatch)
+		<-watchDone
+	}()
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			_ = conn.SetDeadline(time.Now())
+		case <-stopWatch:
+		}
 	}()
 
 	chunk := make([]byte, n)
@@ -861,6 +908,11 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 
 		read, err := conn.Read(chunk[:n-int64(len(buffer))])
 		buffer = append(buffer, chunk[:read]...)
+		// The read that a cancel cut comes back as a timeout: the bytes it got
+		// before the cancel are the step's reply, and the cancel is what ended it.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return buffer, ctxErr
+		}
 		switch {
 		case err == nil:
 			if read == 0 {
