@@ -272,8 +272,21 @@ func includePathFromDirective(rest []byte) (string, bool) {
 	// whatever it says: a comment that mentions a template file does not make
 	// this directive an include of that file.
 	if index := trailingCommentIndex(line); index >= 0 {
-		return templateNameEndingAt(strings.TrimRight(line[:index], " \t"))
+		line = strings.TrimRight(line[:index], " \t")
 	}
+
+	// A name written in quotes names the same file: the quotes are punctuation
+	// around the name, not part of it. They are taken off only when they match,
+	// so a path that carries one quote of its own is left as it is, and a line
+	// that does not name a template file after that is still not a directive.
+	if len(line) > 1 {
+		if first, last := line[0], line[len(line)-1]; (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+			if name, ok := templateNameEndingAt(line[1 : len(line)-1]); ok {
+				return name, true
+			}
+		}
+	}
+
 	return templateNameEndingAt(line)
 }
 

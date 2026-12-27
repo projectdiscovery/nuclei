@@ -606,3 +606,32 @@ func TestPreProcessRecursesIntoAnUpperCaseExtension(t *testing.T) {
 	require.Contains(t, string(out), "second:")
 	require.Contains(t, string(out), "- other")
 }
+
+// TestPreProcessExpandsAQuotedIncludeName guards the quotes around a name: a
+// name written in quotes names the same file. The extension no longer ended the
+// line, so the directive was not recognised at all and stayed a comment while the
+// template loaded without the content it asked for.
+func TestPreProcessExpandsAQuotedIncludeName(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	for _, directive := range []string{
+		`# !include:"` + childPath + `"`,
+		`# !include:'` + childPath + `'`,
+		`# !include:"` + childPath + `" # a note`,
+	} {
+		out, err := PreProcess([]byte(directive+"\nid: root\n"), filepath.Join(dir, "root.yaml"))
+		require.NoError(t, err, directive)
+		require.NotContains(t, string(out), "!include", directive)
+		require.Contains(t, string(out), "- value", directive)
+	}
+
+	// A line that mentions the directive without naming a template file is still
+	// a comment, quoted or not.
+	out, err := PreProcess([]byte("# !include: \"not used here\"\nid: root\n"), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(out), "!include")
+}
