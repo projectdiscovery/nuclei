@@ -522,7 +522,10 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 			require.Zero(t, progressCounter.failed.Load())
 			gauge.requireReached(t, tc.minimumActive, "the "+tc.name+" run")
 			if tc.maximumActive > 0 {
-				require.LessOrEqual(t, gauge.maximum.Load(), tc.maximumActive, "the "+tc.name+" run has to stay within its cap")
+				// Equal, not just at most: a run that never overlaps anything passes a
+				// ceiling, and the cap is what says how much concurrency this case is
+				// supposed to have.
+				require.Equal(t, tc.maximumActive, gauge.maximum.Load(), "the "+tc.name+" run has to hold exactly this many requests open")
 			}
 			keysMu.Lock()
 			require.Len(t, keys, 102)
