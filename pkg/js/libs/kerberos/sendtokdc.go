@@ -55,7 +55,8 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCUdp(kclient, msg)
 	if err == nil {
 		// if it related to udp
-		bin, err := checkKrbError(response)
+		var bin []byte
+		bin, err = checkKrbError(response)
 		if err == nil {
 			return string(bin), nil
 		}
@@ -92,7 +93,7 @@ func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 			_ = tcpConn.Close()
 		}()
 		_ = tcpConn.SetDeadline(time.Now().Add(time.Duration(kclient.config.timeout) * time.Second)) //read and write deadline
-		rb, err := sendTCP(tcpConn.(*net.TCPConn), []byte(msg))
+		rb, err := sendTCP(tcpConn, []byte(msg))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("error sending to %s: %v", kdcs[i], err))
 			continue
@@ -107,7 +108,7 @@ func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 
 // sendToKDCUdp sends a message to the KDC via UDP.
 func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
-	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, true)
+	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, false)
 	kclient.nj.HandleError(err, "error getting KDCs")
 	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
 
@@ -133,7 +134,7 @@ func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
 			_ = udpConn.Close()
 		}()
 		_ = udpConn.SetDeadline(time.Now().Add(time.Duration(kclient.config.timeout) * time.Second)) //read and write deadline
-		rb, err := sendUDP(udpConn.(*net.UDPConn), []byte(msg))
+		rb, err := sendUDP(udpConn, []byte(msg))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("error sending to %s: %v", kdcs[i], err))
 			continue
@@ -148,7 +149,7 @@ func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
 }
 
 // sendUDP sends bytes to connection over UDP.
-func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
+func sendUDP(conn net.Conn, b []byte) ([]byte, error) {
 	var r []byte
 	defer func() {
 		_ = conn.Close()
@@ -158,7 +159,7 @@ func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
 		return r, fmt.Errorf("error sending to (%s): %v", conn.RemoteAddr().String(), err)
 	}
 	udpbuf := make([]byte, 4096)
-	n, _, err := conn.ReadFrom(udpbuf)
+	n, err := conn.Read(udpbuf)
 	r = udpbuf[:n]
 	if err != nil {
 		return r, fmt.Errorf("sending over UDP failed to %s: %v", conn.RemoteAddr().String(), err)
@@ -178,7 +179,7 @@ const maxKDCResponseSize = 1 << 20
 const minHashcatCipherLen = 16
 
 // sendTCP sends bytes to connection over TCP.
-func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
+func sendTCP(conn net.Conn, b []byte) ([]byte, error) {
 	defer func() {
 		_ = conn.Close()
 	}()

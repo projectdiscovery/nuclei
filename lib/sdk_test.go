@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,6 +200,29 @@ func TestWithOptionsThenHostRateLimitKeepsGlobalUnlimited(t *testing.T) {
 	execOpts := ne.GetExecuterOptions()
 	require.NotNil(t, execOpts.RateLimiter)
 	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter unlimited in per-host mode")
+}
+
+// TestWithOptionsSelectsInteractshFeedMode checks that feed mode set through
+// WithOptions reaches the engine's interactsh client, which would otherwise
+// register with a public interactsh server instead of reading the feed.
+func TestWithOptionsSelectsInteractshFeedMode(t *testing.T) {
+	feedPath := filepath.Join(t.TempDir(), "feed.jsonl")
+	require.NoError(t, os.WriteFile(feedPath, nil, 0o600))
+	opts := types.DefaultOptions().Copy()
+	opts.InteractshFeed = feedPath
+	opts.InteractshCorrelationID = "c0ffee00c0ffee00c0ff"
+	opts.InteractshDomain = "oob.example"
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(), nuclei.WithOptions(opts))
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(func() {
+		ne.Close()
+	})
+
+	url, err := ne.GetExecuterOptions().Interactsh.URL()
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(url, opts.InteractshCorrelationID), url)
+	require.True(t, strings.HasSuffix(url, ".oob.example"), url)
 }
 
 // TestIgnoreFileFilesSectionIsApplied verifies the SDK applies BOTH sections of
