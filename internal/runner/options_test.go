@@ -168,3 +168,52 @@ func TestValidateOptionsInteractshFeed(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{InteractshURL: "https://oast.example", InteractshToken: "token"}))
 	require.NoError(t, ValidateOptions(&types.Options{NoInteractsh: true}))
 }
+
+// TestLoadReportingOptionsRejectsAnUnknownKey guards a misspelled key in a
+// reporting config: it used to be dropped, so the exporter the user meant to
+// configure was never set up and nothing said so.
+func TestLoadReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	_, err := LoadReportingOptionsFromBytes([]byte("markdow:\n  directory: out\n"))
+	require.ErrorContains(t, err, "markdow")
+
+	options, err := LoadReportingOptionsFromBytes([]byte("markdown:\n  directory: out\n"))
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
+}
+
+// TestCreateReportingOptionsRejectsAnUnknownKey guards the CLI path, which decodes
+// the file in createReportingOptions rather than through
+// LoadReportingOptionsFromBytes: a regression there would bring back #9233 with
+// every other test green.
+func TestCreateReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("markdow:\n  directory: out\n"), 0o600))
+
+	_, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.ErrorContains(t, err, "markdow")
+
+	// a known key still loads through the same call
+	require.NoError(t, os.WriteFile(path, []byte("markdown:\n  directory: out\n"), 0o600))
+	options, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
+}
+
+// TestValidateInteractshCacheOptionsRefusesNegatives guards the command-line
+// path: interactsh.New refuses a negative cache value, but the runner only stops
+// on that error in feed mode, so without this check the run continued with no
+// interactsh client and skipped every out-of-band template, exit code 0.
+func TestValidateInteractshCacheOptionsRefusesNegatives(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{}))
+
+	err := ValidateOptions(&types.Options{InteractionsCacheSize: -1})
+	require.ErrorContains(t, err, "-interactions-cache-size cannot be negative")
+
+	err = ValidateOptions(&types.Options{InteractionsEviction: -1})
+	require.ErrorContains(t, err, "-interactions-eviction cannot be negative")
+
+	err = ValidateOptions(&types.Options{InteractionsPollDuration: -1})
+	require.ErrorContains(t, err, "-interactions-poll-duration cannot be negative")
+}
