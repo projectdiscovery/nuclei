@@ -352,3 +352,18 @@ func TestOfflineHTTPKeepsTheDeclaredLengthWithTheBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, truncated, kept, "the bytes that are there have to be kept")
 }
+
+// TestOfflineHTTPDecodesADechunkedGzipDump covers a capture that keeps the
+// chunked header but stores the body the server sent, already de-chunked and
+// still gzip-compressed, which is what a HAR export writes. The de-chunk repair
+// restores the body and the decoder runs on it, so a body matcher finds what a
+// live scan finds instead of an empty body.
+func TestOfflineHTTPDecodesADechunkedGzipDump(t *testing.T) {
+	compressed := gzippedBody(t, offlineResponse())
+	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n%s", compressed)
+
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Len(t, results, 1, "a de-chunked gzip body did not decode")
+}
