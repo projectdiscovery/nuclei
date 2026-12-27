@@ -465,11 +465,27 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		return "", false
 	}
 
+	resolveFile := func(source string) (string, bool) {
+		if strings.ContainsRune(source, '\n') {
+			return "", false
+		}
+		if fileutil.FileExists(source) {
+			return source, true
+		}
+		if !filepath.IsAbs(source) && options.TemplatePath != "" {
+			candidate := filepath.Join(filepath.Dir(options.TemplatePath), source)
+			if fileutil.FileExists(candidate) {
+				return candidate, true
+			}
+		}
+		return "", false
+	}
+
 	// for code protocol requests
 	for _, request := range template.RequestsCode {
 		// simple test to check if source is a file or a snippet
-		if !strings.ContainsRune(request.Source, '\n') && fileutil.FileExists(request.Source) {
-			if val, ok := loadFile(request.Source); ok {
+		if resolved, ok := resolveFile(request.Source); ok {
+			if val, ok := loadFile(resolved); ok {
 				request.Source = val
 			}
 		}
@@ -478,8 +494,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// for javascript protocol code references
 	for _, request := range template.RequestsJavascript {
 		// simple test to check if source is a file or a snippet
-		if !strings.ContainsRune(request.Code, '\n') && fileutil.FileExists(request.Code) {
-			if val, ok := loadFile(request.Code); ok {
+		if resolved, ok := resolveFile(request.Code); ok {
+			if val, ok := loadFile(resolved); ok {
 				request.Code = val
 			}
 		}
@@ -487,9 +503,11 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 
 	// flow code references
 	if template.IsFlowTemplate() {
-		if filepath.Ext(template.Flow) == ".js" && fileutil.FileExists(template.Flow) {
-			if val, ok := loadFile(template.Flow); ok {
-				template.Flow = val
+		if filepath.Ext(template.Flow) == ".js" {
+			if resolved, ok := resolveFile(template.Flow); ok {
+				if val, ok := loadFile(resolved); ok {
+					template.Flow = val
+				}
 			}
 		}
 
@@ -504,8 +522,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 			if req.Type() == types.CodeProtocol {
 				request := req.(*code.Request)
 				// simple test to check if source is a file or a snippet
-				if !strings.ContainsRune(request.Source, '\n') && fileutil.FileExists(request.Source) {
-					if val, ok := loadFile(request.Source); ok {
+				if resolved, ok := resolveFile(request.Source); ok {
+					if val, ok := loadFile(resolved); ok {
 						request.Source = val
 					}
 				}
@@ -517,8 +535,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 			if req.Type() == types.JavascriptProtocol {
 				request := req.(*javascript.Request)
 				// simple test to check if source is a file or a snippet
-				if !strings.ContainsRune(request.Code, '\n') && fileutil.FileExists(request.Code) {
-					if val, ok := loadFile(request.Code); ok {
+				if resolved, ok := resolveFile(request.Code); ok {
+					if val, ok := loadFile(resolved); ok {
 						request.Code = val
 					}
 				}

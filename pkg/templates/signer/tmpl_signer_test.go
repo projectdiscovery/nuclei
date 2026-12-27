@@ -235,3 +235,29 @@ func TestTemplateSignerRejectsResigningJavascriptWithForeignSigner(t *testing.T)
 	_, err := signer.Sign(templateData, tmpl)
 	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
 }
+
+func TestExtractSignatureAndContentIgnoresBodyDigestMarker(t *testing.T) {
+	t.Run("unsigned template with body digest comment keeps full content", func(t *testing.T) {
+		body := []byte("id: code-body-digest\ncode:\n  - engine: [sh]\n    source: |\n      # digest: fake-comment\n      echo ok\n")
+		sig, content := ExtractSignatureAndContent(body)
+		require.Empty(t, sig)
+		require.Equal(t, bytes.TrimSpace(body), content)
+	})
+
+	t.Run("signed executable template with body digest comment signs and verifies", func(t *testing.T) {
+		body := []byte("id: code-body-digest\ncode:\n  - engine: [sh]\n    source: |\n      # digest: fake-comment\n      echo ok")
+		tmpl := &mockSignableTemplate{hasCode: true}
+
+		sig, err := signer.Sign(body, tmpl)
+		require.NoError(t, err)
+
+		signed := append(append([]byte{}, body...), []byte("\n"+sig+"\r\n  \n")...)
+		gotSig, gotContent := ExtractSignatureAndContent(signed)
+		require.Equal(t, []byte(sig), gotSig)
+		require.Equal(t, body, gotContent)
+
+		verified, err := signer.Verify(signed, tmpl)
+		require.NoError(t, err)
+		require.True(t, verified)
+	})
+}

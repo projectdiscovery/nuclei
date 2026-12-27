@@ -28,15 +28,19 @@ var (
 
 // ExtractSignatureAndContent extracts the signature (if present) and returns the content without the signature
 func ExtractSignatureAndContent(data []byte) (signature, content []byte) {
-	dataStr := string(data)
-	if idx := strings.LastIndex(dataStr, SignaturePattern); idx != -1 {
-		signature = []byte(strings.TrimSpace(dataStr[idx:]))
-		content = bytes.TrimSpace(data[:idx])
-	} else {
-		content = data
+	trimmed := bytes.TrimRight(data, " \t\r\n")
+	lastNL := bytes.LastIndexByte(trimmed, '\n')
+	lastLine := trimmed[lastNL+1:]
+	if bytes.HasPrefix(lastLine, []byte(SignaturePattern)) {
+		signature = bytes.TrimSpace(lastLine)
+		if lastNL >= 0 {
+			content = bytes.TrimSpace(trimmed[:lastNL])
+		} else {
+			content = []byte{}
+		}
+		return signature, content
 	}
-	content = bytes.TrimSpace(content)
-	return signature, content
+	return nil, bytes.TrimSpace(data)
 }
 
 // SignableTemplate is a template that can be signed

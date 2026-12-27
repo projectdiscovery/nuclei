@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/stretchr/testify/require"
@@ -142,4 +143,41 @@ http:
 
 	_, err := VerifyTemplateSignature(path)
 	require.NoError(t, err)
+}
+
+func TestImportFileRefsResolvesSiblingFileFromDifferentCWD(t *testing.T) {
+	initOnce()
+	tplDir := t.TempDir()
+	helperPath := filepath.Join(tplDir, "helper.js")
+	require.NoError(t, os.WriteFile(helperPath, []byte("log('ok');"), 0o600))
+
+	tplPath := filepath.Join(tplDir, "sibling-import.yaml")
+	require.NoError(t, os.WriteFile(tplPath, []byte(`id: sibling-import
+info:
+  name: sibling import
+  author: pdteam
+  severity: info
+javascript:
+  - code: helper.js
+`), 0o600))
+
+	t.Chdir(t.TempDir())
+
+	opts := defaultOpts.Copy()
+	opts.AllowLocalFileAccess = true
+	execOpts := &protocols.ExecutorOptions{
+		Catalog:      disk.NewCatalog(tplDir),
+		Options:      opts,
+		TemplatePath: tplPath,
+		Parser:       NewParser(),
+	}
+	bin, err := os.ReadFile(tplPath)
+	require.NoError(t, err)
+
+	tmpl, err := ParseTemplateFromReader(bytes.NewReader(bin), nil, execOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.ImportFileRefs(execOpts))
+	require.Equal(t, []string{helperPath}, tmpl.GetFileImports())
+	require.Len(t, tmpl.RequestsJavascript, 1)
+	require.Equal(t, "log('ok');", tmpl.RequestsJavascript[0].Code)
 }
