@@ -418,6 +418,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		data["stderr"] = fmtStdout(gOutput.Stderr.String())
 	}
 
+	request.dropInheritedOutput(input, data, unfinished)
+
 	// expose response variables in proto_var format
 	// this is no-op if the template is not a multi protocol template
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, data)
@@ -482,6 +484,35 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	callback(event)
 
 	return nil
+}
+
+// dropInheritedOutput removes the response and stderr an earlier run of this
+// request left in the template context of a multi protocol or flow template,
+// from the context and from data, under both the request id prefix and the
+// code_ prefix. data inherits them from the context, and AddTemplateVars writes
+// its keys in map order, so an inherited code_response could win over the
+// response of the run that just finished. A run that did not finish also drops
+// the unprefixed response and stderr, so nothing stands in for its answer.
+func (request *Request) dropInheritedOutput(input *contextargs.Context, data output.InternalEvent, unfinished bool) {
+	if !request.options.IsMultiProtocol && request.options.Flow == "" {
+		return
+	}
+	prefixes := []string{request.Type().String()}
+	if request.ID != "" {
+		prefixes = append(prefixes, request.ID)
+	}
+	var stale []string
+	for _, prefix := range prefixes {
+		stale = append(stale, prefix+"_response", prefix+"_stderr")
+	}
+	for _, key := range stale {
+		delete(data, key)
+	}
+	if unfinished {
+		delete(data, "response")
+		delete(data, "stderr")
+	}
+	request.options.GetTemplateCtx(input.MetaInput).ReplaceValues(nil, stale)
 }
 
 // registerInteractshWithoutResponse registers the request of a run that did not
