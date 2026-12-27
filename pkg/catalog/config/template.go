@@ -66,16 +66,32 @@ func GetKnownMiscDirectories() []string {
 //
 // A URL that names the file only in its query, such as
 // https://host/download?file=t.yaml, has no extension in its path, so the
-// URL's own suffix decides. The path keeps precedence whenever it has an
-// extension, and the URL is never rewritten here because it is fetched as
-// written. Classification and decoding both read the extension through this
-// function, so a URL cannot be accepted as a template and then fail to decode
-// for want of a format.
+// query decides: the first parameter naming a YAML or JSON file, so a later
+// parameter (?file=t.yaml&raw=1) is not glued onto it and a dotted value
+// (?ref=v1.2) does not hide the fragment. A fragment is never sent to the
+// server, but a URL that names the file only there (https://host/download#t.yaml) has always been read as a
+// format hint for an endpoint without an extension, so it stays the last
+// fallback. Reading each part of the URL on its own is what keeps a fragment
+// from leaving the query's name as ".yaml#top", which is no extension at all.
+//
+// The URL is never rewritten here because it is fetched as written, and
+// classification and decoding both read the extension through this function,
+// so a URL cannot be accepted as a template and then fail to decode for want
+// of a format.
 func templateExtension(pathOrURL string) string {
 	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 		if ext := strings.ToLower(filepath.Ext(parsed.Path)); ext != "" {
 			return ext
 		}
+		for param := range strings.SplitSeq(parsed.RawQuery, "&") {
+			if ext := strings.ToLower(filepath.Ext(param)); slices.Contains(GetSupportTemplateFileExtensions(), ext) {
+				return ext
+			}
+		}
+		if ext := strings.ToLower(filepath.Ext(parsed.Fragment)); ext != "" {
+			return ext
+		}
+		return strings.ToLower(filepath.Ext(parsed.RawQuery))
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
 }
@@ -202,6 +218,18 @@ func splitAllowlistEntry(entry string) (string, string) {
 // It used by goflags and other places to filter out non-template files.
 func IsTemplate(fpath string) bool {
 	return IsTemplateWithRoot(fpath, "")
+}
+
+// IsExcludedDirectory reports whether a directory name is one templates are
+// never loaded from. A walk can skip such a directory instead of reporting the
+// errors it hits inside it, since no template can come from there.
+func IsExcludedDirectory(name string) bool {
+	for _, excluded := range knownMiscDirectories {
+		if strings.EqualFold(name, excluded) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsTemplateWithRoot returns true if the file is a template based on its path

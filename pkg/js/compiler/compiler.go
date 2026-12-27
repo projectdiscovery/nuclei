@@ -57,6 +57,14 @@ type ExecuteOptions struct {
 
 	// Manually exported objects
 	exports map[string]interface{}
+
+	// exportedResult is the value the script returned, as a Go value, and
+	// resultSuccess its boolean form. The session fills both in the goroutine
+	// that ran the script: exporting the result runs the script's getters, so
+	// it has to stay under the recover and the execution timeout that only
+	// cover that goroutine.
+	exportedResult any
+	resultSuccess  bool
 }
 
 // ExecuteArgs is the arguments to pass to the script.
@@ -125,13 +133,10 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 	args.TemplateCtx = generators.MergeMaps(args.TemplateCtx, args.Args)
 
 	// execute the script
-	results, err := ExecuteProgram(ctx, program, args, opts)
+	_, err := ExecuteProgram(ctx, program, args, opts)
 	if err != nil {
-		if val, ok := err.(*goja.Exception); ok {
-			if x := val.Unwrap(); x != nil {
-				err = x
-			}
-		}
+		// the error's text was taken in the goroutine that ran the script, so
+		// nothing here runs the script's own code again
 		e := NewExecuteResult()
 		e["error"] = err.Error()
 		return e, err
@@ -143,8 +148,8 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 	} else {
 		res = NewExecuteResult()
 	}
-	res["response"] = results.Export()
-	res["success"] = results.ToBoolean()
+	res["response"] = opts.exportedResult
+	res["success"] = opts.resultSuccess
 	return res, nil
 }
 
