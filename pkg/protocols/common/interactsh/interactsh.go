@@ -35,6 +35,7 @@ type Client struct {
 	sync.RWMutex
 	cacheOnce          sync.Once
 	requestLifecycleMu sync.RWMutex
+	bufferMu           sync.Mutex
 
 	options *Options
 
@@ -340,6 +341,8 @@ func (c *Client) handleInteraction(interaction *interactshTypes.Interaction) {
 // bufferInteraction keeps an interaction that matched no registration yet, so a
 // registration that follows can replay it.
 func (c *Client) bufferInteraction(interaction *interactshTypes.Interaction) {
+	c.bufferMu.Lock()
+	defer c.bufferMu.Unlock()
 	items, err := c.interactions.Get(interaction.UniqueID)
 	if errkit.Is(err, gcache.KeyNotFoundError) || items == nil {
 		_ = c.interactions.SetWithExpire(interaction.UniqueID, []*interactshTypes.Interaction{interaction}, defaultInteractionDuration)
@@ -612,15 +615,30 @@ type RequestData struct {
 // rest queued for the URL. An earlier callback for the same URL that matched
 // nothing is what a later registration of that URL is waiting for, so dropping
 // the whole queue with it would lose it.
-func (c *Client) removeBufferedInteraction(id string, interactions []*interactshTypes.Interaction, matched int) {
+func (c *Client) removeBufferedInteraction(id string, matched *interactshTypes.Interaction) {
+	c.bufferMu.Lock()
+	defer c.bufferMu.Unlock()
+	interactions, err := c.interactions.Get(id)
+	if err != nil || interactions == nil {
+		return
+	}
 	remaining := make([]*interactshTypes.Interaction, 0, len(interactions)-1)
-	remaining = append(remaining, interactions[:matched]...)
-	remaining = append(remaining, interactions[matched+1:]...)
+	removed := false
+	for _, interaction := range interactions {
+		if !removed && interaction == matched {
+			removed = true
+			continue
+		}
+		remaining = append(remaining, interaction)
+	}
+	if !removed {
+		return
+	}
 	if len(remaining) == 0 {
 		c.interactions.Remove(id)
 		return
 	}
-	_ = c.interactions.SetWithExpire(id, remaining, c.eviction)
+	_ = c.interactions.SetWithExpire(id, remaining, defaultInteractionDuration)
 }
 
 // RequestEvent is the event for a network request sent by nuclei.
@@ -642,33 +660,34 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 
 		interactions, err := c.interactions.Get(id)
 		if interactions != nil && err == nil {
-			matched := false
-			for index, interaction := range interactions {
+			var matched *interactshTypes.Interaction
+			for _, interaction := range interactions {
 				if !data.Scope.beginCallback() {
 					break
 				}
-				matched = c.processInteractionForRequest(interaction, data, false)
-				data.Scope.endCallback()
-				if matched {
-					c.removeBufferedInteraction(id, interactions, index)
+				if c.processInteractionForRequest(interaction, data, false) {
+					matched = interaction
+					data.Scope.endCallback()
 					break
 				}
+				data.Scope.endCallback()
 			}
-			if !matched {
-				// These interactions reached the poller before this request was
-				// registered, so it had nowhere to route them and buffered them
-				// here. They stay buffered: a request that is registered again
-				// with more of its response, as a condition over several
-				// requests does, has to be able to match them. The URL is
-				// registered as well, so an interaction that follows is
-				// correlated with this request instead of being buffered with
-				// nothing left to read it.
-				c.requestLifecycleMu.RLock()
-				if data.Scope.track(id) {
-					_ = c.requests.SetWithExpire(id, data, c.eviction)
-				}
-				c.requestLifecycleMu.RUnlock()
+			if matched != nil {
+				c.removeBufferedInteraction(id, matched)
 			}
+			// These interactions reached the poller before this request was
+			// registered, so it had nowhere to route them and buffered them
+			// here. They stay buffered: a request that is registered again
+			// with more of its response, as a condition over several
+			// requests does, has to be able to match them. The URL is
+			// registered as well, whether or not one matched, so an
+			// interaction that follows is correlated with this request instead
+			// of being buffered with nothing left to read it.
+			c.requestLifecycleMu.RLock()
+			if data.Scope.track(id) {
+				_ = c.requests.SetWithExpire(id, data, c.eviction)
+			}
+			c.requestLifecycleMu.RUnlock()
 		} else {
 			c.requestLifecycleMu.RLock()
 			if data.Scope.track(id) {
