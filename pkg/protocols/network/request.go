@@ -761,7 +761,18 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		// finds it, with an event that carries no response: the conversation never
 		// finished, so nothing is matched against it here.
 		if request.options.Interactsh != nil && len(interactshURLs) > 0 {
-			unfinished := make(output.InternalEvent)
+			unfinished := request.responseToDSLMap(reqBuilder.String(), "", "", input.MetaInput.Input, actualAddress)
+			delete(unfinished, "data")
+			delete(unfinished, "raw")
+			if input.MetaInput.CustomIP != "" {
+				unfinished["ip"] = input.MetaInput.CustomIP
+			} else {
+				unfinished["ip"] = request.dialer.GetDialedIP(hostname)
+			}
+			if request.options.StopAtFirstMatch {
+				unfinished["stop-at-first-match"] = true
+			}
+			maps.Copy(unfinished, previous)
 			maps.Copy(unfinished, interimValues)
 			maps.Copy(unfinished, inputEvents)
 			request.options.Interactsh.MakePlaceholders(interactshURLs, unfinished)
