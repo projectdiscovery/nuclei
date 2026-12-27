@@ -262,13 +262,19 @@ func (k *KatanaFormat) buildFromComponents(method, endpoint string, headers map[
 	// Emit headers in a deterministic order, skipping Host (already written)
 	// and any header with a line break, which would split the raw request.
 	for _, key := range sortedHeaderKeys(headers) {
-		if strings.EqualFold(key, "Host") || strings.ContainsAny(key+headers[key], "\r\n") {
+		// Framing headers describe the body the crawler recorded, which is not
+		// always the one written below; the length is declared from this body.
+		if strings.EqualFold(key, "Host") || strings.EqualFold(key, "Content-Length") ||
+			strings.EqualFold(key, "Transfer-Encoding") || strings.ContainsAny(key+headers[key], "\r\n") {
 			continue
 		}
 		sb.WriteString(key)
 		sb.WriteString(": ")
 		sb.WriteString(headers[key])
 		sb.WriteString("\r\n")
+	}
+	if body != "" {
+		fmt.Fprintf(&sb, "Content-Length: %d\r\n", len(body))
 	}
 	sb.WriteString("\r\n")
 	if body != "" {
