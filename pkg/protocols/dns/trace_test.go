@@ -593,14 +593,56 @@ func TestDNSTraceQueriesTheClassOfTheRequest(t *testing.T) {
 	}
 }
 
-// TestDNSRequestCarriesItsClassToTheTrace guards the plumbing between the
-// template and the trace: a request that writes class CHAOS has to trace with
-// CHAOS.
-func TestDNSRequestCarriesItsClassToTheTrace(t *testing.T) {
-	request := traceRequest(t, "dns-trace-class", nil)
+// TestDNSRequestTracesWithTheClassItAsks guards the plumbing between the
+// template and the trace end to end: a request that asks class CHAOS executes
+// against a server, and every query that reaches the server, the request's own
+// and each of its trace queries, carries CHAOS. Asserting the compiled field
+// alone would pass even if the request handed the trace class IN.
+func TestDNSRequestTracesWithTheClassItAsks(t *testing.T) {
+	var mu sync.Mutex
+	var classes []uint16
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		mu.Lock()
+		classes = append(classes, q.Question[0].Qclass)
+		mu.Unlock()
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, err := dns.NewRR(q.Question[0].Name + ` 0 CH TXT "answer"`)
+		if err != nil {
+			return
+		}
+		m.Answer = append(m.Answer, rr)
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(server)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	request := traceRequest(t, "dns-trace-class", []string{server})
 	request.Class = "CHAOS"
 	require.NoError(t, request.Compile(request.options))
 	require.Equal(t, uint16(dns.ClassCHAOS), request.class)
+
+	// the network policy judges each name server by the execution state of the
+	// scan, so the request runs under an initialized one
+	executionID := request.options.Options.ExecutionId
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	input := contextargs.NewWithInput(context.Background(), "trace.nuclei-test")
+	require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, classes, "the request sent no query")
+	for _, class := range classes {
+		require.Equal(t, uint16(dns.ClassCHAOS), class, "a query of the request or of its trace asked a class other than CHAOS")
+	}
 }
 
 // TestDNSTraceKeepsAnErrorResponse guards the reply a server refuses with: a
