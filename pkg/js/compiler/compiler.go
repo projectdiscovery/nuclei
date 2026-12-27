@@ -135,11 +135,8 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 	// execute the script
 	_, err := ExecuteProgram(ctx, program, args, opts)
 	if err != nil {
-		if val, ok := err.(*goja.Exception); ok {
-			if x := val.Unwrap(); x != nil {
-				err = x
-			}
-		}
+		// the error's text was taken in the goroutine that ran the script, so
+		// nothing here runs the script's own code again
 		e := NewExecuteResult()
 		e["error"] = err.Error()
 		return e, err

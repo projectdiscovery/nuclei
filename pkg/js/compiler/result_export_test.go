@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/goja"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,4 +73,41 @@ func TestRecursiveResultGetterNamesTheCallDepthBound(t *testing.T) {
 	_, err = New().ExecuteWithOptions(t.Context(), program, NewExecuteArgs(), &ExecuteOptions{Source: &src})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "javascript call depth exceeded 4096 frames")
+}
+
+// a script that throws a value whose own text cannot be read is an error, not a
+// crash: the exception's text is taken in the goroutine that ran the script
+func TestThrownValueWithoutTextIsAnError(t *testing.T) {
+	for name, src := range map[string]string{
+		"no toString":        `throw Object.create(null)`,
+		"toString throws":    `({ get x() { throw { toString() { throw this } } } })`,
+		"thrown object self": `throw { toString() { throw this } }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			program, err := SourceAutoMode(src, false)
+			require.NoError(t, err)
+			result, err := New().ExecuteWithOptions(t.Context(), program, NewExecuteArgs(), &ExecuteOptions{Source: &src})
+			require.Error(t, err)
+			require.NotEmpty(t, result["error"])
+		})
+	}
+}
+
+// a Go failure inside a function the script calls is reported as the error it
+// is, and does not take the process down either
+func TestGoFailureInAScriptIsAnError(t *testing.T) {
+	src := `boom()`
+	program, err := SourceAutoMode(src, false)
+	require.NoError(t, err)
+	_, err = New().ExecuteWithOptions(t.Context(), program, NewExecuteArgs(), &ExecuteOptions{
+		Source: &src,
+		Callback: func(runtime *goja.Runtime) error {
+			return runtime.Set("boom", func() {
+				var p *struct{ A int }
+				_ = p.A
+			})
+		},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "nil pointer dereference")
 }

@@ -3,9 +3,12 @@ package compiler
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
@@ -247,6 +250,11 @@ func (s *session) start() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
+				if _, isRuntimeFailure := r.(runtime.Error); isRuntimeFailure {
+					// a Go failure in nuclei or in a library the script called:
+					// its stack is the only thing that names the place
+					gologger.Debug().Msgf("javascript runtime panic: %v\n%s", r, debug.Stack())
+				}
 				s.resultChan <- gojaRunResult{err: protocolstate.ScriptError(r)}
 			}
 		}()
@@ -264,7 +272,10 @@ func (s *session) start() {
 			result, err = s.config.finalizeResult(s.config.runtime, result)
 		}
 		if err != nil {
-			s.resultChan <- gojaRunResult{result: result, err: err}
+			// the text of a script's own error is read here, in the goroutine
+			// that ran the script: rendering it runs the script's toString, and
+			// only this goroutine's recover covers that
+			s.resultChan <- gojaRunResult{result: result, err: protocolstate.ScriptError(err)}
 			return
 		}
 		// The value the script returned is read here, before the run is
