@@ -529,9 +529,21 @@ func (request *Request) registerInteractshWithoutResponse(input *contextargs.Con
 		MakeResultFunc: request.MakeResultEvent,
 		Event:          event,
 		Operators:      request.CompiledOperators,
-		MatchFunc:      request.Match,
+		MatchFunc:      request.matchWithoutResponse,
 		ExtractFunc:    request.Extract,
 	})
+}
+
+// matchWithoutResponse matches the event of a run that did not finish. A
+// matcher that reads the response has nothing to read, so it does not match,
+// even when it is negative: the key is missing and a negated DSL on it would
+// otherwise turn the missing answer into a finding. A matcher on the
+// interaction itself is matched as usual.
+func (request *Request) matchWithoutResponse(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
+	if matcher.NeedsResponse() {
+		return false, nil
+	}
+	return request.Match(data, matcher)
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their

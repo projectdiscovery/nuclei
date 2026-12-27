@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
@@ -91,6 +92,23 @@ func TestCodeProtocolRegistersInteractshForATimedOutRun(t *testing.T) {
 	require.Len(t, recorder.requests, 1)
 	require.NotContains(t, recorder.requests[0].Event.InternalEvent, "response",
 		"the registered event carries a response for a run that never finished")
+
+	// a late interaction is matched against the registered event: a matcher on
+	// the interaction still fires, one that needs the output never does, even
+	// when negated
+	late := map[string]interface{}{"interactsh_protocol": "dns"}
+	for k, v := range recorder.requests[0].Event.InternalEvent {
+		late[k] = v
+	}
+	newDSL := func(expr string, negative bool) *matchers.Matcher {
+		m := &matchers.Matcher{Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher}, DSL: []string{expr}, Negative: negative}
+		require.NoError(t, m.CompileMatchers())
+		return m
+	}
+	matched, _ := recorder.requests[0].MatchFunc(late, newDSL(`contains(interactsh_protocol, "dns")`, false))
+	require.True(t, matched, "a late interaction is no longer attributed to the stopped run")
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL("len(response) == 0", true))
+	require.False(t, matched, "a negative matcher on the output matched a run whose output was never read")
 }
 
 // a run the scan itself stopped registers nothing: there is no interaction to
