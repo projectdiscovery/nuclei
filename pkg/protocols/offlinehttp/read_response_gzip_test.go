@@ -73,12 +73,19 @@ func runOffline(t *testing.T, options *types.Options, ops *operators.Operators, 
 	path := filepath.Join(t.TempDir(), "response.txt")
 	require.NoError(t, os.WriteFile(path, raw, 0o600))
 
+	progress := &countingProgress{Progress: executerOpts.Progress}
+	executerOpts.Progress = progress
+
 	var results []*output.ResultEvent
 	events := 0
 	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), path), nil, nil, func(event *output.InternalWrappedEvent) {
 		events++
 		results = append(results, event.Results...)
 	}))
+	// The file branch logs a failed input and returns nil, so a scan that failed
+	// before matching looks exactly like a non-match. Counting the failed
+	// requests is what tells the two apart.
+	require.Zero(t, progress.failed.Load(), "the saved response failed to scan, so a non-match here means nothing")
 	return results, events
 }
 
@@ -386,4 +393,32 @@ func TestOfflineHTTPKeepsAHeadResponsesDeclaredLength(t *testing.T) {
 
 	require.Equal(t, int64(123), resp.ContentLength, "a response with no body keeps the length it declared")
 	require.Equal(t, "123", resp.Header.Get("Content-Length"))
+}
+
+// TestTheHarnessFailsWhenTheInputDoesNotScan covers the harness itself: a file
+// that cannot be read as a response is a failed request, not a non-match, and
+// the harness has to say so.
+func TestTheHarnessFailsWhenTheInputDoesNotScan(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	request := &Request{}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "offline-broken-input",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "test"},
+	})
+	ops := wordsIn("body", "anything")
+	require.NoError(t, ops.Compile())
+	executerOpts.Operators = []*operators.Operators{ops}
+	progress := &countingProgress{Progress: executerOpts.Progress}
+	executerOpts.Progress = progress
+	require.NoError(t, request.Compile(executerOpts))
+
+	path := filepath.Join(t.TempDir(), "response.txt")
+	require.NoError(t, os.WriteFile(path, []byte("this is not a saved response"), 0o600))
+
+	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), path), nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 1, progress.failed.Load(), "an input that could not be scanned has to count as a failed request")
 }
