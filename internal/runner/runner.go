@@ -570,6 +570,8 @@ func (r *Runner) Close() {
 		gologger.Info().Msgf("HTTP connections: %d total, %d new, %d reused (%.1f%%)", total, newConns, reusedConns, ratio)
 
 		// Per-host breakdown is opt-in (verbose) since large scans touch many hosts.
+		// On interruption, connection callbacks can still be running. The totals,
+		// per-host breakdown, and partial notice are best-effort observations.
 		if r.options.Verbose {
 			perHost := httpclientpool.GetPerHostConnectionStats()
 			if httpclientpool.PerHostConnectionStatsPartial() {
