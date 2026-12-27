@@ -113,12 +113,19 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
 
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(dynamicValues)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	vars := request.options.Variables.EvaluateScope(scope).Values
 	variables := generators.MergeMaps(vars, defaultVars, optionVars, dynamicValues, previous)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		variables = generators.MergeMaps(variables, dynamicValues, vars)
 	}
 	variables = generators.MergeMaps(variables, request.options.Constants)
 

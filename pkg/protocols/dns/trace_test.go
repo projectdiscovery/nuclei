@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,9 +21,21 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"
 )
+
+// traceExecution returns an initialized execution id, so the network policy
+// check on each name server has state to judge it by.
+func traceExecution(t *testing.T) string {
+	t.Helper()
+	id := t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: id}))
+	t.Cleanup(func() { protocolstate.Close(id) })
+	return id
+}
 
 func serveTraceDNS(t *testing.T, address string, handler dns.HandlerFunc) string {
 	t.Helper()
@@ -270,7 +285,7 @@ func TestDNSTraceFollowsAuthorityReferral(t *testing.T) {
 	client, err := retryabledns.New([]string{public}, 1)
 	require.NoError(t, err)
 
-	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
+	traceData, err := trace(context.Background(), traceExecution(t), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
 	require.NoError(t, err)
 	require.NotZero(t, internalHits.Load(), "trace did not follow the authority referral")
 	require.Len(t, traceData.DNSData, 2)
@@ -359,6 +374,66 @@ func TestDNSTraceBoundsNameServerLookups(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, repeatedLookups.Load(), "the repeated name server was resolved again across rounds")
 	require.LessOrEqual(t, nsLookups.Load(), int32(maxTraceNameServerLookups), "many name servers turned into unbounded resolver lookups")
+}
+
+// A name server lookup that times out on its own, before the scan context's
+// deadline, is a failed name server rather than the end of the scan. The trace
+// must cache it and keep going with its other name servers.
+func TestDNSTraceContinuesWhenNameServerLookupTimesOutLocally(t *testing.T) {
+	var goodLookups atomic.Int32
+	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading DoH request: %v", err)
+			return
+		}
+		var q dns.Msg
+		if err := q.Unpack(body); err != nil {
+			t.Errorf("unpacking DoH request: %v", err)
+			return
+		}
+		name := q.Question[0].Name
+		if name == "broken.nuclei-test." {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+			return
+		}
+		goodLookups.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(&q)
+		rr, _ := dns.NewRR(name + " 0 IN A 127.0.0.1")
+		m.Answer = append(m.Answer, rr)
+		packed, _ := m.Pack()
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(packed)
+	}))
+	t.Cleanup(doh.Close)
+
+	root := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		broken, _ := dns.NewRR("trace.nuclei-test. 0 IN NS broken.nuclei-test.")
+		good, _ := dns.NewRR("trace.nuclei-test. 0 IN NS good.nuclei-test.")
+		m.Answer = append(m.Answer, broken, good)
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{root}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	client, err := retryabledns.NewWithOptions(retryabledns.Options{
+		BaseResolvers: []string{"doh:" + doh.URL},
+		MaxRetries:    1,
+		Timeout:       100 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
+	require.NoError(t, err, "a local lookup timeout ended a trace whose context was still live")
+	require.Len(t, traceData.DNSData, 1)
+	require.NotZero(t, goodLookups.Load(), "the trace did not try the other name server")
 }
 
 func TestDNSTraceHonorsContextCancellation(t *testing.T) {
@@ -468,7 +543,7 @@ func TestDNSTraceCachesFailedNameServerLookup(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
+	_, err = trace(context.Background(), traceExecution(t), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
 	require.NoError(t, err)
 	// Every round answers with a new CNAME, so the repeated-server break does not
 	// fire and the trace runs all three rounds it was given. That is what makes

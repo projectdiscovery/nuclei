@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/csv"
 	"errors"
 	"os"
 	"path/filepath"
@@ -169,12 +170,25 @@ func (c *Config) templatesRoot() string {
 	c.m.Lock()
 	defer c.m.Unlock()
 
+	return c.templatesRootLocked()
+}
+
+// templatesRootLocked returns the configured root while c.m is held.
+func (c *Config) templatesRootLocked() string {
 	return c.TemplatesDirectory
 }
 
 // GetTemplateDir returns the nuclei templates directory absolute path
 func (c *Config) GetTemplateDir() string {
-	root := c.templatesRoot()
+	return resolveTemplateDir(c.templatesRoot())
+}
+
+// getTemplateDirLocked resolves the templates directory while c.m is held.
+func (c *Config) getTemplateDirLocked() string {
+	return resolveTemplateDir(c.templatesRootLocked())
+}
+
+func resolveTemplateDir(root string) string {
 	if strings.TrimSpace(root) == "" {
 		val, _ := filepath.Abs(root)
 
@@ -271,6 +285,11 @@ func (c *Config) GetActiveIgnoreFilePath() string {
 
 func (c *Config) GetTemplateIndexFilePath() string {
 	return filepath.Join(c.GetTemplateDir(), NucleiTemplatesIndexFileName)
+}
+
+// getTemplateIndexFilePathLocked returns the index path while c.m is held.
+func (c *Config) getTemplateIndexFilePathLocked() string {
+	return filepath.Join(c.getTemplateDirLocked(), NucleiTemplatesIndexFileName)
 }
 
 // GetChecksumFilePath returns checksum file path of nuclei templates
@@ -430,17 +449,47 @@ func (c *Config) SetTemplatesVersion(version string) error {
 	return nil
 }
 
-// WriteTemplatesIndex writes the nuclei templates index file
+// WriteTemplatesIndex writes the nuclei templates index file.
+//
+// The index is CSV: GetNucleiTemplatesIndex reads it back with encoding/csv, so
+// it is written with the same package. A template id or path holding a comma or
+// a quote is then quoted and escaped instead of splitting the record, which a
+// hand-built line does for every templates root whose name contains one.
+//
+// The file is replaced atomically because another nuclei process may read the
+// index while this one rewrites it, and a half-written file sends that process
+// back to walking the whole templates tree.
 func (c *Config) WriteTemplatesIndex(index map[string]string) error {
-	indexFile := c.GetTemplateIndexFilePath()
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.writeTemplatesIndexLocked(index)
+}
+
+// writeTemplatesIndexLocked writes the index while c.m is held.
+func (c *Config) writeTemplatesIndexLocked(index map[string]string) error {
+	indexFile := c.getTemplateIndexFilePathLocked()
 
 	var buff bytes.Buffer
 
+	writer := csv.NewWriter(&buff)
 	for k, v := range index {
-		_, _ = buff.WriteString(k + "," + v + "\n")
+		if err := writer.Write([]string{k, v}); err != nil {
+			return errkit.Newf("encode templates index entry %q: %v", k, err)
+		}
 	}
 
-	return os.WriteFile(indexFile, buff.Bytes(), 0600)
+	writer.Flush()
+
+	if err := writer.Error(); err != nil {
+		return errkit.Newf("encode templates index %q: %v", indexFile, err)
+	}
+
+	if err := atomicWriteFile(indexFile, buff.Bytes(), 0o600); err != nil {
+		return errkit.Newf("write templates index %q: %v", indexFile, err)
+	}
+
+	return nil
 }
 
 // createConfigDirIfNotExists creates the nuclei config directory if not exists

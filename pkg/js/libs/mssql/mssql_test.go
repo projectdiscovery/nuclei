@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,9 @@ func TestConnectionStringDoesNotTreatDatabaseNameAsDriverOptions(t *testing.T) {
 		"&krb5-keytabfile=/tmp/krb5.keytab" +
 		"&krb5-credcachefile=/tmp/krb5.ccache"
 
-	cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", "user", "password", dbName))
+	cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", MSSQLOptions{
+		Username: "user", Password: "password", DbName: dbName,
+	}))
 	require.NoError(t, err)
 
 	require.Equal(t, dbName, cfg.Database)
@@ -36,11 +39,36 @@ func TestConnectionStringDoesNotTreatDatabaseNameAsDriverOptions(t *testing.T) {
 	require.NotContains(t, cfg.Parameters, "krb5-credcachefile")
 }
 
+func TestConnectWithOptionsValidatesTarget(t *testing.T) {
+	connected, err := connectWithOptions(context.Background(), "test", MSSQLOptions{Port: 1433})
+	require.False(t, connected)
+	require.EqualError(t, err, "invalid host or port")
+}
+
+func TestConnectWithOptionsDeniesRestrictedLocalHostBeforeDial(t *testing.T) {
+	executionID := t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{
+		ExecutionId:                executionID,
+		RestrictLocalNetworkAccess: true,
+	}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	connected, err := connectWithOptions(context.Background(), executionID, MSSQLOptions{
+		Host: "127.0.0.1", Port: 1433,
+	})
+	require.False(t, connected)
+	require.Error(t, err)
+	require.True(t, strings.Contains(err.Error(), "network policy") && strings.Contains(err.Error(), "127.0.0.1"))
+}
+
 func TestConnectionStringKeepsPlainDatabaseName(t *testing.T) {
-	cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", "user", "password", "master"))
+	cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", MSSQLOptions{
+		Username: "user", Password: "password", DbName: "master", Timeout: 12,
+	}))
 	require.NoError(t, err)
 
 	require.Equal(t, "master", cfg.Database)
+	require.Equal(t, "12", cfg.Parameters["connection timeout"])
 }
 
 func TestOpenDBUsesCustomFastdialer(t *testing.T) {
@@ -48,7 +76,7 @@ func TestOpenDBUsesCustomFastdialer(t *testing.T) {
 	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID}))
 	t.Cleanup(func() { protocolstate.Close(execID) })
 
-	db, err := openDB(execID, "127.0.0.1:1433", "user", "pass", "master")
+	db, err := openDB(execID, "127.0.0.1:1433", MSSQLOptions{Username: "user", Password: "pass", DbName: "master"})
 	require.NoError(t, err)
 	require.NotNil(t, db)
 	_ = db.Close()
@@ -162,7 +190,9 @@ func TestConnectionStringKeepsCredentialsIntact(t *testing.T) {
 		{"u@corp", "x:y"},
 		{"a b+c", "x"},
 	} {
-		cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", c.user, c.pass, "db"))
+		cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", MSSQLOptions{
+			Username: c.user, Password: c.pass, DbName: "db",
+		}))
 		require.NoError(t, err, c.user)
 		require.Equal(t, c.user, cfg.User)
 		require.Equal(t, c.pass, cfg.Password)

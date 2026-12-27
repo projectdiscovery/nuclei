@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/textproto"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -270,7 +271,11 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 		Request: &HttpRequest{},
 	}
 	/// must contain at least 3 parts
-	parts := strings.Split(methodLine, " ")
+	// The parts are separated by a run of spaces in practice, not by exactly one:
+	// a capture with two spaces between the method and the target put the target
+	// at an empty part, and the request was rebuilt against the root of the host
+	// with its path and query silently gone.
+	parts := strings.FieldsFunc(methodLine, func(r rune) bool { return r == ' ' || r == '\t' })
 	if len(parts) < 3 {
 		return nil, fmt.Errorf("invalid method line: %s", methodLine)
 	}
@@ -362,21 +367,82 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 		return nil, fmt.Errorf("failed to read body: %s", err)
 	}
 	if buff.Len() > 0 {
-		// yaml may include trailing newlines
-		// remove them if present
-		bin := buff.Bytes()
-		if len(bin) > 0 && bin[len(bin)-1] == '\n' {
-			bin = bin[:len(bin)-1]
-		}
-		if len(bin) > 0 && (bin[len(bin)-1] == '\r' || bin[len(bin)-1] == '\n') {
-			bin = bin[:len(bin)-1]
-		}
-		rr.Request.Body = conversion.String(bin)
+		length, declared := contentLength(rr.Request.Headers)
+		rr.Request.Body = bodyFromCapture(buff.Bytes(), length, declared)
 	}
 
 	// set raw request
 	rr.Request.Raw = raw
 	return rr, nil
+}
+
+// contentLength returns the length the request declares and whether it declares
+// one. A value that is not a non-negative decimal number is not a length this
+// parser can measure the body against.
+func contentLength(headers mapsutil.OrderedMap[string, string]) (int64, bool) {
+	var length int64
+	seen := false
+	for _, key := range headers.GetKeys() {
+		if !strings.EqualFold(key, "Content-Length") {
+			continue
+		}
+		value, _ := headers.Get(key)
+		value = strings.TrimSpace(value)
+		// Only ASCII digits are a length: ParseInt also takes a leading sign, and
+		// "-0" would then declare a zero-length body for a request that has one.
+		if value == "" || strings.Trim(value, "0123456789") != "" {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		// Two headers that disagree describe no body this parser can measure
+		// against, so the trailing-newline rule applies instead of the first one
+		// winning silently.
+		if seen && n != length {
+			return 0, false
+		}
+		length, seen = n, true
+	}
+	return length, seen
+}
+
+// bodyFromCapture returns the body a captured request carries. A request that
+// declares its length carries exactly that many bytes: a capture stored in a
+// file often ends with the newline that ends the file rather than the body, and
+// cutting to the declared length drops that newline and nothing else. Trimming
+// trailing newlines instead lost the byte of a body that ends in one, so the
+// replayed request carried a body shorter than its own Content-Length. A
+// capture that holds fewer bytes than it declares is kept as it arrived.
+//
+// Without a declared length there is nothing to measure against, so the trailing
+// newlines a file format adds are removed as before. The same holds when the
+// bytes past the declared length are more than line endings: the body was
+// edited without updating its Content-Length, and cutting it would drop data.
+func bodyFromCapture(captured []byte, length int64, declared bool) string {
+	if !declared {
+		return conversion.String(trimTrailingNewlines(captured))
+	}
+	if int64(len(captured)) > length {
+		if strings.Trim(conversion.String(captured[length:]), "\r\n") != "" {
+			return conversion.String(trimTrailingNewlines(captured))
+		}
+		captured = captured[:length]
+	}
+	return conversion.String(captured)
+}
+
+// trimTrailingNewlines removes the line ending a file format adds after the last
+// line of a request body.
+func trimTrailingNewlines(bin []byte) []byte {
+	if len(bin) > 0 && bin[len(bin)-1] == '\n' {
+		bin = bin[:len(bin)-1]
+	}
+	if len(bin) > 0 && (bin[len(bin)-1] == '\r' || bin[len(bin)-1] == '\n') {
+		bin = bin[:len(bin)-1]
+	}
+	return bin
 }
 
 // ParseRawRequestWithURL parses a raw request from a string with given url

@@ -19,20 +19,6 @@ import (
 )
 
 // log available templates for verbose (-vv)
-func (r *Runner) logAvailableTemplate(tplPath string) {
-	t, err := r.parser.ParseTemplate(tplPath, r.catalog)
-	tpl, ok := t.(*templates.Template)
-	if !ok {
-		panic("not a template")
-	}
-	if err != nil {
-		r.Logger.Error().Msgf("Could not parse file '%s': %s\n", tplPath, err)
-	} else {
-		r.verboseTemplate(tpl)
-	}
-}
-
-// log available templates for verbose (-vv)
 func (r *Runner) verboseTemplate(tpl *templates.Template) {
 	r.Logger.Print().Msgf("%s\n", templates.TemplateLogMessage(tpl.ID,
 		types.ToString(tpl.Info.Name),

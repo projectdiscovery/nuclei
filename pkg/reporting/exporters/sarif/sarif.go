@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -282,7 +283,35 @@ func (exporter *Exporter) Close() error {
 	defer exporter.mutex.Unlock()
 
 	if len(exporter.rules) == 0 {
-		// no output if there are no results
+		// no output if there are no results. The report path can still hold the
+		// file of an earlier scan, and a stale file is read as this scan's
+		// result, so it is removed rather than left in place. A symlinked path is
+		// resolved first: removing the link would leave the stale report at its
+		// target, and the next scan with findings would write a plain file in
+		// place of the link instead of reaching that target again.
+		// A device path such as /dev/stdout is left alone: following it can
+		// reach the regular file stdout was redirected to, which is not a
+		// stale report.
+		stale := resolveReportDir(exporter.options.File)
+		if isDevicePath(stale) {
+			return nil
+		}
+		if resolved, err := filepath.EvalSymlinks(stale); err == nil {
+			stale = resolved
+		} else if info, lstatErr := os.Lstat(stale); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// A link whose target cannot be resolved, because the target is
+			// gone or the directory holding it is unreadable, is the configured
+			// report path. Removing the link would drop that configuration and
+			// leave the next scan writing a plain file in its place.
+			return nil
+		}
+		if info, err := os.Stat(stale); err == nil && !info.Mode().IsRegular() {
+			// device paths such as /dev/null are not stale reports
+			return nil
+		}
+		if err := os.Remove(stale); err != nil && !os.IsNotExist(err) {
+			return errors.Wrap(err, "failed to clear the report of an earlier scan")
+		}
 		return nil
 	}
 	// links results and rules/templates
@@ -300,6 +329,94 @@ func (exporter *Exporter) Close() error {
 	}
 
 	return nil
+}
+
+// resolveReportDir resolves the directory components of path the way the
+// filesystem does, so a '..' that follows a symlinked directory names the file
+// the kernel would name rather than the one a lexical clean would. The final
+// component is left alone: it is the report itself, and a symlink there has to
+// stay visible to the device check.
+func resolveReportDir(path string) string {
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		return path
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return path
+	}
+	return filepath.Join(resolvedDir, base)
+}
+
+// isDevicePath reports whether path names a device or a standard stream such
+// as /dev/null or /dev/stdout, following symlinks so a link to one counts too.
+func isDevicePath(path string) bool {
+	for hops := 0; hops < 40; hops++ {
+		clean := filepath.Clean(path)
+		if strings.EqualFold(clean, os.DevNull) || clean == "/dev/stdin" ||
+			clean == "/dev/stdout" || clean == "/dev/stderr" ||
+			strings.HasPrefix(clean, "/dev/fd/") ||
+			isProcFdPath(clean) {
+			return true
+		}
+		info, err := os.Lstat(clean)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+		target, err := os.Readlink(clean)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Dir(clean) + string(filepath.Separator) + target
+		}
+		// The directory parts are resolved the way the kernel resolves them,
+		// whether the target is absolute or relative, so a '..' that follows a
+		// symlinked directory names the file the kernel names. The final
+		// component is left alone: a descriptor there has to stay visible.
+		path = resolveReportDir(target)
+	}
+	// A chain this long is not a report path this check can classify, so the
+	// path is preserved rather than cleaned.
+	return true
+}
+
+// isProcFdPath reports whether path names a descriptor under /proc, either
+// through the self link or through the process id the kernel resolves it to.
+// Resolving /proc/self/fd gives /proc/<pid>/fd, and both name the same stream.
+func isProcFdPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/proc/")
+	if !ok {
+		return false
+	}
+	// /proc/<owner>/task/<tid>/fd/<n> names the same stream as
+	// /proc/<owner>/fd/<n>: a thread's descriptors are the process's.
+	if owner, after, ok := strings.Cut(rest, "/task/"); ok {
+		if !isProcOwner(owner) {
+			return false
+		}
+		tid, tail, ok := strings.Cut(after, "/")
+		if !ok || !strings.HasPrefix(tail, "fd/") {
+			return false
+		}
+		_, err := strconv.Atoi(tid)
+		return err == nil
+	}
+	owner, tail, ok := strings.Cut(rest, "/")
+	if !ok || !strings.HasPrefix(tail, "fd/") {
+		return false
+	}
+	return isProcOwner(owner)
+}
+
+// isProcOwner reports whether the /proc entry belongs to this process: the self
+// and thread-self links, or a process id.
+func isProcOwner(owner string) bool {
+	if owner == "self" || owner == "thread-self" {
+		return true
+	}
+	_, err := strconv.Atoi(owner)
+	return err == nil
 }
 
 // asWritten returns the event with its info as the template wrote it. Every

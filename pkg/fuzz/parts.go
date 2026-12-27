@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -258,7 +259,7 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	}, rule.options.Options.Vars.AsMap(), input.Values)
 
 	result, err := render.Render(render.Input{
-		Options:      rule.options.GetOptions(),
+		EvalContext:  rule.options.EvalContext(),
 		Text:         payload,
 		Values:       values,
 		Interactsh:   rule.options.Interactsh,
@@ -344,10 +345,8 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 		var middleIndex int
 		if preservePercentEscapes {
 			middleIndex = infixSplitIndex(value)
-		} else if len(value) <= 1 {
-			middleIndex = len(value)
 		} else {
-			middleIndex = len(value) / 2
+			middleIndex = middleRuneOffset(value)
 		}
 		builder.WriteString(original(value[:middleIndex]))
 		builder.WriteString(replacement)
@@ -488,4 +487,25 @@ func replaceRegexPreservingPercentEscapes(re *regexp.Regexp, value, replacement 
 	}
 	b.WriteString(value[rawOffsets[prevEnd]:])
 	return b.String()
+}
+
+// middleRuneOffset returns the byte offset of the middle rune of value, so a
+// value split there keeps every rune whole. A middle taken in bytes cuts a
+// multi-byte rune in half, which sends invalid UTF-8 in the request and prints
+// a mangled value in the output.
+func middleRuneOffset(value string) int {
+	middle := utf8.RuneCountInString(value) / 2
+	if middle == 0 {
+		// A single rune has no middle to split at. Returning the end of the value
+		// puts the payload after it, which is where the ASCII guard sends "a".
+		return len(value)
+	}
+	index := 0
+	for offset := range value {
+		if index == middle {
+			return offset
+		}
+		index++
+	}
+	return len(value)
 }

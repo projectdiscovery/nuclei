@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -59,6 +60,9 @@ type Options struct {
 	Timeout       time.Duration
 	DisableCookie bool
 	Options       *types.Options
+	// EvalContext carries the DSL scan authority and template file sandbox
+	// used when rendering action arguments.
+	EvalContext *dsl.EvalContext
 	// UserAgent is the user agent this request's pages send, when the request
 	// asks for one. It belongs to the request: the browser is shared by the
 	// whole scan, so a template's user_agent must not decide what every later
@@ -125,7 +129,16 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 	target := ctx.MetaInput.Input
 	input, err := urlutil.Parse(target)
 	if err != nil {
-		return nil, nil, errkit.Wrapf(err, "could not parse URL %s", target)
+		// the scheme is case-insensitive, but the parser refuses "HTTP://host"
+		lowered, ok := utils.LowerCaseScheme(target)
+		if !ok {
+			return nil, nil, errkit.Wrapf(err, "could not parse URL %s", target)
+		}
+		reparsed, reparseErr := urlutil.Parse(lowered)
+		if reparseErr != nil {
+			return nil, nil, errkit.Wrapf(err, "could not parse URL %s", target)
+		}
+		input = reparsed
 	}
 
 	hasTrailingSlash := httputil.HasTrailingSlash(target)

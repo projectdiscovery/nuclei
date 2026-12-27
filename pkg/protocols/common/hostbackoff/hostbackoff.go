@@ -60,6 +60,10 @@ type Config struct {
 	Decay           float64
 	ForbiddenStreak int
 	MaxHosts        int
+	// ExtraRecoveryStatuses are status codes that shrink the delay in addition to
+	// 2xx and 3xx, such as 404 for a scan where most probes miss. None by
+	// default. 429 and 503 always grow the delay, so listing them does nothing.
+	ExtraRecoveryStatuses []int
 }
 
 func (c *Config) applyDefaults() {
@@ -97,7 +101,29 @@ type hostState struct {
 	slots []time.Time
 }
 
-// Governor holds the per-host delay for a scan.
+// Pacer decides how long requests to a host wait, from how that host answered
+// before. Hosts are normalized host:port keys. Implementations must be safe for
+// concurrent use. Embedding a Governor and overriding Observe is enough to
+// change which answers slow a host down or let it recover.
+//
+// SDK users install one by setting HostBackoff on the options returned by
+// NucleiEngine.GetExecuterOptions, before loading templates.
+// ThreadSafeNucleiEngine has no way to set one yet.
+type Pacer interface {
+	// Wait pauses until the caller may send to host, or ctx is done.
+	Wait(ctx context.Context, host string) error
+	// WaitUntil is Wait, but never returns nil before earliest.
+	WaitUntil(ctx context.Context, host string, earliest time.Time) error
+	// Observe reports one response, or the transport error when there is none.
+	Observe(host string, statusCode int, retryAfter time.Duration, err error)
+	// ObserveDial reports one connection attempt, for protocols without a
+	// response status.
+	ObserveDial(host string, err error)
+}
+
+var _ Pacer = (*Governor)(nil)
+
+// Governor is the default Pacer. It holds the per-host delay for a scan.
 type Governor struct {
 	cfg   Config
 	mu    sync.Mutex
@@ -107,6 +133,7 @@ type Governor struct {
 // New returns a governor using cfg, with unset fields defaulted.
 func New(cfg Config) *Governor {
 	cfg.applyDefaults()
+	cfg.ExtraRecoveryStatuses = slices.Clone(cfg.ExtraRecoveryStatuses)
 	return &Governor{cfg: cfg, hosts: gcache.New[string, *hostState](cfg.MaxHosts).ARC().Build()}
 }
 
@@ -129,8 +156,16 @@ func (g *Governor) Delay(host string) time.Duration {
 // waiting, so a stop is not held up by a long backoff. A cancelled wait gives
 // its slot back; callers already holding later slots keep them.
 func (g *Governor) Wait(ctx context.Context, host string) error {
+	return g.WaitUntil(ctx, host, time.Time{})
+}
+
+// WaitUntil pauses until this caller's slot on the host, but never before
+// earliest. The slot starts at max(last slot end or now+delay, earliest) and
+// keeps the host paced one delay further, so a Retry-After longer than the
+// capped delay is covered by the slot itself instead of a second wait.
+func (g *Governor) WaitUntil(ctx context.Context, host string, earliest time.Time) error {
 	if g == nil || host == "" {
-		return nil
+		return waitUntil(ctx, earliest)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -139,7 +174,7 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 	state, err := g.hosts.GetIFPresent(host)
 	if err != nil || state == nil || state.delay <= 0 {
 		g.mu.Unlock()
-		return nil
+		return waitUntil(ctx, earliest)
 	}
 	now := time.Now()
 	// A slot that already ended constrains no one.
@@ -149,6 +184,9 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 	start := now.Add(state.delay)
 	if n := len(state.slots); n > 0 {
 		start = state.slots[n-1]
+	}
+	if earliest.After(start) {
+		start = earliest
 	}
 
 	end := start.Add(state.delay)
@@ -164,6 +202,24 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 	select {
 	case <-ctx.Done():
 		g.release(state, end)
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func waitUntil(ctx context.Context, earliest time.Time) error {
+	if earliest.IsZero() {
+		return nil
+	}
+	wait := time.Until(earliest)
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
 		return nil
@@ -187,7 +243,7 @@ func (g *Governor) Observe(host string, statusCode int, retryAfter time.Duration
 
 	if statusCode == http.StatusForbidden {
 		state.forbidden++
-	} else if healthyStatus(statusCode) {
+	} else if g.isRecovery(statusCode) {
 		state.forbidden = 0
 	}
 	// A 403 that names Retry-After is the host asking for a wait. The streak
@@ -197,10 +253,10 @@ func (g *Governor) Observe(host string, statusCode int, retryAfter time.Duration
 	}
 
 	if !g.isBlocking(statusCode, err, state) {
-		// Only a response that actually served (2xx/3xx) is evidence the host
-		// recovered. A 404 or 500 is what most templates get back, and treating
-		// it as healthy would wipe the delay on the next probe.
-		if healthyStatus(statusCode) {
+		// By default only a response that actually served (2xx/3xx) is evidence
+		// the host recovered. A 404 or 500 is what most templates get back, and
+		// treating it as healthy would wipe the delay on the next probe.
+		if g.isRecovery(statusCode) {
 			g.decay(state)
 		}
 		return
@@ -294,6 +350,15 @@ func (g *Governor) isBlocking(statusCode int, err error, state *hostState) bool 
 	return false
 }
 
+// isRecovery reports whether an answer is evidence the host recovered.
+func (g *Governor) isRecovery(statusCode int) bool {
+	switch statusCode {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return false
+	}
+	return healthyStatus(statusCode) || slices.Contains(g.cfg.ExtraRecoveryStatuses, statusCode)
+}
+
 // healthyStatus reports whether the host served a normal response. Template
 // misses and server errors are not recovery.
 func healthyStatus(statusCode int) bool {
@@ -303,23 +368,31 @@ func healthyStatus(statusCode int) bool {
 // RetryAfter parses a Retry-After header, in either its delay-seconds or
 // HTTP-date form. Delay-seconds is a non-negative decimal integer (RFC 9110);
 // fractional and compound duration strings are rejected. A digit string that
-// does not fit in a Duration saturates instead of being ignored. The result
-// is zero when the header is absent or unparsable, and never a negative wait
-// for a date already in the past.
-func RetryAfter(header string) time.Duration {
+// does not fit in a Duration saturates instead of being ignored. The boolean
+// reports whether the header was present and valid, so a zero-second ask is
+// told apart from an absent or unparsable one.
+func RetryAfterValue(header string) (time.Duration, bool) {
 	header = strings.TrimSpace(header)
 	if header == "" {
-		return 0
+		return 0, false
 	}
 	if seconds, ok := delaySeconds(header); ok {
-		return seconds
+		return seconds, true
 	}
 	if when, err := http.ParseTime(header); err == nil {
 		if wait := time.Until(when); wait > 0 {
-			return wait
+			return wait, true
 		}
+		return 0, true
 	}
-	return 0
+	return 0, false
+}
+
+// RetryAfter returns the wait a valid Retry-After header asks for, zero when
+// the header is absent, unparsable, or a date already in the past.
+func RetryAfter(header string) time.Duration {
+	wait, _ := RetryAfterValue(header)
+	return wait
 }
 
 // delaySeconds parses a Retry-After delay-seconds value. The boolean is false

@@ -6,7 +6,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	iputil "github.com/projectdiscovery/utils/ip"
-	urlutil "github.com/projectdiscovery/utils/url"
 )
 
 // JsonFields contains additional metadata fields for JSON output
@@ -21,7 +20,7 @@ type JsonFields struct {
 
 // GetJsonFields returns the json fields for the request
 func GetJsonFieldsFromURL(URL string) JsonFields {
-	parsed, err := urlutil.Parse(URL)
+	parsed, err := parseTargetURL(URL)
 	if err != nil {
 		return JsonFields{}
 	}
@@ -55,7 +54,7 @@ func GetJsonFieldsFromMetaInput(ctx *contextargs.MetaInput) JsonFields {
 	fields := JsonFields{
 		Ip: ctx.CustomIP,
 	}
-	parsed, err := urlutil.Parse(input)
+	parsed, err := parseTargetURL(input)
 	if err != nil {
 		return fields
 	}

@@ -586,3 +586,154 @@ func TestWorkflowStepCallbacksAreSerialized(t *testing.T) {
 	ctx := scan.NewScanContext(context.Background(), input)
 	require.True(t, engine.executeWorkflow(ctx, workflow))
 }
+
+func TestWorkflowExecutionSkipsNilStepsMatchersAndSubtemplates(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+
+	var validStepRan, validSubRan, matcherSubRan atomic.Bool
+	stepExecuter := &mockExecuter{
+		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			validStepRan.Store(true)
+		},
+		outputs: []*output.InternalWrappedEvent{
+			{
+				OperatorsResult: &operators.Result{
+					Matches: map[string][]string{"hit": {}},
+				},
+				Results: []*output.ResultEvent{{}},
+			},
+		},
+	}
+
+	subStepExecuter := &mockExecuter{
+		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			validSubRan.Store(true)
+		},
+	}
+
+	matcherSubExecuter := &mockExecuter{
+		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			matcherSubRan.Store(true)
+		},
+	}
+
+	validMatcher := &workflows.Matcher{
+		Name: stringslice.StringSlice{Value: "hit"},
+		Subtemplates: []*workflows.WorkflowTemplate{
+			nil,
+			{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: matcherSubExecuter,
+					Options:  &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+	require.NoError(t, validMatcher.Compile())
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			nil,
+			{
+				Executers: []*workflows.ProtocolExecuterPair{
+					nil,
+					{
+						Executer: stepExecuter,
+						Options:  &protocols.ExecutorOptions{Progress: progressBar},
+					},
+				},
+				Matchers: []*workflows.Matcher{
+					nil,
+					validMatcher,
+				},
+			},
+			{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: &mockExecuter{
+						result: true,
+						outputs: []*output.InternalWrappedEvent{
+							{OperatorsResult: &operators.Result{}, Results: []*output.ResultEvent{{}}},
+						},
+					},
+					Options: &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+				Subtemplates: []*workflows.WorkflowTemplate{
+					nil,
+					{
+						Executers: []*workflows.ProtocolExecuterPair{{
+							Executer: subStepExecuter,
+							Options:  &protocols.ExecutorOptions{Progress: progressBar},
+						}},
+					},
+				},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	require.NotPanics(t, func() {
+		matched := engine.executeWorkflow(ctx, workflow)
+		require.True(t, matched)
+	})
+	require.True(t, validStepRan.Load())
+	require.True(t, validSubRan.Load())
+	require.True(t, matcherSubRan.Load())
+}
+
+func TestWorkflowExecutionKeepsConfiguredMatcherModeWhenNoMatchersSurvive(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+
+	var directSubRan atomic.Bool
+	directSubExecuter := &mockExecuter{
+		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			directSubRan.Store(true)
+		},
+	}
+
+	var stepExecuterRan atomic.Bool
+	stepExecuter := &mockExecuter{
+		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			stepExecuterRan.Store(true)
+		},
+		outputs: []*output.InternalWrappedEvent{
+			{
+				OperatorsResult: &operators.Result{Matches: map[string][]string{"other": {}}},
+				Results:         []*output.ResultEvent{{}},
+			},
+		},
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 2}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			ConfiguredMatchers: true,
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: stepExecuter,
+				Options:  &protocols.ExecutorOptions{Progress: progressBar},
+			}},
+			Subtemplates: []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: directSubExecuter,
+					Options:  &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			}},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	require.False(t, engine.executeWorkflow(ctx, workflow))
+	require.False(t, stepExecuterRan.Load())
+	require.False(t, directSubRan.Load())
+}
