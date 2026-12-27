@@ -240,6 +240,28 @@ func TestPreProcessBoundsTheExpansionOfIncludes(t *testing.T) {
 	require.ErrorContains(t, err, "expand to more than")
 }
 
+// TestPreProcessBoundsTheNumberOfIncludeExpansions guards the reads as well as
+// the bytes: a small tree whose leaf is empty writes almost nothing, so the byte
+// bound alone lets the directives multiply down to the depth limit.
+func TestPreProcessBoundsTheNumberOfIncludeExpansions(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.yaml")
+	require.NoError(t, os.WriteFile(leaf, nil, 0o600))
+
+	next := leaf
+	for i := 12; i >= 0; i-- {
+		path := filepath.Join(dir, fmt.Sprintf("include-%02d.yaml", i))
+		content := fmt.Sprintf("# !include:%s\n# !include:%s\n", next, next)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		next = path
+	}
+
+	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", next)), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "expand more than")
+}
+
 // TestPreProcessChargesAnIncludeOncePerExpansion guards the size bound: a file
 // that reaches a large wordlist through one intermediate include is charged for
 // that content when it is spliced in, not at every level of the tree. Charging a

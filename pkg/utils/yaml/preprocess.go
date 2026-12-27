@@ -50,6 +50,11 @@ func HasIncludes(data []byte) bool {
 // inside the depth limit.
 const maxExpandedIncludeBytes = 8 << 20
 
+// maxIncludeExpansions bounds how many include directives one template may
+// expand. A tree whose leaf is empty writes almost nothing, so the byte bound
+// alone lets the directives multiply down to the depth limit.
+const maxIncludeExpansions = 10000
+
 // paddedSize is the size of content after every newline is replaced by the
 // indentation of the directive that includes it. The multiplication is checked,
 // so a large indentation cannot wrap into a small number.
@@ -73,10 +78,11 @@ func paddedSize(content, pad []byte) int {
 // currently being processed and is used to resolve relative include paths and
 // to validate them.
 func PreProcess(data []byte, templatePath string) ([]byte, error) {
-	return preProcess(data, templatePath, make(map[string]struct{}), 0)
+	expansions := 0
+	return preProcess(data, templatePath, make(map[string]struct{}), 0, &expansions)
 }
 
-func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
+func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int, expansions *int) ([]byte, error) {
 	// find all matches like !include:path\n
 	// FindAllSubmatchIndex is used (instead of FindAllSubmatch) so each match
 	// carries its own offset; relying on bytes.Index would always resolve to the
@@ -131,7 +137,12 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			continue
 		}
 
-		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth)
+		if *expansions >= maxIncludeExpansions {
+			return nil, fmt.Errorf("include directives expand more than %d times", maxIncludeExpansions)
+		}
+		*expansions++
+
+		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth, expansions)
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +179,7 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 	return out.Bytes(), nil
 }
 
-func readIncludedFile(includeFileName string, includeStack map[string]struct{}, depth int) ([]byte, error) {
+func readIncludedFile(includeFileName string, includeStack map[string]struct{}, depth int, expansions *int) ([]byte, error) {
 	includePath := includePathKey(includeFileName)
 	if _, ok := includeStack[includePath]; ok {
 		return nil, fmt.Errorf("circular include directive detected: %s", includeFileName)
@@ -197,7 +208,7 @@ func readIncludedFile(includeFileName string, includeStack map[string]struct{}, 
 		if depth >= maxIncludeDepth {
 			return nil, fmt.Errorf("include directive exceeded maximum include depth of %d", maxIncludeDepth)
 		}
-		includeFileContent, err = preProcess(includeFileContent, includeFileName, includeStack, depth+1)
+		includeFileContent, err = preProcess(includeFileContent, includeFileName, includeStack, depth+1, expansions)
 		if err != nil {
 			return nil, err
 		}

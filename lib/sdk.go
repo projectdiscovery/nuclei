@@ -248,6 +248,12 @@ func (e *NucleiEngine) ParseTemplate(data []byte) (*templates.Template, error) {
 func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []byte) ([]byte, error) {
 	tmpl, err := e.ParseTemplate(data)
 	if err != nil {
+		// A template whose requests all come from an include fails the parse
+		// before the refusal below is reached, so ask the bytes first and report
+		// why it cannot be signed instead of the parse error.
+		if refuseErr := templates.RefuseIncludeForSigning(data); refuseErr != nil {
+			return data, refuseErr
+		}
 		return data, err
 	}
 	if len(tmpl.Workflows) > 0 {
