@@ -37,6 +37,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	mapsutil "github.com/projectdiscovery/utils/maps"
@@ -250,7 +251,8 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	scope.AddData(request.options.Constants)
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
-	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
+	variablesMap := evaluation.Values
+	interactshURLs := evaluation.InteractURLsFor(request.requestTexts()...)
 
 	// add template ctx variables to varMap
 	if request.options.HasTemplateCtx(input.MetaInput) {
@@ -327,6 +329,23 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	}
 
 	return err
+}
+
+// requestTexts returns the template text the addresses, inputs, and payloads
+// render. Only variables referenced by these texts belong to the request.
+func (request *Request) requestTexts() []string {
+	texts := make([]string, 0, len(request.Address)+len(request.Inputs)+len(request.Payloads))
+	texts = append(texts, request.Address...)
+	for _, input := range request.Inputs {
+		if input != nil {
+			texts = append(texts, input.Data)
+		}
+	}
+	for _, value := range request.Payloads {
+		texts = append(texts, types.ToString(value))
+	}
+
+	return texts
 }
 
 // executeAddress executes the request for an address

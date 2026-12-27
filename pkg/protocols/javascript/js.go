@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -499,7 +500,15 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	var interactshURLs []string
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
-	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
+	variablesMap := evaluation.Values
+	interactshURLs = evaluation.InteractURLs
+	if len(evaluation.InteractURLs) > 0 {
+		texts := request.argumentTexts()
+		for _, name := range javascriptTemplateReferences(request.Code, request.PreCondition) {
+			texts = append(texts, "{{"+name+"}}")
+		}
+		interactshURLs = evaluation.InteractURLsFor(texts...)
+	}
 
 	payloadValues = generators.MergeMaps(payloadValues, variablesMap, requestVars, hostnameVariables, request.options.Constants)
 
@@ -1054,6 +1063,54 @@ func (request *Request) getArgsCopy(input *contextargs.Context, payloadValues ma
 	argsCopy["Port"] = input.Port()
 
 	return &compiler.ExecuteArgs{Args: argsCopy}, interactshURLs, nil
+}
+
+// argumentTexts returns the raw argument and payload template text. Only
+// variables referenced by these texts belong to the request.
+func (request *Request) argumentTexts() []string {
+	texts := make([]string, 0, len(request.Args)+len(request.Payloads))
+	for _, value := range request.Args {
+		if text, ok := value.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	for _, value := range request.Payloads {
+		texts = append(texts, types.ToString(value))
+	}
+
+	return texts
+}
+
+var (
+	javascriptTemplateProperty = regexp.MustCompile(`\btemplate\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
+	javascriptTemplateIndex    = regexp.MustCompile(`\btemplate\s*\[\s*(?:'([^']+)'|"([^"]+)")\s*\]`)
+)
+
+// javascriptTemplateReferences returns the template variable names read as
+// literal properties of the JavaScript template object.
+func javascriptTemplateReferences(sources ...string) []string {
+	var names []string
+	seen := make(map[string]struct{})
+	for _, source := range sources {
+		for _, match := range javascriptTemplateProperty.FindAllStringSubmatch(source, -1) {
+			if _, ok := seen[match[1]]; !ok {
+				seen[match[1]] = struct{}{}
+				names = append(names, match[1])
+			}
+		}
+		for _, match := range javascriptTemplateIndex.FindAllStringSubmatch(source, -1) {
+			name := match[1]
+			if name == "" {
+				name = match[2]
+			}
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				names = append(names, name)
+			}
+		}
+	}
+
+	return names
 }
 
 // evaluateArgs evaluates arguments using available payload values and returns a copy of args

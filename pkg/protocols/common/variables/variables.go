@@ -51,6 +51,13 @@ type Evaluation struct {
 	Values         map[string]interface{}
 	TemplateValues map[string]interface{}
 	InteractURLs   []string
+
+	// interactURLVars names the variable that produced each InteractURLs entry,
+	// and variableReads records the names each variable value reads, so a
+	// request can keep only the URLs of the variables it uses.
+	interactURLVars []string
+	variableReads   map[string][]string
+	declared        map[string]struct{}
 }
 
 func (variables Variable) JSONSchema() *jsonschema.Schema {
@@ -335,6 +342,7 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 	var reusableTemplateValues map[string]bool
 
 	var interactURLs []string
+	var interactURLVars []string
 
 	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
@@ -373,7 +381,9 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
+			before := len(interactURLs)
 			sliceValue, interactURLs = evaluateSliceValueWithInteractsh(sliceValue, combined.Values(), interact, interactURLs, combined.options)
+			interactURLVars = appendURLProducer(interactURLVars, key, len(interactURLs)-before)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
@@ -382,14 +392,112 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		}
 
 		valueString := types.ToString(value)
+		before := len(interactURLs)
 		evaluated, gotURLs := renderVariableValueWithInteractsh(valueString, combined.Values(), interact, interactURLs, combined.options)
 		result[key] = evaluated
 		templateValues[key] = evaluated
 		combined.AddTemplateValue(key, evaluated)
 		interactURLs = gotURLs
+		interactURLVars = appendURLProducer(interactURLVars, key, len(interactURLs)-before)
 	})
 
-	return Evaluation{Values: result, TemplateValues: templateValues, InteractURLs: interactURLs}
+	evaluation := Evaluation{Values: result, TemplateValues: templateValues, InteractURLs: interactURLs}
+	if len(interactURLs) > 0 {
+		evaluation.interactURLVars = interactURLVars
+		evaluation.variableReads = variables.valueReferences()
+		evaluation.declared = variables.declaredNames()
+	}
+
+	return evaluation
+}
+
+// appendURLProducer records key as the producer of count Interactsh URLs.
+func appendURLProducer(producers []string, key string, count int) []string {
+	for range count {
+		producers = append(producers, key)
+	}
+
+	return producers
+}
+
+// declaredNames returns the variable names the template declares.
+func (variables *Variable) declaredNames() map[string]struct{} {
+	names := make(map[string]struct{}, variables.Len())
+	variables.ForEach(func(key string, _ interface{}) {
+		names[key] = struct{}{}
+	})
+
+	return names
+}
+
+// InteractURLsFor returns the Interactsh URLs allocated to template variables
+// that the supplied request texts read, directly or through other declared
+// variables. URLs allocated to variables the request does not read are left
+// out, so a block that does not use a callback variable does not wait for an
+// interaction before delivering its result.
+func (e Evaluation) InteractURLsFor(texts ...string) []string {
+	if len(e.InteractURLs) == 0 {
+		return e.InteractURLs
+	}
+
+	roots := make([]string, 0)
+	for _, text := range texts {
+		roots = append(roots, expressions.ReferencedNamesWithDeclared(text, e.declared)...)
+	}
+
+	return e.interactURLsFor(roots)
+}
+
+func (e Evaluation) interactURLsFor(roots []string) []string {
+	if len(e.InteractURLs) == 0 {
+		return e.InteractURLs
+	}
+
+	used := make(map[string]struct{}, len(roots))
+	queue := make([]string, 0, len(roots))
+	for _, name := range roots {
+		if _, ok := e.declared[name]; !ok {
+			continue
+		}
+		if _, seen := used[name]; seen {
+			continue
+		}
+		used[name] = struct{}{}
+		queue = append(queue, name)
+	}
+
+	for len(queue) > 0 {
+		name := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+
+		for _, read := range e.variableReads[name] {
+			if _, ok := e.declared[read]; !ok {
+				continue
+			}
+			if _, seen := used[read]; seen {
+				continue
+			}
+			used[read] = struct{}{}
+			queue = append(queue, read)
+		}
+	}
+
+	if len(used) == 0 {
+		return nil
+	}
+
+	kept := make([]string, 0, len(e.InteractURLs))
+	for index, url := range e.InteractURLs {
+		producer := ""
+		if index < len(e.interactURLVars) {
+			producer = e.interactURLVars[index]
+		}
+		if _, ok := used[producer]; ok {
+			kept = append(kept, url)
+		}
+	}
+
+	return kept
 }
 
 // evaluateVariableValue expression and returns final value.
