@@ -148,7 +148,8 @@ func TestReplyCollectedAfterCancelKeepsTheStepName(t *testing.T) {
 	cancel()
 
 	select {
-	case <-done:
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled, "the request did not end with the cancellation")
 		require.EqualValues(t, 1, results.Load(), "the answer the final read collected was not stored under the step's name")
 	case <-time.After(8 * time.Second):
 		t.Fatal("the read did not end with the scan")
