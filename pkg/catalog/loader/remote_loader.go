@@ -3,8 +3,6 @@ package loader
 import (
 	"bufio"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 	"sync"
 
@@ -12,7 +10,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
-	"github.com/projectdiscovery/retryablehttp-go"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	syncutil "github.com/projectdiscovery/utils/sync"
 )
@@ -89,7 +86,11 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 			Type:    contentType,
 		}
 	}
-	response, err := retryablehttp.DefaultClient().Get(URL)
+	effectiveDomains := config.EffectiveRemoteTemplateDomains(remoteTemplateDomainList)
+	client := utils.NewRemoteHTTPClient(func(target string) error {
+		return config.ValidateRemoteTemplateURL(target, effectiveDomains)
+	})
+	response, err := client.Get(URL)
 	if err != nil {
 		return RemoteContent{Error: err}
 	}
@@ -125,80 +126,12 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 	}
 }
 
-// isTemplateFileURL reports whether the URL points at a template file. The
-// extension is read from the URL path, so a template URL that carries a query
-// string or an upper-case extension is loaded as a template instead of being
-// fetched and read as a list of URLs.
+// isTemplateFileURL reports whether rawURL points to a template file based on
+// the URL path extension (ignoring query strings and fragments).
 func isTemplateFileURL(rawURL string) bool {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "http", "https":
-	default:
-		return false
-	}
-	return config.IsTemplateURL(rawURL)
+	return config.IsRemoteTemplateURL(rawURL)
 }
 
 func validateRemoteTemplateURL(inputURL string, remoteTemplateDomainList []string) error {
-	parsedURL, err := url.Parse(inputURL)
-	if err != nil {
-		return err
-	}
-	if !isAllowedRemoteTemplateHost(parsedURL, remoteTemplateDomainList) {
-		return errors.Errorf("Remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
-	}
-	return nil
-}
-
-// isAllowedRemoteTemplateHost reports whether the host of the URL is in the
-// allowlist. Host names are case-insensitive. An entry without a port admits
-// only the scheme's default port, so another service on the same host needs
-// its own entry; an entry with a port admits exactly that port.
-func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []string) bool {
-	hostname := parsedURL.Hostname()
-	port := parsedURL.Port()
-	if port == "" {
-		port = defaultRemoteTemplatePort(parsedURL.Scheme)
-	}
-	for _, entry := range remoteTemplateDomainList {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		entryHost, entryPort := splitAllowlistEntry(entry)
-		if !strings.EqualFold(entryHost, hostname) {
-			continue
-		}
-		if entryPort == "" {
-			if port == defaultRemoteTemplatePort(parsedURL.Scheme) {
-				return true
-			}
-			continue
-		}
-		if entryPort == port {
-			return true
-		}
-	}
-	return false
-}
-
-// defaultRemoteTemplatePort is the port a URL of this scheme uses when it
-// carries none.
-func defaultRemoteTemplatePort(scheme string) string {
-	if strings.EqualFold(scheme, "http") {
-		return "80"
-	}
-	return "443"
-}
-
-// splitAllowlistEntry splits an allowlist entry into its host and port. An
-// entry without a port keeps an empty port.
-func splitAllowlistEntry(entry string) (string, string) {
-	if host, port, err := net.SplitHostPort(entry); err == nil {
-		return host, port
-	}
-	return strings.Trim(entry, "[]"), ""
+	return config.ValidateRemoteTemplateURL(inputURL, remoteTemplateDomainList)
 }

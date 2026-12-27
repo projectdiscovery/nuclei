@@ -1631,6 +1631,21 @@ This allows matching on them later for multi-request conditions.
 
 <div class="dd">
 
+<code>retry-after</code>  <i>bool</i>
+
+</div>
+<div class="dt">
+
+RetryAfter sends the request again when the host answers 429 or 503 with
+a Retry-After header, after waiting what the header asks for. Off by
+default, so a template that matches a rate-limit status still sees it.
+
+</div>
+
+<hr />
+
+<div class="dd">
+
 <code>stop-at-first-match</code>  <i>bool</i>
 
 </div>

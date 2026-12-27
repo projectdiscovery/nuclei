@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -88,10 +89,13 @@ type StatsTicker struct {
 	outputJSON   bool
 	stats        clistats.StatisticsClient
 	tickDuration time.Duration
-	// started is set once the stats event loop has been started (by
-	// InitProbe or Init), so Init after InitProbe does not register fields
-	// or start the ticker a second time.
-	started bool
+	// The metrics server and CLI ticker are started once, either at probe
+	// initialization or at scan initialization, and are stopped together.
+	lifecycleMu  sync.Mutex
+	started      bool
+	stopped      bool
+	periodicStop chan struct{}
+	periodicDone chan struct{}
 	// hosts, templates and scanStartedAt are registered as statics once and
 	// updated in place, because clistats reads its static map without a lock
 	// while the ticker and the metrics server run.
@@ -157,7 +161,9 @@ func NewStatsTicker(duration int, active, outputJSON, cloud bool, port int) (Pro
 // be probed. Every field Init would register is registered here too, before
 // the ticker starts, so Init never mutates the field set while it is served.
 func (p *StatsTicker) InitProbe(hostCount, templateCount, probeTotal int64) {
-	if p.started {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+	if p.started || p.stopped {
 		return
 	}
 	p.register(hostCount, int(templateCount), 0)
@@ -173,6 +179,11 @@ func (p *StatsTicker) IncrementProbes() {
 
 // Init initializes the progress display mechanism by setting counters, etc.
 func (p *StatsTicker) Init(hostCount int64, rulesCount int, requestCount int64) {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+	if p.stopped {
+		return
+	}
 	if p.started {
 		// The ticker was already started by InitProbe. Every field exists,
 		// so only store the counts the scan will actually use, restart the
@@ -211,31 +222,50 @@ func (p *StatsTicker) register(hostCount int64, rulesCount int, requestCount int
 	})
 }
 
-// start starts the stats event loop and the periodic stats printing.
+// start starts metrics and periodic output after registration, with lifecycleMu held.
 func (p *StatsTicker) start() {
-	if p.active {
-		var printCallbackFunc clistats.DynamicCallback
-		if p.outputJSON {
-			printCallbackFunc = printCallbackJSON
-		} else {
-			printCallbackFunc = p.makePrintCallback()
-		}
-		p.stats.AddDynamic("summary", printCallbackFunc)
-		if err := p.stats.Start(); err != nil {
-			gologger.Warning().Msgf("Couldn't start statistics: %s", err)
-		}
-
-		if p.tickDuration > 0 {
-			// Note: this is needed and is responsible for the tick event
-			p.stats.GetStatResponse(p.tickDuration, func(s string, err error) error {
-				if err != nil {
-					gologger.Warning().Msgf("Could not read statistics: %s\n", err)
-				}
-				return nil
-			})
-		}
-	}
 	p.started = true
+	if !p.active {
+		return
+	}
+
+	summary := p.summaryCallback()
+	// Keep the summary in the metrics response without printing it to stderr
+	// when a user or monitoring process fetches the endpoint.
+	p.stats.AddDynamic("summary", summary)
+	if err := p.stats.Start(); err != nil {
+		gologger.Warning().Msgf("Couldn't start statistics: %s", err)
+	}
+
+	if p.tickDuration <= 0 {
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	p.periodicStop, p.periodicDone = stop, done
+	ticker := time.NewTicker(p.tickDuration)
+	go func() {
+		defer close(done)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				p.printSummary(summary)
+			}
+		}
+	}()
+}
+
+func (p *StatsTicker) summaryCallback() clistats.DynamicCallback {
+	if p.outputJSON {
+		return jsonSummary
+	}
+	return p.textSummaryCallback()
+}
+
+func (p *StatsTicker) printSummary(summary clistats.DynamicCallback) {
+	_, _ = fmt.Fprint(os.Stderr, summary(p.stats))
 }
 
 // AddToTotal adds a value to the total request count
@@ -291,7 +321,7 @@ func (p *StatsTicker) SkippedUnresolved() uint64 {
 	return count
 }
 
-func (p *StatsTicker) makePrintCallback() func(stats clistats.StatisticsClient) interface{} {
+func (p *StatsTicker) textSummaryCallback() clistats.DynamicCallback {
 	return func(stats clistats.StatisticsClient) interface{} {
 		builder := &strings.Builder{}
 
@@ -325,7 +355,6 @@ func (p *StatsTicker) makePrintCallback() func(stats clistats.StatisticsClient) 
 			builder.WriteString(" (")
 			builder.WriteString(clistats.String(percentComplete(probed, probeTotal)))
 			builder.WriteString("%)\n")
-			_, _ = fmt.Fprintf(os.Stderr, "%s", builder.String())
 			return builder.String()
 		}
 
@@ -377,15 +406,14 @@ func (p *StatsTicker) makePrintCallback() func(stats clistats.StatisticsClient) 
 			builder.WriteRune('\n')
 		}
 
-		_, _ = fmt.Fprintf(os.Stderr, "%s", builder.String())
 		return builder.String()
 	}
 }
 
-func printCallbackJSON(stats clistats.StatisticsClient) interface{} {
+func jsonSummary(stats clistats.StatisticsClient) interface{} {
 	builder := &strings.Builder{}
-	if err := json.NewEncoder(builder).Encode(metricsMap(stats)); err == nil {
-		_, _ = fmt.Fprintf(os.Stderr, "%s", builder.String())
+	if err := json.NewEncoder(builder).Encode(metricsMap(stats)); err != nil {
+		return ""
 	}
 	return builder.String()
 }
@@ -488,17 +516,24 @@ func fmtDuration(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d:%02d", h, m, s)
 }
 
-// Stop stops the progress bar execution
+// Stop stops periodic output before writing the final summary. A runner may
+// call Stop again during cleanup, after the run has already stopped progress.
 func (p *StatsTicker) Stop() {
-	if p.active {
-		// Print one final summary
-		if p.outputJSON {
-			printCallbackJSON(p.stats)
-		} else {
-			p.makePrintCallback()(p.stats)
-		}
-		if err := p.stats.Stop(); err != nil {
-			gologger.Warning().Msgf("Couldn't stop statistics: %s", err)
-		}
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+	if p.stopped {
+		return
+	}
+	p.stopped = true
+	if !p.active || !p.started {
+		return
+	}
+	if p.periodicStop != nil {
+		close(p.periodicStop)
+		<-p.periodicDone
+	}
+	p.printSummary(p.summaryCallback())
+	if err := p.stats.Stop(); err != nil {
+		gologger.Warning().Msgf("Couldn't stop statistics: %s", err)
 	}
 }

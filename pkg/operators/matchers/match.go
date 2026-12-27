@@ -70,11 +70,20 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 // base of the full response, so Offset stays absolute when the response is
 // matched in chunks.
 func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{}, ctx *dsl.EvalContext, base int) (bool, []string) {
+	// A hex matcher holds two kinds of word. One that decoded is a byte pattern,
+	// folded on its ASCII letters only (see toLowerASCII). One that did not
+	// decode is text, folded the way a plain word matcher folds it. So the corpus
+	// is folded for the byte patterns first, and for the text words on first use.
+	var textCorpus string
+	textCorpusFolded := false
 	// With Offset set, the corpus keeps its bytes so that offsets stay valid:
 	// lowercasing can change the length, and the fold comparison below ignores
 	// case instead.
 	if matcher.CaseInsensitive && matcher.Offset == nil {
-		if len(corpus) < 64 {
+		if matcher.Encoding == "hex" {
+			// The corpus is folded the way the hex words are; see toLowerASCII.
+			corpus = toLowerASCII(corpus)
+		} else if len(corpus) < 64 {
 			// On a short corpus, the scan below costs more than it saves.
 			corpus = strings.ToLower(corpus)
 		} else if n, upper := asciiPrefixLen(corpus); n < len(corpus) {
@@ -128,13 +137,32 @@ func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{},
 			continue
 		}
 		evaluated = true
+		corpusForWord := corpus
 		if matcher.CaseInsensitive {
-			word = strings.ToLower(word)
+			if matcher.Encoding == "hex" && matcher.isHexWord(i) {
+				// Fold the decoded bytes, never strings.ToLower; see toLowerASCII.
+				word = toLowerASCII(word)
+			} else {
+				word = strings.ToLower(word)
+				if matcher.Encoding == "hex" && matcher.Offset == nil {
+					// A word that did not decode is text, so it is compared with the
+					// corpus folded the way a plain word matcher folds it.
+					if !textCorpusFolded {
+						textCorpus = strings.ToLower(corpus)
+						textCorpusFolded = true
+					}
+					corpusForWord = textCorpus
+				}
+			}
 		}
 		// Continue if the word doesn't match
-		matched := matcher.matchStringAt(corpus, word, base)
+		matched := matcher.matchStringAt(corpusForWord, word, base)
 		if matcher.CaseInsensitive && matcher.Offset != nil {
-			matched = matcher.matchFoldStringAt(corpus, word, base)
+			if matcher.Encoding == "hex" && matcher.isHexWord(i) {
+				matched = matcher.matchFoldASCIIAt(corpus, word, base)
+			} else {
+				matched = matcher.matchFoldStringAt(corpus, word, base)
+			}
 		}
 		if !matched {
 			// If we are in an AND request and a match failed,
@@ -456,6 +484,18 @@ func (matcher *Matcher) matchFoldStringAt(corpus, needle string, base int) bool 
 	return strings.EqualFold(corpus[offset:end], needle)
 }
 
+// matchFoldASCIIAt is matchFoldStringAt for a hex word, which is a byte
+// pattern: it folds only ASCII letters, since EqualFold reads the bytes as
+// UTF-8 and treats every invalid byte as the same character. needle is already
+// folded.
+func (matcher *Matcher) matchFoldASCIIAt(corpus, needle string, base int) bool {
+	offset := *matcher.Offset - base
+	if offset < 0 || offset > len(corpus) || offset+len(needle) > len(corpus) {
+		return false
+	}
+	return toLowerASCII(corpus[offset:offset+len(needle)]) == needle
+}
+
 // MatchDSL matches on a generic map result
 func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 	return matcher.MatchDSLWithOptions(data, nil)
@@ -468,9 +508,12 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 	}
 
 	// Iterate over all the expressions accepted as valid
-	for i, expression := range matcher.dslCompiled {
-		if dslmarkers.HasMarkers(expression.String()) {
-			resolvedExpression, err := dslmarkers.Resolve(expression.String(), data, ctx)
+	for i, compiledExpression := range matcher.dslCompiled {
+		expression := compiledExpression
+		source := expression.String()
+		values := data
+		if dslmarkers.HasMarkers(source) {
+			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
@@ -478,6 +521,23 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 				}
 				continue
 			}
+			// An empty needle is not a check. A marker that rendered to the empty
+			// string leaves contains(body, '') or regex(''), which is true for every
+			// response, so the expression cannot decide a match: it is skipped
+			// under or and fails under and. A negative matcher keeps the old path,
+			// because inverting a match that was never a check would turn it into
+			// one that matches everything.
+			if emptyNeedle && !matcher.Negative {
+				if matcher.condition == ANDCondition {
+					return false
+				}
+				continue
+			}
+			// A resolved marker is a string, and compiling its literal again would
+			// read a date-shaped value as a TIME constant, so the literal is bound
+			// as a string parameter instead. A literal the template wrote stays a
+			// TIME constant, as the expression language reads it.
+			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
@@ -488,7 +548,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			}
 		}
 
-		result, err := dsl.EvalWithContext(expression, data, ctx)
+		result, err := dsl.EvalWithContext(expression, values, ctx)
 		if err != nil {
 			if matcher.condition == ANDCondition {
 				return false
@@ -727,6 +787,12 @@ func toLowerFrom(s string, n int, upper bool) string {
 	return b.String()
 }
 
+// isHexWord reports whether the word at i decoded from hex, so it is a byte
+// pattern rather than text.
+func (matcher *Matcher) isHexWord(i int) bool {
+	return i < len(matcher.hexWords) && matcher.hexWords[i]
+}
+
 // isASCII reports whether s has only ASCII bytes.
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -803,13 +869,20 @@ func containsFoldASCII(s, word string) (found bool, lowered string) {
 	return false, ""
 }
 
-// toLowerASCII returns s, which holds only ASCII and an upper case letter, in
-// lowercase. It converts 64 bytes at a time in a local buffer, so the cost
-// does not depend on how many letters change.
+// toLowerASCII returns s with its ASCII upper case letters folded to lower
+// case and every other byte left as it is. It converts 64 bytes at a time in a
+// local buffer, so the cost does not depend on how many letters change. A hex
+// word is a byte pattern, so it folds with this instead of strings.ToLower:
+// that decodes the bytes as UTF-8, replaces each byte above 0x7F that is not
+// part of a valid sequence with U+FFFD, and remaps the ones that are, so the
+// pattern stops describing the bytes the template encoded.
 func toLowerASCII(s string) string {
 	pos := 0
 	for pos < len(s) && (s[pos] < 'A' || s[pos] > 'Z') {
 		pos++
+	}
+	if pos == len(s) {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))

@@ -5,15 +5,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
@@ -59,6 +58,14 @@ func VerifyTemplateSignature(templatePath string) (bool, error) {
 	return template.Verified, nil
 }
 
+// CanSignTemplatePath reports whether -sign can sign the file at templatePath:
+// a YAML template, with the extension matched case-insensitively as the loader
+// matches it. JSON templates cannot carry the digest line, and workflows are
+// rejected once they are loaded.
+func CanSignTemplatePath(templatePath string) bool {
+	return config.GetTemplateFormatFromExt(templatePath) == config.YAML
+}
+
 // SignTemplate signs the template using custom signer
 func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) error {
 	_, _, err := SignTemplateImports(templateSigner, templatePath)
@@ -76,7 +83,7 @@ func SignTemplateImports(templateSigner *signer.TemplateSigner, templatePath str
 	initOnce()
 
 	// signing is only supported on yaml nuclei templates
-	if !strings.HasSuffix(templatePath, extensions.YAML) {
+	if !CanSignTemplatePath(templatePath) {
 		return nil, false, ErrNotATemplate
 	}
 
@@ -169,6 +176,7 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 		Catalog:      templateCatalog,
 		Options:      options,
 		TemplatePath: templatePath,
+		Parser:       NewParser(),
 	}
 	bin, err := os.ReadFile(templatePath)
 	if err != nil {

@@ -169,7 +169,10 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 	clusters := Cluster(templatesList)
 	for _, cluster := range clusters {
 		if len(cluster) > 1 {
-			executerOpts := options
+			// The options are the engine's, shared with every other cluster and
+			// with the templates that are not clustered. A cluster names itself
+			// on the request it runs, which carries its own options, so the
+			// shared ones are passed through untouched.
 			clusterID := fmt.Sprintf("cluster-%s", ClusterID(cluster))
 
 			// Collect all template IDs in this cluster
@@ -188,8 +191,7 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 			for _, req := range cluster[0].RequestsSSL {
 				req.Options().TemplateID = clusterID
 			}
-			executerOpts.TemplateID = clusterID
-			executer := NewClusterExecuter(cluster, executerOpts)
+			executer := NewClusterExecuter(cluster, options)
 			finalTemplatesList = append(finalTemplatesList, &Template{
 				ID:            clusterID,
 				RequestsDNS:   cluster[0].RequestsDNS,
@@ -210,26 +212,27 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 // request. It is different from normal executers since the original
 // operators are all combined and post processed after making the request.
 type ClusterExecuter struct {
-	requests         protocols.Request
-	operators        []*clusteredOperator
-	templateType     types.ProtocolType
-	options          *protocols.ExecutorOptions
-	templateVerifier string
+	requests     protocols.Request
+	operators    []*clusteredOperator
+	templateType types.ProtocolType
+	options      *protocols.ExecutorOptions
 }
 
 type clusteredOperator struct {
-	templateID   string
-	templatePath string
-	templateInfo model.Info
-	operator     *operators.Operators
-	request      protocols.Request
+	templateID       string
+	templatePath     string
+	templateVerifier string
+	templateEncoded  string
+	templateInfo     model.Info
+	operator         *operators.Operators
+	request          protocols.Request
 }
 
 var _ protocols.Executer = &ClusterExecuter{}
 
 // NewClusterExecuter creates a new request executer for list of requests
 func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions) *ClusterExecuter {
-	executer := &ClusterExecuter{options: options, templateVerifier: requests[0].TemplateVerifier}
+	executer := &ClusterExecuter{options: options}
 	if len(requests[0].RequestsDNS) == 1 {
 		executer.templateType = types.DNSProtocol
 		executer.requests = requests[0].RequestsDNS[0]
@@ -244,12 +247,19 @@ func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions
 		operator.TemplateID = req.ID
 		operator.ExcludeMatchers = options.ExcludeMatchers
 
+		var templateEncoded string
+		if req.Options != nil && req.Options.Options != nil {
+			templateEncoded = req.Options.EncodeTemplate()
+		}
+
 		executer.operators = append(executer.operators, &clusteredOperator{
-			operator:     operator,
-			templateID:   req.ID,
-			templateInfo: req.Info,
-			templatePath: req.Path,
-			request:      request,
+			operator:         operator,
+			templateID:       req.ID,
+			templateInfo:     req.Info,
+			templatePath:     req.Path,
+			templateVerifier: req.TemplateVerifier,
+			templateEncoded:  templateEncoded,
+			request:          request,
 		})
 	}
 	for _, req := range requests {
@@ -382,7 +392,11 @@ func onCatchAllPage(event *output.InternalWrappedEvent, operator *clusteredOpera
 
 // Execute executes the protocol group and returns true or false if results were found.
 func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
-	var results bool
+	// A request reports its responses on the goroutines that read them, and an
+	// out-of-band response is reported by the interactsh poller, so the
+	// callback can run on more than one goroutine and after the request
+	// returned. The match is recorded behind an atomic for that reason.
+	var results atomic.Bool
 
 	clusterOperators := e.operatorsFor(ctx.Input.MetaInput)
 	if len(clusterOperators) == 0 {
@@ -417,7 +431,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			clonedEvent.InternalEvent["template-id"] = operator.templateID
 			clonedEvent.InternalEvent["template-path"] = operator.templatePath
 			clonedEvent.InternalEvent["template-info"] = operator.templateInfo
-			clonedEvent.InternalEvent["template-verifier"] = e.templateVerifier
+			clonedEvent.InternalEvent["template-verifier"] = operator.templateVerifier
 
 			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
 				continue
@@ -425,8 +439,18 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			if matched && result != nil {
 				clonedEvent.OperatorsResult = result
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
-				results = true
+				for _, res := range clonedEvent.Results {
+					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
+				}
+				results.Store(true)
 
+				// A caller can install a callback on the context: a workflow
+				// step collects the extracts a later step may reference that
+				// way. Fire it as a single template's executer does, and keep
+				// writing the result here, so the callback observes the result
+				// instead of owning it, as in ExecuteWithResults.
+				ctx.LogEvent(clonedEvent)
 				_ = writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient)
 			} else if !matched && e.options.Options.MatcherStatus {
 				if err := e.options.Output.WriteFailure(clonedEvent); err != nil {
@@ -451,7 +475,8 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 					{
 						TemplateID:       operator.templateID,
 						TemplatePath:     operator.templatePath,
-						TemplateVerifier: e.templateVerifier,
+						TemplateVerifier: operator.templateVerifier,
+						TemplateEncoded:  operator.templateEncoded,
 						Info:             operator.templateInfo,
 						Type:             e.templateType.String(),
 						Host:             fields.Host,
@@ -478,7 +503,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		err = nil
 	}
-	return results, err
+	return results.Load(), err
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -500,6 +525,14 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 	// subtemplates through that callback, so logging to a private context would
 	// silently drop every subtemplate of a clustered step.
 	err := e.requests.ExecuteWithResults(inputItem, dynamicValues, nil, func(event *output.InternalWrappedEvent) {
+		if event == nil {
+			// A protocol can report nothing for a response it could not read;
+			// Execute ignores such an event too.
+			return
+		}
+		if event.InternalEvent == nil {
+			event.InternalEvent = make(map[string]interface{})
+		}
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
 
@@ -513,7 +546,12 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				clonedEvent.InternalEvent["template-id"] = operator.templateID
 				clonedEvent.InternalEvent["template-path"] = operator.templatePath
 				clonedEvent.InternalEvent["template-info"] = operator.templateInfo
+				clonedEvent.InternalEvent["template-verifier"] = operator.templateVerifier
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
+				for _, res := range clonedEvent.Results {
+					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
+				}
 				ctx.LogEvent(clonedEvent)
 			}
 		}
