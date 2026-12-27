@@ -171,7 +171,7 @@ func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
 	// A path that is there but cannot be read is not a path that is missing: the
 	// step keeps it, so the loader reports the error it got, instead of resolving
 	// it against the workflow and loading a different selection quietly.
-	return err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, disk.ErrNoTemplatesFound)
+	return err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, disk.ErrNoTemplatesFound) && !errors.Is(err, disk.ErrNoSuchPath)
 }
 
 // describeWorkflowStep names a workflow step by the templates it selects.
