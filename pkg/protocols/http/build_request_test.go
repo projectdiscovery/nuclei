@@ -89,6 +89,34 @@ func TestMakeRequestDropsTargetFragment(t *testing.T) {
 	require.Equal(t, "", req.request.Fragment, "fragment reached the request URL")
 }
 
+func TestMakeRequestAcceptsAnUpperCaseScheme(t *testing.T) {
+	options := testutils.DefaultOptions
+
+	testutils.Init(options)
+	templateID := "testing-http-upper-scheme"
+	request := &Request{
+		ID:     templateID,
+		Name:   "testing",
+		Path:   []string{"{{BaseURL}}/path"},
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	err := request.Compile(executerOpts)
+	require.Nil(t, err, "could not compile http request")
+
+	for _, target := range []string{"HTTP://example.com/a", "Https://example.com/a"} {
+		generator := request.newGenerator(false)
+		inputData, payloads, _ := generator.nextValue()
+		req, err := generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), target), inputData, payloads, map[string]interface{}{})
+		require.Nil(t, err, "could not make http request for %s", target)
+		require.Equal(t, "example.com", req.request.Host, target)
+		require.Equal(t, "/a/path", req.request.Path, target)
+	}
+}
+
 func TestMakeRequestFromModalTrimSuffixSlash(t *testing.T) {
 	options := testutils.DefaultOptions
 

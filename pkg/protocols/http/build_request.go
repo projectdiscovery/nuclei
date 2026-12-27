@@ -225,7 +225,16 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 	// Parse target url
 	parsed, err := urlutil.ParseAbsoluteURL(input.MetaInput.Input, false)
 	if err != nil {
-		return nil, err
+		// the scheme is case-insensitive, but the parser refuses "HTTP://host"
+		lowered, ok := protocolutils.LowerCaseScheme(input.MetaInput.Input)
+		if !ok {
+			return nil, err
+		}
+		reparsed, reparseErr := urlutil.ParseAbsoluteURL(lowered, false)
+		if reparseErr != nil {
+			return nil, err
+		}
+		parsed = reparsed
 	}
 
 	// Non-Raw Requests ex `{{BaseURL}}/somepath` may or maynot have slash after variable and the same is the case for
