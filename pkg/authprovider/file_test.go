@@ -819,6 +819,24 @@ func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
 			misses:  []string{"example.com"},
 		},
 		{
+			name:    "grouped end anchor matches the named host and its subdomains",
+			pattern: `(?:example\.com$)`,
+			matches: []string{"example.com", "api.example.com"},
+			misses:  []string{"notexample.com", "example.com.evil"},
+		},
+		{
+			name:    "explicit end-of-text anchor matches the named host and its subdomains",
+			pattern: `example\.com\z`,
+			matches: []string{"example.com", "api.example.com"},
+			misses:  []string{"notexample.com", "example.com.evil"},
+		},
+		{
+			name:    "a branch that starts inside a label does not hide the branch that matches",
+			pattern: `api\.example\.com|example\.com$`,
+			matches: []string{"notapi.example.com", "api.example.com", "www.example.com"},
+			misses:  []string{"api.example.com.evil"},
+		},
+		{
 			name:    "alternation with start anchor anchors every branch at both ends",
 			pattern: `^foo\.com|bar\.com`,
 			matches: []string{"foo.com", "bar.com"},
