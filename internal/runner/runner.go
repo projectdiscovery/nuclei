@@ -1575,6 +1575,18 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		return "", err
 	}
 	dir = filepath.Join(dir, "nuclei", "resume")
+	// the ancestors this call creates are new entries too: a power loss can drop
+	// them after the copy is written, so they are recorded here and synced below
+	var created []string
+	for candidate := dir; ; candidate = filepath.Dir(candidate) {
+		if _, err := os.Stat(candidate); err == nil {
+			break
+		}
+		created = append(created, candidate)
+		if parent := filepath.Dir(candidate); parent == candidate {
+			break
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -1604,12 +1616,26 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		_ = os.Remove(copyPath)
 		return "", err
 	}
-	// the copy's own bytes are on the disk, but the entry naming it is not: the
-	// checkpoint is truncated right after this returns, so the directory has to
-	// survive a power loss too
-	if err := syncDirectory(dir); err != nil {
-		_ = os.Remove(copyPath)
-		return "", err
+	// the copy's own bytes are on the disk, but the entries naming it are not: the
+	// checkpoint is truncated right after this returns, so the directory that holds
+	// the copy, the ancestors created for it and the entries naming those ancestors
+	// all have to survive a power loss too
+	dirs := map[string]struct{}{dir: {}}
+	for _, created := range created {
+		dirs[created] = struct{}{}
+		dirs[filepath.Dir(created)] = struct{}{}
+	}
+	ordered := make([]string, 0, len(dirs))
+	for d := range dirs {
+		ordered = append(ordered, d)
+	}
+	// deepest first, so a parent's entry is written after the child it names exists
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	for _, d := range ordered {
+		if err := syncDirectory(d); err != nil {
+			_ = os.Remove(copyPath)
+			return "", err
+		}
 	}
 	return copyPath, nil
 }
