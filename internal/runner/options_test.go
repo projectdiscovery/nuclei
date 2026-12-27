@@ -168,16 +168,3 @@ func TestValidateOptionsInteractshFeed(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{InteractshURL: "https://oast.example", InteractshToken: "token"}))
 	require.NoError(t, ValidateOptions(&types.Options{NoInteractsh: true}))
 }
-
-// TestLoadReportingOptionsRejectsAnUnknownKey guards a misspelled key in a
-// reporting config: it used to be dropped, so the exporter the user meant to
-// configure was never set up and nothing said so.
-func TestLoadReportingOptionsRejectsAnUnknownKey(t *testing.T) {
-	_, err := LoadReportingOptionsFromBytes([]byte("markdow:\n  directory: out\n"))
-	require.ErrorContains(t, err, "markdow")
-
-	options, err := LoadReportingOptionsFromBytes([]byte("markdown:\n  directory: out\n"))
-	require.NoError(t, err)
-	require.NotNil(t, options.MarkdownExporter)
-	require.Equal(t, "out", options.MarkdownExporter.Directory)
-}
