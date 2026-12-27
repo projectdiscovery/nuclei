@@ -108,7 +108,8 @@ func Test_expandCIDR(t *testing.T) {
 		require.Nil(t, err, "could not create temporary input file")
 		input := &ListInputProvider{hostMap: hm}
 
-		ips := expand.CIDR(tt.cidr)
+		ips, err := expand.CIDR(tt.cidr)
+		require.NoError(t, err)
 		input.addTargets("", ips, nil)
 		// scan
 		got := []string{}
@@ -290,7 +291,8 @@ func Test_expandASNInputValue(t *testing.T) {
 		require.Nil(t, err, "could not create temporary input file")
 		input := &ListInputProvider{hostMap: hm}
 		// get the IP addresses for ASN number
-		ips := expand.ASN(tt.asn)
+		ips, err := expand.ASN(tt.asn, nil)
+		require.NoError(t, err)
 		input.addTargets("", ips, nil)
 		// scan the hmap
 		got := []string{}
@@ -353,4 +355,41 @@ func TestStreamModeAppliesExcludedHosts(t *testing.T) {
 		return true
 	})
 	require.Equal(t, []string{"http://192.0.2.20/"}, got)
+}
+
+// TestAddInputReportsAnASNThatCannotBeExpanded pins the target case: an ASN
+// that resolves to nothing used to vanish, and the run reported success having
+// scanned no target at all.
+func TestAddInputReportsAnASNThatCannotBeExpanded(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+	}
+	t.Cleanup(input.Close)
+
+	err = input.addInput("exec", "AS0")
+	require.Error(t, err, "an ASN that cannot be expanded must fail the run, not scan nothing")
+	require.Contains(t, err.Error(), "AS0")
+}
+
+// TestInitializeInputSourcesReportsAnExcludedASNThatCannotBeResolved pins the
+// exclusion case: an exclusion that resolves to nothing excluded nothing, so
+// the scan ran against the hosts it was told to leave alone.
+func TestInitializeInputSourcesReportsAnExcludedASNThatCannotBeResolved(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		excludedHosts: make(map[string]struct{}),
+	}
+	t.Cleanup(input.Close)
+
+	err = input.initializeInputSources(&Options{Options: &types.Options{ExcludeTargets: []string{"AS0"}}})
+	require.Error(t, err, "an exclusion that cannot be resolved must be reported, not silently dropped")
+	require.Contains(t, err.Error(), "AS0")
 }
