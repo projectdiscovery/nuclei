@@ -175,6 +175,13 @@ func New(options *Options) (*Client, error) {
 			return nil, errors.New("interactsh feed poll duration must be positive")
 		}
 	}
+	// The cache values are resolved before the client is built: a size below 1
+	// makes gcache panic, and a non-positive eviction drops every registration
+	// the moment it is stored. Feed mode checks its poll duration above, so a
+	// zero reaching this point is an unset field, not a refused one.
+	if err := options.resolveDefaults(); err != nil {
+		return nil, err
+	}
 	interactClient := &Client{
 		eviction:         options.Eviction,
 		options:          options,
