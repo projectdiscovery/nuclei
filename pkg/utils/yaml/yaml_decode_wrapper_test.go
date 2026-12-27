@@ -94,3 +94,31 @@ func TestDecodeAndValidateStrictResolvesRepeatedKeys(t *testing.T) {
 	unknown := []byte("allow-lists:\n  severity: [high]\n")
 	require.ErrorContains(t, DecodeAndValidateStrict(bytes.NewReader(unknown), &config{}), "allow-lists")
 }
+
+// TestDecodeAndValidateStrictKeepsTheOriginalDocument guards what the normalized
+// decode would lose: an unknown field is reported on the line the user wrote it,
+// and an alias keeps the target it names when the document defines no repeated
+// key, because such a document is decoded as written.
+func TestDecodeAndValidateStrictKeepsTheOriginalDocument(t *testing.T) {
+	type filter struct {
+		Severity []string `yaml:"severity"`
+	}
+	type config struct {
+		AllowList *filter `yaml:"allow-list"`
+		DenyList  *filter `yaml:"deny-list"`
+	}
+
+	// the unknown key sits on line 3 of the input as written
+	err := DecodeAndValidateStrict(strings.NewReader("\n\nmarkdow:\n  directory: out\n"), &struct {
+		Markdown struct {
+			Directory string `yaml:"directory"`
+		} `yaml:"markdown"`
+	}{})
+	require.ErrorContains(t, err, "line 3")
+
+	aliased := []byte("allow-list: &f\n  severity: [high]\ndeny-list: *f\n")
+	decoded := &config{}
+	require.NoError(t, DecodeAndValidateStrict(bytes.NewReader(aliased), decoded))
+	require.Equal(t, []string{"high"}, decoded.AllowList.Severity)
+	require.Equal(t, []string{"high"}, decoded.DenyList.Severity, "the alias keeps the target it names")
+}

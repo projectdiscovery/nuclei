@@ -159,13 +159,44 @@ func DecodeAndValidate(r io.Reader, v interface{}) error {
 // DecodeAndValidateStrict is DecodeAndValidate for a file the user writes by
 // hand: a key the struct does not know is reported instead of being dropped, so
 // a misspelled option cannot leave the file silently half applied.
+// isRepeatedKeyError reports whether a decode failed because the document
+// defines the same mapping key twice, which is the one error the normalized
+// decode resolves.
+func isRepeatedKeyError(err error) bool {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		return false
+	}
+	for _, message := range typeErr.Errors {
+		if strings.Contains(message, "already defined at line") {
+			return true
+		}
+	}
+	return false
+}
+
 func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
+	// The document is decoded as it was written, so an unknown field is reported
+	// on the line the user wrote it and an alias keeps the target it names. Only a
+	// document that repeats a key is decoded again from normalized text, because
+	// yaml.v3 refuses the duplicate before KnownFields can say anything about it.
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	direct := NewDecoder(bytes.NewReader(raw))
+	direct.SetStrict(true)
+	if err := direct.Decode(v); err == nil {
+		return nil
+	} else if !isRepeatedKeyError(err) {
+		return err
+	}
+
 	// A repeated key is not an unknown one, and a config file that repeats one has
 	// always resolved to the last value (the project's own sample reporting config
-	// does it). yaml.v3 refuses the duplicate before KnownFields says anything, so
-	// the document is normalized first and only unknown fields are refused.
+	// does it).
 	var node yaml.Node
-	if err := yaml.NewDecoder(r).Decode(&node); err != nil {
+	if err := yaml.NewDecoder(bytes.NewReader(raw)).Decode(&node); err != nil {
 		return err
 	}
 	normalizeDupMappingKeys(&node)
