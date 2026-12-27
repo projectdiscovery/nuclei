@@ -281,7 +281,7 @@ func TestOfflineHTTPKeepsAnotherEncodingAsItIs(t *testing.T) {
 // marker in the second member has to be found
 func TestOfflineHTTPDecodesEveryGzipMember(t *testing.T) {
 	first := gzippedBody(t, strings.Repeat("<p>first member filler text</p>", 200))
-	second := gzippedBody(t, "<span>offline-marker-value</span>")
+	second := gzippedBody(t, strings.Repeat("<p>second member filler text</p>", 100)+"<span>offline-marker-value</span>")
 	body := append(append([]byte{}, first...), second...)
 	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 
