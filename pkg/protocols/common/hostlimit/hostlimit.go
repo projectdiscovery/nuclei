@@ -1,5 +1,8 @@
-// Package hostlimit keeps each host to the load it can take during a queue
-// scan.
+// Package hostlimit keeps each host to the load it can take during a scan.
+//
+// Controller is the queue scheduler's per-host limit and rate. Limiter adapts
+// in-flight requests per endpoint to its latency and errors for every scan, and
+// stays separate so raw connections can hold their own bound.
 //
 // Every host has one adaptive limit: the requests it may have in flight, which
 // the queue scheduler also uses as the number of templates it may run on the
@@ -61,8 +64,18 @@ const (
 	minWindow = 3 * time.Second
 )
 
-// Config tunes a Controller. Zero fields take the defaults.
+// Config tunes a Controller or a Limiter. Zero fields take the defaults.
 type Config struct {
+	// Initial is the limit an endpoint starts with for the adaptive limiter.
+	Initial int
+	// Min and Max bound the adaptive limiter's limit.
+	Min, Max int
+	// Tolerance is how much the window median latency may exceed the baseline
+	// before the endpoint counts as strained (2 = twice the baseline).
+	Tolerance float64
+	// Window is how many latency samples one control decision uses.
+	Window int
+
 	// MaxLimit is the limit of a host that answers without complaint.
 	MaxLimit int
 	// InitialLimit is the limit of a host that has not answered yet.
@@ -118,8 +131,8 @@ type host struct {
 	answers     int
 }
 
-// New returns a Controller for cfg.
-func New(cfg Config) *Controller {
+// NewController returns a Controller for cfg.
+func NewController(cfg Config) *Controller {
 	if cfg.MaxLimit <= 0 {
 		cfg.MaxLimit = 25
 	}
@@ -151,7 +164,7 @@ func ForOptions(options *types.Options) *Controller {
 	if options == nil || !strings.EqualFold(options.ScanStrategy, scanstrategy.Queue.String()) {
 		return nil
 	}
-	return New(Config{
+	return NewController(Config{
 		MaxLimit: max(1, options.CurrentTemplateThreads()),
 		MaxRate:  options.QueueHostRateLimit(),
 	})

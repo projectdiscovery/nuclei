@@ -113,7 +113,7 @@ func newNucleiExecutor(opts *NucleiExecutorOptions) (*nucleiExecutor, error) {
 		executorOpts.HostBackoff = hostbackoff.New(hostbackoff.Config{Max: opts.Options.HostBackoffMax})
 	}
 	// the queue scheduler keeps each host to what it copes with
-	executorOpts.HostLimit = hostlimit.ForOptions(opts.Options)
+	executorOpts.QueueHostLimit = hostlimit.ForOptions(opts.Options)
 	if opts.Options.AutoCalibrate {
 		executorOpts.CatchAll = catchall.New(0)
 	}

@@ -37,9 +37,9 @@ func TestDialObservationUsesPinnedIP(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
-	limit := hostlimit.New(hostlimit.Config{MaxLimit: 5})
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 5})
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "network-pinned-ip"})
-	executerOpts.HostLimit = limit
+	executerOpts.QueueHostLimit = limit
 	request := &Request{ID: "network-pinned-ip", Address: []string{"{{Hostname}}"}, ReadSize: 2}
 	require.NoError(t, request.Compile(executerOpts))
 

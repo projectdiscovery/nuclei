@@ -119,7 +119,7 @@ func (request *Request) sendWithRetryAfterLimitBudget(ctx context.Context, key, 
 		// the host and sends the request once more, so a resend here would be a
 		// second one and the refused answers would never reach it. A pipelined
 		// request keeps this loop because the limit can't resend it.
-		if err != nil || !request.RetryAfter || (!request.Pipeline && request.options != nil && request.options.HostLimit != nil) {
+		if err != nil || !request.RetryAfter || (!request.Pipeline && request.options != nil && request.options.QueueHostLimit != nil) {
 			return resp, false, remaining, err
 		}
 		wait, ok := resendAfter(resp)
@@ -138,8 +138,8 @@ func (request *Request) sendWithRetryAfterLimitBudget(ctx context.Context, key, 
 		observed := false
 		if !httpcache.ServedFromCache(resp) {
 			request.observeHostBackoff(key, resp, nil)
-			if request.options != nil && request.options.HostLimit != nil && limitKey != "" {
-				request.options.HostLimit.ObserveResponse(limitKey, resp)
+			if request.options != nil && request.options.QueueHostLimit != nil && limitKey != "" {
+				request.options.QueueHostLimit.ObserveResponse(limitKey, resp)
 			}
 			observed = true
 		}

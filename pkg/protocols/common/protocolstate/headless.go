@@ -141,7 +141,10 @@ func CanonicalizeHost(host string) string {
 func IsHostAllowed(executionId string, targetUrl string) bool {
 	dialers, ok := dialers.Get(executionId)
 	if !ok || dialers == nil {
-		return true
+		// No state to judge the target by is not permission to reach it. An
+		// execution id with no dialers was never initialized, or has already
+		// been closed, and work that outlived it must not pass the policy.
+		return false
 	}
 
 	dialers.Lock()

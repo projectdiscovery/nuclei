@@ -40,6 +40,22 @@ func TestReferencedNames(t *testing.T) {
 	}
 }
 
+// TestReferencedNamesSelfHyphenatedKey covers a value that names the key it is
+// written on, spelled with a hyphen. The name is not a plain placeholder here:
+// while the value is evaluated its exact key is missing, so the renderer falls
+// back to the expression the text parses to, and the operands of that
+// expression are dependencies. Reporting only the name leaves the value
+// unordered against them, and it renders before they exist.
+func TestReferencedNamesSelfHyphenatedKey(t *testing.T) {
+	declared := map[string]struct{}{"a-b": {}, "a": {}, "b": {}, "plain": {}}
+
+	require.Equal(t, []string{"a-b", "a", "b"}, ReferencedNamesForValue("{{a-b}}", declared, "a-b"))
+	// A plain name reads itself either way, so it keeps the single read.
+	require.Equal(t, []string{"plain"}, ReferencedNamesForValue("{{plain}}", declared, "plain"))
+	// A hyphenated name that is not the value being read stays one read.
+	require.Equal(t, []string{"a-b"}, ReferencedNamesForValue("{{a-b}}", declared, "other"))
+}
+
 // TestReferencedNamesExactKey covers a marker that parses as an expression and
 // also names a declared key. The renderer gives an exact key precedence over the
 // expression, so the marker text has to be reported as a dependency too, or a
@@ -100,6 +116,12 @@ func TestReferencedNamesOuterBareNames(t *testing.T) {
 func TestReferencedNamesSharedSectionDelimiter(t *testing.T) {
 	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "second")
 	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "unknown")
+}
+
+// TestReferencedNamesOperatorKey covers a placeholder key that also parses as
+// an expression. The exact marker text is still the key the renderer reads.
+func TestReferencedNamesOperatorKey(t *testing.T) {
+	require.Contains(t, ReferencedNames("{{http-method}}-tail"), "http-method")
 }
 
 // TestReferencedNamesSectionMarkerAfterText covers a section marker that follows

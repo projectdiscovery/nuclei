@@ -25,6 +25,10 @@ type Dialers struct {
 	LocalFileAccessAllowed     bool
 	RestrictLocalNetworkAccess bool
 	ExcludeTargets             []string
+	// SNIName is the scan's SNI override, empty when the scan has none. The
+	// dialer keeps its options unexported, so a protocol that completes its own
+	// TLS handshake reads the name here to offer the same one the dialer would.
+	SNIName string
 
 	sync.Mutex
 }

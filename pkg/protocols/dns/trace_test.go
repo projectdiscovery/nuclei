@@ -21,9 +21,21 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"
 )
+
+// traceExecution returns an initialized execution id, so the network policy
+// check on each name server has state to judge it by.
+func traceExecution(t *testing.T) string {
+	t.Helper()
+	id := t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: id}))
+	t.Cleanup(func() { protocolstate.Close(id) })
+	return id
+}
 
 func serveTraceDNS(t *testing.T, address string, handler dns.HandlerFunc) string {
 	t.Helper()
@@ -273,7 +285,7 @@ func TestDNSTraceFollowsAuthorityReferral(t *testing.T) {
 	client, err := retryabledns.New([]string{public}, 1)
 	require.NoError(t, err)
 
-	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
+	traceData, err := trace(context.Background(), traceExecution(t), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
 	require.NoError(t, err)
 	require.NotZero(t, internalHits.Load(), "trace did not follow the authority referral")
 	require.Len(t, traceData.DNSData, 2)
@@ -531,7 +543,7 @@ func TestDNSTraceCachesFailedNameServerLookup(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
+	_, err = trace(context.Background(), traceExecution(t), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
 	require.NoError(t, err)
 	// Every round answers with a new CNAME, so the repeated-server break does not
 	// fire and the trace runs all three rounds it was given. That is what makes

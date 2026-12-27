@@ -111,7 +111,7 @@ func TestPipelineRawRequestRetriesWithRetryAfter(t *testing.T) {
 // The queue scheduler's limit can't resend a pipelined request, so the
 // Retry-After loop still does.
 func TestPipelineRawRequestRetriesWithRetryAfterUnderHostLimit(t *testing.T) {
-	limit := hostlimit.New(hostlimit.Config{MaxLimit: 4, DefaultPause: 50 * time.Millisecond, MaxPause: 100 * time.Millisecond})
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 4, DefaultPause: 50 * time.Millisecond, MaxPause: 100 * time.Millisecond})
 	testPipelineRawRequestRetriesWithRetryAfter(t, limit)
 	require.Equal(t, uint64(1), limit.Stats().Throttled, "the refused answer reaches the host limit")
 }
@@ -140,7 +140,7 @@ func testPipelineRawRequestRetriesWithRetryAfter(t *testing.T, hostLimit *hostli
 		ID:   request.ID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
 	})
-	executerOpts.HostLimit = hostLimit
+	executerOpts.QueueHostLimit = hostLimit
 	require.NoError(t, request.Compile(executerOpts))
 
 	generator := request.newGenerator(false)
@@ -285,8 +285,11 @@ func TestMakeReservedBuildsRequestWithInputContext(t *testing.T) {
 	require.NotNil(t, generated.request)
 	require.Nil(t, generated.request.Context().Value(contextKey("stage")),
 		"the built request keeps the input context, not the one its waits ran on")
-	require.Equal(t, context.Background(), generated.request.Context(),
+	// fillRequest marks the User-Agent it picked on the request's context, so
+	// compare what the context governs, not its identity
+	require.Nil(t, generated.request.Context().Done(),
 		"the request is built on the input's context")
+	require.NoError(t, generated.request.Context().Err())
 	// The wait context still governs the wait itself; see
 	// TestReserveBodyQueuesBuildsOnLearnedSize for the timeout that proves it.
 }

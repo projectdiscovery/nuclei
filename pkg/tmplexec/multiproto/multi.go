@@ -102,9 +102,10 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		// the runner derives the block's input, hands it the values of the
 		// blocks before it, serializes the callback and logs a failure
 		err := runner.Run(ctx, req, output.InternalEvent(values), func(event *output.InternalWrappedEvent) {
+			isGlobalMatchers := event.IsGlobalMatch()
 			// only a real match counts for stop-at-first-match: extractor-only
 			// events (the login-flow pattern) must not stop the remaining requests
-			if event.HasOperatorResult() {
+			if event.HasOperatorResult() && !isGlobalMatchers {
 				m.results.CompareAndSwap(false, true)
 				if utils.IsOutputMatch(event) {
 					matched.CompareAndSwap(false, true)
@@ -113,6 +114,11 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 			// log event and generate result for the event
 			ctx.LogEvent(event)
+			// a global matcher reports its own result for this response, it says
+			// nothing about whether the request of this template matched
+			if isGlobalMatchers {
+				return
+			}
 			// export dynamic values from operators (i.e internal:true)
 			if event.OperatorsResult != nil && len(event.OperatorsResult.DynamicValues) > 0 {
 				for k, v := range event.OperatorsResult.DynamicValues {

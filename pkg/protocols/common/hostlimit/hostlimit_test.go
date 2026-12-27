@@ -72,7 +72,7 @@ func TestKeyForContext(t *testing.T) {
 }
 
 func TestObserveDialContextUsesPinnedIP(t *testing.T) {
-	c := New(Config{MaxLimit: 5})
+	c := NewController(Config{MaxLimit: 5})
 	//nolint:exhaustruct // only the input and its pinned address matter
 	pinned := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://example.com", CustomIP: "10.0.0.2"})
 	var heard []string
@@ -95,7 +95,7 @@ func TestObserveDialContextUsesPinnedIP(t *testing.T) {
 // A host that has not answered gets the initial limit; each answer raises it
 // by one until it reaches the maximum.
 func TestLimitOpensAsTheHostAnswers(t *testing.T) {
-	c := New(Config{MaxLimit: 5})
+	c := NewController(Config{MaxLimit: 5})
 	assert.Equal(t, DefaultInitialLimit, c.Limit("h"))
 	for want := 3; want <= 5; want++ {
 		c.Observe("h", 200, "")
@@ -113,7 +113,7 @@ func TestLimitOpensAsTheHostAnswers(t *testing.T) {
 
 // Acquire never lets more requests than the limit be in flight.
 func TestAcquireHoldsTheLimit(t *testing.T) {
-	c := New(Config{MaxLimit: 4})
+	c := NewController(Config{MaxLimit: 4})
 	var inflight, peak atomic.Int32
 	var wg sync.WaitGroup
 	for range 50 {
@@ -143,7 +143,7 @@ func TestAcquireHoldsTheLimit(t *testing.T) {
 // A host at its limit wakes a waiter as soon as a request is released, and a
 // cancelled waiter returns.
 func TestAcquireWaitsForASlot(t *testing.T) {
-	c := New(Config{MaxLimit: 1})
+	c := NewController(Config{MaxLimit: 1})
 	release, err := c.Acquire(context.Background(), "h")
 	require.NoError(t, err)
 
@@ -185,7 +185,7 @@ func TestAcquireWaitsForASlot(t *testing.T) {
 // A throttling answer pauses the host for Retry-After, capped, and halves its
 // limit once per pause however many throttling answers arrive.
 func TestThrottlePausesAndHalvesOnce(t *testing.T) {
-	c := New(Config{MaxLimit: 16, MaxPause: 200 * time.Millisecond})
+	c := NewController(Config{MaxLimit: 16, MaxPause: 200 * time.Millisecond})
 	for range 14 {
 		c.Observe("h", 200, "")
 	}
@@ -213,7 +213,7 @@ func TestThrottlePausesAndHalvesOnce(t *testing.T) {
 // Acquire and WaitResend wait for the pause to end; a subscriber hears about
 // the pause and its end.
 func TestPauseHoldsRequests(t *testing.T) {
-	c := New(Config{MaxLimit: 4, DefaultPause: 80 * time.Millisecond})
+	c := NewController(Config{MaxLimit: 4, DefaultPause: 80 * time.Millisecond})
 	var mu sync.Mutex
 	var heard []time.Time
 	unsubscribe := c.Subscribe(func(key string) {
@@ -249,7 +249,7 @@ func TestPauseHoldsRequests(t *testing.T) {
 // After a throttle over a long window the rate settles just under what the
 // host served, and it doesn't rise while the rate limits nothing.
 func TestRateFromServedWindow(t *testing.T) {
-	c := New(Config{MaxLimit: 10, DefaultPause: time.Millisecond})
+	c := NewController(Config{MaxLimit: 10, DefaultPause: time.Millisecond})
 	c.minWindow = 50 * time.Millisecond
 	for range 20 {
 		c.Observe("h", 200, "")
@@ -279,7 +279,7 @@ func TestRateFromServedWindow(t *testing.T) {
 
 // Forget drops an idle host, and keeps one with a request in flight.
 func TestForget(t *testing.T) {
-	c := New(Config{MaxLimit: 4})
+	c := NewController(Config{MaxLimit: 4})
 	release, err := c.Acquire(context.Background(), "busy")
 	require.NoError(t, err)
 	c.Observe("idle", 200, "")
@@ -297,7 +297,7 @@ func TestForget(t *testing.T) {
 
 // Past MaxHosts, idle hosts are dropped to make room.
 func TestMaxHostsSweepsIdleHosts(t *testing.T) {
-	c := New(Config{MaxLimit: 4, MaxHosts: 3})
+	c := NewController(Config{MaxLimit: 4, MaxHosts: 3})
 	for _, key := range []string{"a", "b", "c", "d"} {
 		c.Observe(key, 200, "")
 	}
@@ -308,7 +308,7 @@ func TestMaxHostsSweepsIdleHosts(t *testing.T) {
 
 // MaxRate paces every host from its first request, before any throttling.
 func TestMaxRateCapsAHostFromTheStart(t *testing.T) {
-	c := New(Config{MaxLimit: 25, MaxRate: 100})
+	c := NewController(Config{MaxLimit: 25, MaxRate: 100})
 	start := time.Now()
 	for range 21 {
 		release, err := c.Acquire(context.Background(), "h")
@@ -328,7 +328,7 @@ func TestMaxRateCapsAHostFromTheStart(t *testing.T) {
 // A rate estimated after a throttle, or raised after it, never goes past
 // MaxRate.
 func TestThrottledRateStaysUnderMaxRate(t *testing.T) {
-	c := New(Config{MaxLimit: 25, MaxRate: 10, DefaultPause: time.Millisecond})
+	c := NewController(Config{MaxLimit: 25, MaxRate: 10, DefaultPause: time.Millisecond})
 	c.minWindow = 50 * time.Millisecond
 	for range 200 {
 		c.Observe("h", 200, "")
@@ -362,7 +362,7 @@ func TestForOptionsHostRateLimit(t *testing.T) {
 // A request waiting for its rate token doesn't go out during a pause that
 // starts while it waits; it waits for the pause to end.
 func TestNoSendDuringAPauseThatStartsWhileWaiting(t *testing.T) {
-	c := New(Config{MaxLimit: 5, MaxRate: 5, DefaultPause: 300 * time.Millisecond})
+	c := NewController(Config{MaxLimit: 5, MaxRate: 5, DefaultPause: 300 * time.Millisecond})
 	release, err := c.Acquire(context.Background(), "h")
 	require.NoError(t, err)
 	release()
@@ -381,7 +381,7 @@ func TestNoSendDuringAPauseThatStartsWhileWaiting(t *testing.T) {
 
 // A request that gives up waiting for its token gives the token back.
 func TestAbandonedTokenGoesToTheNextRequest(t *testing.T) {
-	c := New(Config{MaxLimit: 5, MaxRate: 2})
+	c := NewController(Config{MaxLimit: 5, MaxRate: 2})
 	release, err := c.Acquire(context.Background(), "h")
 	require.NoError(t, err)
 	release()
@@ -403,7 +403,7 @@ func TestAbandonedTokenGoesToTheNextRequest(t *testing.T) {
 // Throttling answers that extend a pause, including one after the first
 // deadline, halve the limit only once.
 func TestExtendedPauseHalvesOnce(t *testing.T) {
-	c := New(Config{MaxLimit: 16, DefaultPause: time.Second})
+	c := NewController(Config{MaxLimit: 16, DefaultPause: time.Second})
 	for range 14 {
 		c.Observe("h", 200, "")
 	}
@@ -440,7 +440,7 @@ func TestThrottlingStatuses(t *testing.T) {
 // A server error is no sign the host can take more, so it doesn't open a
 // slot; any other answer does.
 func TestServerErrorsDoNotOpenSlots(t *testing.T) {
-	c := New(Config{MaxLimit: 5})
+	c := NewController(Config{MaxLimit: 5})
 	c.Observe("h", 500, "")
 	c.Observe("h", 502, "")
 	assert.Equal(t, DefaultInitialLimit, c.Limit("h"))

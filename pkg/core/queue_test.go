@@ -266,8 +266,8 @@ func (c *concurrentExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.Re
 func TestQueueUnreportingProtocolsKeepToTheFixedCap(t *testing.T) {
 	engine, _ := newTaskEngine(scanstrategy.Queue, nil, nil, nil)
 	engine.options.TemplateThreads = 4
-	engine.executerOpts.HostLimit = hostlimit.ForOptions(engine.options)
-	require.NotNil(t, engine.executerOpts.HostLimit)
+	engine.executerOpts.QueueHostLimit = hostlimit.ForOptions(engine.options)
+	require.NotNil(t, engine.executerOpts.QueueHostLimit)
 
 	executer := &concurrentExecuter{want: 4}
 	list := make([]*templates.Template, 4)

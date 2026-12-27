@@ -29,7 +29,7 @@ func runWithHostLimit(t *testing.T, request *Request, server *httptest.Server, l
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	executerOpts := testutils.NewMockExecuterOptions(options, nil)
-	executerOpts.HostLimit = limit
+	executerOpts.QueueHostLimit = limit
 	require.NoError(t, request.Compile(executerOpts))
 
 	var matched atomic.Bool
@@ -74,7 +74,7 @@ func TestThrottledRequestIsResent(t *testing.T) {
 	for _, unsafe := range []bool{false, true} {
 		var hits atomic.Int32
 		server := throttleOnce(&hits)
-		limit := hostlimit.New(hostlimit.Config{MaxLimit: 5, DefaultPause: 50 * time.Millisecond})
+		limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 5, DefaultPause: 50 * time.Millisecond})
 
 		//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
 		request := &Request{
@@ -99,7 +99,7 @@ func TestThrottledRaceRequestIsNotResent(t *testing.T) {
 	var hits atomic.Int32
 	server := throttleOnce(&hits)
 	defer server.Close()
-	limit := hostlimit.New(hostlimit.Config{MaxLimit: 5, DefaultPause: 50 * time.Millisecond})
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 5, DefaultPause: 50 * time.Millisecond})
 
 	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
 	request := &Request{
@@ -167,7 +167,7 @@ func TestPayloadRequestsKeepToTheHostLimit(t *testing.T) {
 		Threads:   25,
 		Operators: okMatcher(),
 	}
-	limit := hostlimit.New(hostlimit.Config{MaxLimit: 4})
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 4})
 	runWithHostLimit(t, request, server, limit)
 
 	mu.Lock()
@@ -192,9 +192,9 @@ func TestHostLimitWaitHonoursCancel(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	limit := hostlimit.New(hostlimit.Config{MaxLimit: 1})
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 1})
 	executerOpts := testutils.NewMockExecuterOptions(options, nil)
-	executerOpts.HostLimit = limit
+	executerOpts.QueueHostLimit = limit
 	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
 	request := &Request{Path: []string{"{{BaseURL}}/x"}, Operators: okMatcher()}
 	require.NoError(t, request.Compile(executerOpts))
@@ -236,7 +236,7 @@ func TestHostLimitOwnsRetryAfter(t *testing.T) {
 
 	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
 	request := &Request{Path: []string{"{{BaseURL}}/x"}, RetryAfter: true, Operators: okMatcher()}
-	runWithHostLimit(t, request, server, hostlimit.New(hostlimit.Config{MaxLimit: 4}))
+	runWithHostLimit(t, request, server, hostlimit.NewController(hostlimit.Config{MaxLimit: 4}))
 
 	assert.Equal(t, int32(2), hits.Load(), "the throttled request is sent once more, by the limit only")
 }

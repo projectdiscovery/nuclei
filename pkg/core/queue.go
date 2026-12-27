@@ -99,8 +99,8 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	// The per-host limit starts low until a host answers, follows how the
 	// host copes, and pauses it when it throttles.
 	var limit *hostlimit.Controller
-	if e.executerOpts != nil && e.executerOpts.HostLimit != nil {
-		limit = e.executerOpts.HostLimit
+	if e.executerOpts != nil && e.executerOpts.QueueHostLimit != nil {
+		limit = e.executerOpts.QueueHostLimit
 		config.Classes[queueClassDefault].Gate = limit
 	}
 	sched, err := scheduler.New[*queueTarget](config)

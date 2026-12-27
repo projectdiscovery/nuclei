@@ -21,9 +21,9 @@ func pinnedContext(input, ip string) context.Context {
 // A pause recorded for a pinned address stops requests to that address on its
 // hostname, while another pinned address of the same hostname keeps going.
 func TestRateLimitTakeUsesPinnedIP(t *testing.T) {
-	limit := hostlimit.New(hostlimit.Config{MaxPause: 150 * time.Millisecond})
+	limit := hostlimit.NewController(hostlimit.Config{MaxPause: 150 * time.Millisecond})
 	//nolint:exhaustruct // only the per-host limit matters
-	options := &ExecutorOptions{HostLimit: limit}
+	options := &ExecutorOptions{QueueHostLimit: limit}
 	require.True(t, limit.Observe("10.0.0.2", 429, "1"))
 
 	start := time.Now()
@@ -39,7 +39,7 @@ func TestRateLimitTakeUsesPinnedIP(t *testing.T) {
 // address of the same hostname keeps its own rate.
 func TestRateLimitTakeUsesPinnedIPRate(t *testing.T) {
 	//nolint:exhaustruct // only the per-host limit matters
-	options := &ExecutorOptions{HostLimit: hostlimit.New(hostlimit.Config{MaxLimit: 5, MaxRate: 10})}
+	options := &ExecutorOptions{QueueHostLimit: hostlimit.NewController(hostlimit.Config{MaxLimit: 5, MaxRate: 10})}
 	pinned := pinnedContext("https://example.com", "10.0.0.2")
 
 	start := time.Now()
@@ -57,9 +57,9 @@ func TestRateLimitTakeUsesPinnedIPRate(t *testing.T) {
 // A successful dial on a pinned target raises the pinned address's limit, not
 // the hostname's, so the scheduler gates the target on the state it observes.
 func TestHostBackoffObserveDialUsesPinnedIP(t *testing.T) {
-	limit := hostlimit.New(hostlimit.Config{MaxLimit: 5})
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 5})
 	//nolint:exhaustruct // only the per-host limit matters
-	options := &ExecutorOptions{HostLimit: limit}
+	options := &ExecutorOptions{QueueHostLimit: limit}
 	pinned := pinnedContext("https://example.com", "10.0.0.2")
 
 	options.HostBackoffObserveDialContext(pinned, "example.com:22", nil)
@@ -74,7 +74,7 @@ func TestHostBackoffObserveDialUsesPinnedIP(t *testing.T) {
 // -rl applies per host to network, dns, ssl and javascript requests too.
 func TestRateLimitTakeUsesTheHostLimit(t *testing.T) {
 	//nolint:exhaustruct // only the per-host limit matters
-	options := &ExecutorOptions{HostLimit: hostlimit.New(hostlimit.Config{MaxLimit: 5, MaxRate: 10})}
+	options := &ExecutorOptions{QueueHostLimit: hostlimit.NewController(hostlimit.Config{MaxLimit: 5, MaxRate: 10})}
 	start := time.Now()
 	for range 6 {
 		require.NoError(t, options.RateLimitTakeContext(context.Background(), "10.0.0.1:22"))
