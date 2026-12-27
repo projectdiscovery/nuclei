@@ -317,3 +317,28 @@ func TestProjectFileStripsTheFeedDomain(t *testing.T) {
 
 	require.Equal(t, "https://my-oob.example.net", projectInteractshDomains(&types.Options{InteractshURL: "https://my-oob.example.net"}))
 }
+
+func TestLoadResumeFileNamesTheFile(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("valid", func(t *testing.T) {
+		path := filepath.Join(dir, "valid.cfg")
+		require.NoError(t, os.WriteFile(path, []byte(`{}`), 0o600))
+		require.NoError(t, loadResumeFile(path, types.NewResumeCfg()))
+	})
+
+	t.Run("truncated", func(t *testing.T) {
+		path := filepath.Join(dir, "truncated.cfg")
+		require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}}`), 0o600))
+		err := loadResumeFile(path, types.NewResumeCfg())
+		require.ErrorContains(t, err, "could not parse resume file")
+		require.ErrorContains(t, err, path)
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		path := filepath.Join(dir, "missing.cfg")
+		err := loadResumeFile(path, types.NewResumeCfg())
+		require.ErrorContains(t, err, "could not read resume file")
+		require.ErrorContains(t, err, path)
+	})
+}
