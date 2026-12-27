@@ -1,6 +1,7 @@
 package protocolstate
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/projectdiscovery/goja"
@@ -99,4 +100,33 @@ func TestScriptErrorKeepsTheCallDepthTextThroughErrkit(t *testing.T) {
 	var wrapped error
 	require.NotPanics(t, func() { wrapped = errkit.Wrapf(err, "failed to execute flow") })
 	require.Contains(t, wrapped.Error(), "javascript call depth exceeded 4096 frames")
+}
+
+// a Go error a script throws stays matchable through the error the runtime
+// reports: it is a Go value, and reading it runs no script code
+func TestScriptErrorKeepsAThrownGoErrorMatchable(t *testing.T) {
+	sentinel := errors.New("sentinel")
+	vm := NewJSRuntime()
+	require.NoError(t, vm.Set("boom", func(goja.FunctionCall) goja.Value {
+		return vm.NewGoError(sentinel)
+	}))
+	program, err := goja.Compile("boom.js", `throw boom()`, false)
+	require.NoError(t, err)
+
+	_, err = RunProgram(vm, program)
+	require.Error(t, err)
+	require.ErrorIs(t, err, sentinel, "the Go error the script threw is no longer matchable")
+}
+
+// an interruption raised while an error's text is rendered is the reason the run
+// stopped, not text: it is handed back as itself so a caller can still match it
+func TestRenderTextReportsAnInterruption(t *testing.T) {
+	interrupted := &goja.InterruptedError{}
+	text, raised := renderText(func() string { panic(interrupted) }, "fallback")
+	require.Equal(t, "fallback", text)
+	require.Same(t, interrupted, raised)
+
+	text, raised = renderText(func() string { return "text" }, "fallback")
+	require.Equal(t, "text", text)
+	require.Nil(t, raised)
 }

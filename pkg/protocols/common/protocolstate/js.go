@@ -82,16 +82,29 @@ func ScriptError(recovered any) error {
 	case *goja.StackOverflowError:
 		return &scriptError{text: callDepthExceeded(), overflow: r}
 	case *goja.Exception:
-		if unwrapped := unwrapException(r); unwrapped != nil {
-			return &scriptError{text: renderText(unwrapped.Error, unreadableErrorText), exception: r}
+		unwrapped, raised := unwrapException(r)
+		if interrupted, ok := raised.(*goja.InterruptedError); ok {
+			return interrupted
 		}
-		return &scriptError{text: renderText(r.Error, unreadableErrorText), exception: r}
+		if unwrapped != nil {
+			text, raised := renderText(unwrapped.Error, unreadableErrorText)
+			if interrupted, ok := raised.(*goja.InterruptedError); ok {
+				return interrupted
+			}
+			return &scriptError{text: text, exception: r, cause: unwrapped}
+		}
+		text, raised := renderText(r.Error, unreadableErrorText)
+		if interrupted, ok := raised.(*goja.InterruptedError); ok {
+			return interrupted
+		}
+		return &scriptError{text: text, exception: r}
 	case error:
 		// an error the runtime already returned: its text is the runtime's own,
 		// and no script code runs to read it
 		return r
 	}
-	return &scriptError{text: renderText(func() string { return fmt.Sprintf("javascript runtime panic: %v", recovered) }, "javascript runtime panic")}
+	text, _ := renderText(func() string { return fmt.Sprintf("javascript runtime panic: %v", recovered) }, "javascript runtime panic")
+	return &scriptError{text: text}
 }
 
 // callDepthExceeded is the message a script that recursed past the bound gets.
@@ -114,9 +127,15 @@ type scriptError struct {
 	text      string
 	exception *goja.Exception
 	overflow  *goja.StackOverflowError
+	// cause is the Go error a script threw with vm.NewGoError. It is safe to
+	// expose: reading it runs Go code, not the script's, and a caller that
+	// matched it with errors.Is before still does.
+	cause error
 }
 
 func (e *scriptError) Error() string { return e.text }
+
+func (e *scriptError) Unwrap() error { return e.cause }
 
 // As fills target with the exception or the call-stack error this error stands
 // for, so a caller can match either one without the error being rendered.
@@ -139,24 +158,24 @@ func (e *scriptError) As(target any) bool {
 // unwrapException returns the Go error an exception carries, or nil when reading
 // it throws: the value is the script's own object, and a Proxy trap or a getter
 // in it runs here.
-func unwrapException(exception *goja.Exception) (unwrapped error) {
+func unwrapException(exception *goja.Exception) (unwrapped error, raised any) {
 	defer func() {
-		if recover() != nil {
-			unwrapped = nil
+		if r := recover(); r != nil {
+			unwrapped, raised = nil, r
 		}
 	}()
-	return exception.Unwrap()
+	return exception.Unwrap(), nil
 }
 
 // renderText renders an error whose text runs script code, and falls back to
 // fixed text when that rendering throws again.
-func renderText(render func() string, fallback string) (text string) {
+func renderText(render func() string, fallback string) (text string, raised any) {
 	defer func() {
-		if recover() != nil {
-			text = fallback
+		if r := recover(); r != nil {
+			text, raised = fallback, r
 		}
 	}()
-	return render()
+	return render(), nil
 }
 
 // isScriptError reports whether a panic is one the runtime raises for the
