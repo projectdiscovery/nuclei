@@ -85,3 +85,19 @@ func TestCheckDialAddressRefusesAnExcludedHostname(t *testing.T) {
 	_, err := executerOpts.CheckDialAddress(context.Background(), "excluded.test:443")
 	require.ErrorContains(t, err, "refused by the scan's network policy")
 }
+
+// TestCheckDialAddressRefusesANameValuedCustomIP guards the pin itself: an
+// embedder can set MetaInput.CustomIP to a name, and pinning a name would let the
+// dialer resolve it again, to an address the policy never checked.
+func TestCheckDialAddressRefusesANameValuedCustomIP(t *testing.T) {
+	const executionID = "policy-dialer-named-pin-test"
+	options := &types.Options{ExecutionId: executionID, ExcludeTargets: []string{"10.0.0.0/8"}}
+	require.NoError(t, protocolstate.Init(options))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	executerOpts := &ExecutorOptions{CustomFastdialer: &fastdialer.Dialer{}, Options: options}
+	pinned := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://pinned.test", CustomIP: "other.test"})
+
+	_, err := executerOpts.CheckDialAddress(pinned, "pinned.test:443")
+	require.ErrorContains(t, err, "is not an IP address")
+}

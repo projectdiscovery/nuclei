@@ -320,8 +320,13 @@ func (e *ExecutorOptions) CheckDialAddress(ctx context.Context, address string) 
 		return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
 	}
 
-	// A target that pins its own address keeps it, once the policy accepts it.
+	// A target that pins its own address keeps it, once the policy accepts it. A
+	// pin that is not an address would be resolved again by the dialer, so the
+	// address that reaches the network would be one the policy never saw.
 	if override := contextargs.ResolveOverride(ctx, host); override != "" {
+		if net.ParseIP(override) == nil {
+			return ctx, fmt.Errorf("the address pinned for %s is not an IP address: %q", host, override)
+		}
 		if !protocolstate.IsHostAllowed(executionID, override) {
 			return ctx, fmt.Errorf("%s is refused by the scan's network policy", override)
 		}
