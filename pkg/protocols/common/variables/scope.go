@@ -108,24 +108,24 @@ func (s *Scope) MarkTemplateIfUnchanged(values map[string]interface{}) *Scope {
 	return s
 }
 
-// overridesVariable reports whether the scope supplies data for a key the
-// variables also declare, which is what replaces a value a static value was
-// worked out from.
-func (s *Scope) overridesVariable(variables *Variable) bool {
+// overriddenVariableKeys returns the keys the variables declare that the scope
+// supplies as data.
+func (s *Scope) overriddenVariableKeys(variables *Variable) map[string]struct{} {
 	if s == nil {
-		return false
+		return nil
 	}
 
+	overridden := make(map[string]struct{})
 	for key, value := range s.values {
 		if value.kind != scopeValueData {
 			continue
 		}
 		if _, ok := variables.Get(key); ok {
-			return true
+			overridden[key] = struct{}{}
 		}
 	}
 
-	return false
+	return overridden
 }
 
 // Values returns a plain value map for render evaluation.

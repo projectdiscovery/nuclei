@@ -104,6 +104,48 @@ variables:
 	require.Equal(t, "false", got["flag"])
 }
 
+// TestStaticValuesOnlyDropThoseReadingOverriddenVariable covers an overridden
+// variable: static values that read it, directly or through another variable,
+// are evaluated again while unrelated static values keep their decoded value.
+func TestStaticValuesOnlyDropThoseReadingOverriddenVariable(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  scheme: "https"
+  base: "{{scheme}}://api.example.com"
+  label: "{{base}}/label"
+  fixed: "constant"
+  fixed_label: "{{fixed}}-label"
+  target: "{{Host}}/api"
+`)
+
+	require.Equal(t, map[string]interface{}{
+		"scheme":      "https",
+		"base":        "https://api.example.com",
+		"label":       "https://api.example.com/label",
+		"fixed":       "constant",
+		"fixed_label": "constant-label",
+	}, variables.staticValues)
+
+	scope := NewScope().AddData(map[string]interface{}{
+		"scheme": "http",
+		"Host":   "one.example",
+	})
+	require.Equal(t, map[string]interface{}{
+		"scheme":      "https",
+		"fixed":       "constant",
+		"fixed_label": "constant-label",
+	}, variables.keptStaticValues(scope.overriddenVariableKeys(variables)), "only static values reading the override are dropped")
+
+	got := variables.EvaluateScope(scope).Values
+
+	require.Equal(t, "http", got["scheme"])
+	require.Equal(t, "http://api.example.com", got["base"], "a value reading the overridden variable must change")
+	require.Equal(t, "http://api.example.com/label", got["label"], "a value reading it through another variable must change")
+	require.Equal(t, "constant", got["fixed"], "an unrelated static value must stay")
+	require.Equal(t, "constant-label", got["fixed_label"], "an unrelated static value read through another variable must stay")
+	require.Equal(t, "one.example/api", got["target"])
+}
+
 func BenchmarkEvaluateLazyTemplate(b *testing.B) {
 	variables := decodeVariables(b, `
 variables:

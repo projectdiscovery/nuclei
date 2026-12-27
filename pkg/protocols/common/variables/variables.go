@@ -37,7 +37,11 @@ type Variable struct {
 	// scan. They are evaluated once, when the template is decoded, and reused
 	// for every request. A variable that reads a runtime value, directly or
 	// through another variable, is left out and evaluated per request.
-	staticValues                    map[string]interface{} `yaml:"-" json:"-"`
+	staticValues map[string]interface{} `yaml:"-" json:"-"`
+	// readNames holds the names each variable value reads as written, before
+	// eager decoding replaces them, so an evaluation can drop only the static
+	// values whose inputs the scope replaces.
+	readNames                       map[string][]string `yaml:"-" json:"-"`
 	utils.InsertionOrderedStringMap `yaml:"-" json:"-"`
 }
 
@@ -70,6 +74,7 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	// a variable written after it would keep the marker instead of the value.
 	variables.evalOrder = variables.orderByReference()
 	variables.staticValues = variables.evaluateStatic()
+	variables.readNames = variables.collectReadNames()
 
 	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
@@ -98,6 +103,7 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	// a variable written after it would keep the marker instead of the value.
 	variables.evalOrder = variables.orderByReference()
 	variables.staticValues = variables.evaluateStatic()
+	variables.readNames = variables.collectReadNames()
 
 	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
@@ -176,12 +182,12 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	combined := scope.clone()
 
 	// A static value was worked out from the template's own values. When the
-	// scope supplies data for a variable, anything that read that variable was
-	// worked out from a value the request replaces, so the static values are not
-	// used for this evaluation.
-	staticValues := variables.staticValues
-	if len(staticValues) > 0 && scope.overridesVariable(variables) {
-		staticValues = nil
+	// scope supplies data for a variable, a value that read that variable,
+	// directly or through another variable, was worked out from a value the
+	// request replaces, so only those static values are not used.
+	var staticValues map[string]interface{}
+	if len(variables.staticValues) > 0 {
+		staticValues = variables.keptStaticValues(scope.overriddenVariableKeys(variables))
 	}
 
 	variables.ForEachInOrder(func(key string, value interface{}) {
@@ -240,6 +246,13 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 		clone.staticValues[key] = cloneValue(key, value)
 	}
 
+	if variables.readNames != nil {
+		clone.readNames = make(map[string][]string, len(variables.readNames))
+		for key, names := range variables.readNames {
+			clone.readNames[key] = append([]string(nil), names...)
+		}
+	}
+
 	return clone
 }
 
@@ -260,6 +273,7 @@ func (variables *Variable) Set(key string, value interface{}) {
 	// variable the value it replaces did not read.
 	variables.staticValues = nil
 	variables.evalOrder = variables.orderByReference()
+	variables.readNames = variables.collectReadNames()
 }
 
 // setDecoded stores a value the template itself was decoded with. The static
@@ -292,11 +306,11 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 	templateValues := make(map[string]interface{}, variables.Len())
 	combined := scope.clone()
 
-	// A static value was worked out from the template's own values, so it is not
-	// used when the scope supplies data for a variable it may have read.
-	staticValues := variables.staticValues
-	if len(staticValues) > 0 && scope.overridesVariable(variables) {
-		staticValues = nil
+	// A static value was worked out from the template's own values, so only the
+	// values that read a variable the scope supplies data for are not used.
+	var staticValues map[string]interface{}
+	if len(variables.staticValues) > 0 {
+		staticValues = variables.keptStaticValues(scope.overriddenVariableKeys(variables))
 	}
 
 	var interactURLs []string
@@ -513,6 +527,117 @@ func (variables *Variable) evaluateStatic() map[string]interface{} {
 	}
 
 	return static
+}
+
+// keptStaticValues returns the static values whose inputs the scope does not
+// replace. A static value that reads an overridden variable, directly or
+// through another variable, is left out so it is evaluated again.
+func (variables *Variable) keptStaticValues(overridden map[string]struct{}) map[string]interface{} {
+	if len(variables.staticValues) == 0 {
+		return nil
+	}
+
+	if len(overridden) == 0 {
+		return variables.staticValues
+	}
+
+	dirty := variables.dirtyFromData(overridden)
+	kept := make(map[string]interface{}, len(variables.staticValues))
+	for key, value := range variables.staticValues {
+		if !dirty[key] {
+			kept[key] = value
+		}
+	}
+
+	return kept
+}
+
+// dirtyFromData reports which variables read, directly or through another
+// variable, a key the scope supplies as data.
+func (variables *Variable) dirtyFromData(data map[string]struct{}) map[string]bool {
+	dirty := make(map[string]bool, variables.Len())
+	if len(data) == 0 {
+		return dirty
+	}
+
+	references := variables.valueReferences()
+	for changed := true; changed; {
+		changed = false
+
+		for key, names := range references {
+			if dirty[key] {
+				continue
+			}
+
+			for _, name := range names {
+				if _, ok := data[name]; ok || dirty[name] {
+					dirty[key] = true
+					changed = true
+
+					break
+				}
+			}
+		}
+	}
+
+	return dirty
+}
+
+// valueReferences returns the names each variable value reads as written.
+func (variables *Variable) valueReferences() map[string][]string {
+	if variables.readNames != nil {
+		return variables.readNames
+	}
+
+	return variables.collectReadNames()
+}
+
+// collectReadNames records the names each variable value reads as written.
+func (variables *Variable) collectReadNames() map[string][]string {
+	names := make([]string, 0, variables.Len())
+	values := make(map[string]string, variables.Len())
+
+	variables.ForEach(func(key string, value interface{}) {
+		names = append(names, key)
+		if isDataValue(value) {
+			values[key] = renderableText(value)
+
+			return
+		}
+
+		values[key] = types.ToString(value)
+	})
+
+	declared := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		declared[name] = struct{}{}
+	}
+
+	references := make(map[string][]string, len(names))
+	for _, name := range names {
+		seen := make(map[string]struct{})
+		var reads []string
+
+		for _, ref := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			reads = append(reads, ref)
+		}
+
+		for _, ref := range expressions.ReferencedNamesForValue(values[name], declared, name) {
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			reads = append(reads, ref)
+		}
+
+		references[name] = reads
+	}
+
+	return references
 }
 
 // runtimeDependent reports, for each variable, whether its value reads anything
