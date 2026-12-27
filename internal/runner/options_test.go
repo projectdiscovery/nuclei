@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,4 +110,110 @@ func TestValidateOptionsAutoTech(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{AutoTech: true}))
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, AutomaticScan: true}), "-automatic-scan")
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, Resume: "resume.cfg"}), "-resume")
+}
+
+// TestValidateOptionsInteractshFeed checks that feed mode needs all three of
+// its flags and rejects the flags that pick or disable an interactsh server.
+func TestValidateOptionsInteractshFeed(t *testing.T) {
+	feedPath := filepath.Join(t.TempDir(), "feed.jsonl")
+	require.NoError(t, os.WriteFile(feedPath, nil, 0o600))
+	feed := func() *types.Options {
+		return &types.Options{
+			InteractshCorrelationID: "c0ffee00c0ffee00c0ff",
+			InteractshDomain:        "oob.example",
+			InteractshFeed:          feedPath,
+		}
+	}
+	require.NoError(t, ValidateOptions(feed()))
+
+	for name, clear := range map[string]func(*types.Options){
+		"correlation id": func(o *types.Options) { o.InteractshCorrelationID = "" },
+		"domain":         func(o *types.Options) { o.InteractshDomain = "" },
+		"feed":           func(o *types.Options) { o.InteractshFeed = "" },
+	} {
+		options := feed()
+		clear(options)
+		require.ErrorContains(t, ValidateOptions(options), "must be set together", "without the %s", name)
+	}
+
+	options := feed()
+	options.NoInteractsh = true
+	require.ErrorContains(t, ValidateOptions(options), "-no-interactsh")
+
+	options = feed()
+	options.InteractshURL = "https://oast.example"
+	require.ErrorContains(t, ValidateOptions(options), "-interactsh-server")
+
+	options = feed()
+	options.InteractshToken = "token"
+	require.ErrorContains(t, ValidateOptions(options), "-interactsh-token")
+
+	options = feed()
+	options.InteractshCorrelationID = "not-an-id"
+	require.ErrorContains(t, ValidateOptions(options), "-interactsh-correlation-id must be")
+
+	options = feed()
+	options.InteractshDomain = "https://oob.example"
+	require.ErrorContains(t, ValidateOptions(options), "-interactsh-domain must be")
+
+	options = feed()
+	options.InteractshFeed = filepath.Join(t.TempDir(), "missing.jsonl")
+	require.ErrorContains(t, ValidateOptions(options), "could not open interactsh feed", "a mistyped path stops the run at startup")
+
+	options = feed()
+	options.InteractshFeed = t.TempDir()
+	require.ErrorContains(t, ValidateOptions(options), "is not a regular file", "a directory is rejected")
+
+	// Server flags alone are untouched by feed validation.
+	require.NoError(t, ValidateOptions(&types.Options{InteractshURL: "https://oast.example", InteractshToken: "token"}))
+	require.NoError(t, ValidateOptions(&types.Options{NoInteractsh: true}))
+}
+
+// TestLoadReportingOptionsRejectsAnUnknownKey guards a misspelled key in a
+// reporting config: it used to be dropped, so the exporter the user meant to
+// configure was never set up and nothing said so.
+func TestLoadReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	_, err := LoadReportingOptionsFromBytes([]byte("markdow:\n  directory: out\n"))
+	require.ErrorContains(t, err, "markdow")
+
+	options, err := LoadReportingOptionsFromBytes([]byte("markdown:\n  directory: out\n"))
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
+}
+
+// TestCreateReportingOptionsRejectsAnUnknownKey guards the CLI path, which decodes
+// the file in createReportingOptions rather than through
+// LoadReportingOptionsFromBytes: a regression there would bring back #9233 with
+// every other test green.
+func TestCreateReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("markdow:\n  directory: out\n"), 0o600))
+
+	_, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.ErrorContains(t, err, "markdow")
+
+	// a known key still loads through the same call
+	require.NoError(t, os.WriteFile(path, []byte("markdown:\n  directory: out\n"), 0o600))
+	options, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
+}
+
+// TestValidateInteractshCacheOptionsRefusesNegatives guards the command-line
+// path: interactsh.New refuses a negative cache value, but the runner only stops
+// on that error in feed mode, so without this check the run continued with no
+// interactsh client and skipped every out-of-band template, exit code 0.
+func TestValidateInteractshCacheOptionsRefusesNegatives(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{}))
+
+	err := ValidateOptions(&types.Options{InteractionsCacheSize: -1})
+	require.ErrorContains(t, err, "-interactions-cache-size cannot be negative")
+
+	err = ValidateOptions(&types.Options{InteractionsEviction: -1})
+	require.ErrorContains(t, err, "-interactions-eviction cannot be negative")
+
+	err = ValidateOptions(&types.Options{InteractionsPollDuration: -1})
+	require.ErrorContains(t, err, "-interactions-poll-duration cannot be negative")
 }

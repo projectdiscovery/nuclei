@@ -2,7 +2,6 @@ package yaml
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -113,9 +112,7 @@ func (d *Decoder) Decode(v interface{}) error {
 	if err := d.decoder.Decode(&node); err != nil {
 		return err
 	}
-	if err := normalizeDupMappingKeys(&node); err != nil {
-		return err
-	}
+	normalizeDupMappingKeys(&node)
 	if err := node.Decode(v); err != nil {
 		return err
 	}
@@ -156,9 +153,78 @@ func (m *MapSlice) UnmarshalYAML(node *Node) error {
 
 // DecodeAndValidate is a wrapper for yaml Decode adding struct validation
 func DecodeAndValidate(r io.Reader, v interface{}) error {
-	if err := NewDecoder(r).Decode(v); err != nil {
+	return decodeAndValidate(NewDecoder(r), v)
+}
+
+// isRepeatedKeyError reports whether a decode failed because the document
+// defines the same mapping key twice, which is the one error the normalized
+// decode resolves.
+func isRepeatedKeyError(err error) bool {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		return false
+	}
+	for _, message := range typeErr.Errors {
+		if strings.Contains(message, "already defined at line") {
+			return true
+		}
+	}
+	return false
+}
+
+// DecodeAndValidateStrict is DecodeAndValidate for a file the user writes by
+// hand: a key the struct does not know is reported instead of being dropped, so
+// a misspelled option cannot leave the file silently half applied. The decoded
+// document is validated on either path.
+func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
+	// The document is decoded as it was written, so an unknown field is reported
+	// on the line the user wrote it and an alias keeps the target it names. Only a
+	// document that repeats a key is decoded again from normalized text, because
+	// yaml.v3 refuses the duplicate before KnownFields can say anything about it.
+	raw, err := io.ReadAll(r)
+	if err != nil {
 		return err
 	}
+	direct := NewDecoder(bytes.NewReader(raw))
+	direct.SetStrict(true)
+	if err := direct.Decode(v); err == nil {
+		return validateStruct(v)
+	} else if !isRepeatedKeyError(err) {
+		return err
+	}
+
+	// A repeated key is not an unknown one, and a config file that repeats one has
+	// always resolved to the last value, as the lax path does.
+	var node yaml.Node
+	if err := yaml.NewDecoder(bytes.NewReader(raw)).Decode(&node); err != nil {
+		return err
+	}
+	normalizeDupMappingKeys(&node)
+
+	var normalized bytes.Buffer
+	encoder := yaml.NewEncoder(&normalized)
+	if err := encoder.Encode(&node); err != nil {
+		return err
+	}
+	if err := encoder.Close(); err != nil {
+		return err
+	}
+
+	decoder := NewDecoder(&normalized)
+	decoder.SetStrict(true)
+	return decodeAndValidate(decoder, v)
+}
+
+func decodeAndValidate(decoder *Decoder, v interface{}) error {
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	return validateStruct(v)
+}
+
+// validateStruct runs the struct validation a strict decode applies once the
+// document has been read, whichever path read it.
+func validateStruct(v interface{}) error {
 	if validate == nil {
 		validate = validator.New()
 	}
@@ -176,24 +242,20 @@ func DecodeAndValidate(r io.Reader, v interface{}) error {
 	return nil
 }
 
-func normalizeDupMappingKeys(node *yaml.Node) error {
+func normalizeDupMappingKeys(node *yaml.Node) {
 	node = unwrapDoc(node)
 	if node == nil {
-		return nil
+		return
 	}
 
 	switch node.Kind {
 	case yaml.DocumentNode:
 		for _, child := range node.Content {
-			if err := normalizeDupMappingKeys(child); err != nil {
-				return err
-			}
+			normalizeDupMappingKeys(child)
 		}
 	case yaml.SequenceNode:
 		for _, child := range node.Content {
-			if err := normalizeDupMappingKeys(child); err != nil {
-				return err
-			}
+			normalizeDupMappingKeys(child)
 		}
 	case yaml.MappingNode:
 		type pair struct {
@@ -205,23 +267,10 @@ func normalizeDupMappingKeys(node *yaml.Node) error {
 		for i := 0; i < len(node.Content); i += 2 {
 			key := node.Content[i]
 			value := node.Content[i+1]
-			if err := normalizeDupMappingKeys(value); err != nil {
-				return err
-			}
+			normalizeDupMappingKeys(value)
 
 			identity := mappingKeyIdentity(key)
 			if existing, ok := indexes[identity]; ok {
-				// The same key written twice is the duplicate yaml.v2 accepted:
-				// the last value wins. A key written twice with two types is a
-				// different thing - 1 and "1" are two keys in YAML, and the
-				// document cannot be decoded with both - so it is reported
-				// instead of one of the two values disappearing.
-				if previous := pairs[existing].key; previous.Tag != key.Tag {
-					return fmt.Errorf(
-						"line %d: mapping key %q is written twice with different types (%s at line %d, %s at line %d)",
-						key.Line, key.Value, shortTag(previous.Tag), previous.Line, shortTag(key.Tag), key.Line,
-					)
-				}
 				pairs[existing].value = value
 				continue
 			}
@@ -234,26 +283,13 @@ func normalizeDupMappingKeys(node *yaml.Node) error {
 			node.Content = append(node.Content, item.key, item.value)
 		}
 	}
-	return nil
-}
-
-// shortTag trims the "!!" prefix the resolved YAML tags carry so a message names
-// the type the author wrote (string, int, bool) rather than the tag syntax.
-func shortTag(tag string) string {
-	switch tag {
-	case "!!str":
-		return "string"
-	case "!!null":
-		return "null"
-	}
-	return strings.TrimPrefix(tag, "!!")
 }
 
 func mappingKeyIdentity(node *yaml.Node) string {
 	if node == nil {
 		return ""
 	}
-	return string(rune(node.Kind)) + "\x00" + node.Value
+	return string(rune(node.Kind)) + "\x00" + node.Tag + "\x00" + node.Value
 }
 
 func unwrapDoc(node *yaml.Node) *yaml.Node {

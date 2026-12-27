@@ -2,6 +2,7 @@ package interactsh
 
 import (
 	"fmt"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,7 +89,7 @@ func TestProcessInteractionRoutesResultToRequestWriter(t *testing.T) {
 		RawRequest:    "request",
 		RawResponse:   "response",
 		RemoteAddress: "127.0.0.1",
-	}, data)
+	}, data, true)
 
 	require.True(t, matched)
 	require.Equal(t, 1, requestWriter.ResultCount())
@@ -123,7 +125,7 @@ func TestProcessInteractionWithFrequencyTrackerAndNonFuzzRequest(t *testing.T) {
 		},
 	}
 
-	matched := client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data)
+	matched := client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data, true)
 
 	require.True(t, matched)
 	require.Equal(t, 1, resultWriter.ResultCount())
@@ -345,7 +347,7 @@ func TestProcessInteractionForRequestConcurrentEventUpdate(t *testing.T) {
 		RawRequest:    "request",
 		RawResponse:   "response",
 		RemoteAddress: "127.0.0.1",
-	}, requestData)
+	}, requestData, true)
 	writerWG.Wait()
 
 	require.False(t, matched)
@@ -413,4 +415,311 @@ func TestNotifyInteractionSkipsUnmatched(t *testing.T) {
 	if got != request {
 		t.Fatal("callback did not receive the matched request")
 	}
+}
+
+// An interaction can reach the poller before the request that used its URL is
+// registered: a server answers a DNS callback while the request that carries
+// the URL is still in flight. RequestEvent drains that interaction, but the URL
+// still has to stay registered, or every interaction that follows it is
+// buffered with nothing left to read it.
+func TestRequestEventKeepsTheURLAfterDrainingAnEarlyInteraction(t *testing.T) {
+	options := DefaultOptions(nil, nil, nil)
+	options.PollDuration = time.Millisecond
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	// the poller buffers an interaction for an id that no request registered
+	early := &serverint.Interaction{UniqueID: "early", Protocol: "dns"}
+	require.NoError(t, client.interactions.SetWithExpire("early", []*serverint.Interaction{early}, time.Minute))
+
+	client.RequestEvent([]string{"early.oast.test"}, newTestRequestData())
+
+	require.ElementsMatch(t, []string{"early"}, client.requests.Keys(false),
+		"a URL whose first interaction arrived before it was registered must still be registered, or the interactions that follow it are buffered and never correlated")
+	require.True(t, client.interactions.Has("early"),
+		"an unmatched buffered interaction must stay queued: a request registered again with more of its response has to be able to match it")
+}
+
+// A callback that reaches a registered request and does not match it must stay
+// queued, the same way one that arrives before any registration is. The URL is
+// registered again for each request of a template whose condition spans several
+// of them, and a callback the first of those cannot match is what the second is
+// waiting for.
+func TestUnmatchedLiveInteractionStaysBuffered(t *testing.T) {
+	client, err := New(DefaultOptions(nil, nil, nil))
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	client.RequestEvent([]string{"live.oast.test"}, newTestRequestData())
+	require.True(t, client.requests.Has("live"), "the URL is registered")
+
+	client.handleInteraction(&serverint.Interaction{UniqueID: "live", Protocol: "dns"})
+
+	require.True(t, client.interactions.Has("live"),
+		"a live callback that matched no request is kept for the registration that follows")
+}
+
+// A buffered interaction is drained again by every registration of the same URL.
+// Counting its failure each time would push a fuzzing parameter toward the
+// threshold once per registration, so a replayed callback does not count.
+func TestReplayedInteractionDoesNotCountAFuzzFailureAgain(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"smtp"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	options := DefaultOptions(nil, nil, nil)
+	options.FuzzParamsFrequency = frequency.New(10, 1)
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	request, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/?a=1", nil)
+	require.NoError(t, err)
+	data := newTestRequestData()
+	data.Operators = op
+	data.MatchFunc = func(map[string]interface{}, *matchers.Matcher) (bool, []string) { return false, nil }
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} {
+		return nil
+	}
+	data.Parameter = "a"
+	data.Request = request
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "buf", Protocol: "dns"})
+
+	client.RequestEvent([]string{"buf.oast.test"}, data)
+	client.RequestEvent([]string{"buf.oast.test"}, data)
+
+	require.False(t, options.FuzzParamsFrequency.IsParameterFrequent("a", request.String(), op.TemplateID),
+		"a replayed callback must not count its failure again, once per registration")
+}
+
+// A URL can hold several buffered callbacks. When one of them matches, only that
+// one is done: an earlier callback that matched nothing is still what a later
+// registration of the same URL waits for.
+func TestALiveMatchKeepsTheOtherBufferedInteractions(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	client, err := New(DefaultOptions(nil, nil, nil))
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	data := newTestRequestData()
+	data.Operators = op
+	// only the dns callback matches, the http one before it does not
+	data.MatchFunc = func(event map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+		return event["interactsh_protocol"] == "dns", nil
+	}
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} {
+		return nil
+	}
+	data.MakeResultFunc = func(*output.InternalWrappedEvent) []*output.ResultEvent { return nil }
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "multi", Protocol: "http"})
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "multi", Protocol: "dns"})
+
+	client.RequestEvent([]string{"multi.oast.test"}, data)
+
+	interactions, err := client.interactions.Get("multi")
+	require.NoError(t, err)
+	require.Len(t, interactions, 1, "only the callback that matched is done")
+	require.Equal(t, "http", interactions[0].Protocol, "the callback that matched nothing is still queued")
+}
+
+// A buffered interaction that matches during replay is handled, but the URL
+// still has to be registered: later interactions for the same URL, like an HTTP
+// callback that follows an early DNS one, are correlated with this request.
+func TestRequestEventKeepsTheURLAfterMatchedEarlyInteraction(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	client, err := New(DefaultOptions(nil, nil, nil))
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	data := newTestRequestData()
+	data.Operators = op
+	data.MatchFunc = func(event map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+		return event["interactsh_protocol"] == "dns", nil
+	}
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil }
+	data.MakeResultFunc = func(*output.InternalWrappedEvent) []*output.ResultEvent { return nil }
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "matched", Protocol: "dns"})
+
+	client.RequestEvent([]string{"matched.oast.test"}, data)
+
+	require.True(t, client.requests.Has("matched"),
+		"a URL whose early interaction matched must still be registered for the interactions that follow")
+	require.False(t, client.interactions.Has("matched"),
+		"the callback that matched is consumed")
+}
+
+// A callback that reaches the poller while a buffered replay is running is
+// appended to the same buffer. The replay must not overwrite it with its stale
+// snapshot when it drops the callback that matched.
+func TestBufferedReplayKeepsConcurrentCallback(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	client, err := New(DefaultOptions(nil, nil, nil))
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	data := newTestRequestData()
+	data.Operators = op
+	data.MatchFunc = func(event map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+		if event["interactsh_protocol"] == "dns" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return event["interactsh_protocol"] == "dns", nil
+	}
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil }
+	data.MakeResultFunc = func(*output.InternalWrappedEvent) []*output.ResultEvent { return nil }
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "race", Protocol: "dns"})
+	done := make(chan struct{})
+	go func() {
+		client.RequestEvent([]string{"race.oast.test"}, data)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("buffered replay did not start")
+	}
+	client.handleInteraction(&serverint.Interaction{UniqueID: "race", Protocol: "http"})
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("buffered replay did not finish")
+	}
+
+	interactions, err := client.interactions.Get("race")
+	require.NoError(t, err, "the callback buffered during replay must survive")
+	require.Len(t, interactions, 1)
+	require.Equal(t, "http", interactions[0].Protocol)
+}
+
+// Remaining buffered callbacks keep the buffer's 60 second lifetime instead of
+// the request registration eviction, which can be much shorter or longer.
+func TestRemainingBufferedInteractionUsesBufferTTL(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	options := DefaultOptions(nil, nil, nil)
+	options.Eviction = time.Millisecond
+	options.PollDuration = time.Millisecond
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	data := newTestRequestData()
+	data.Operators = op
+	data.MatchFunc = func(event map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+		return event["interactsh_protocol"] == "dns", nil
+	}
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil }
+	data.MakeResultFunc = func(*output.InternalWrappedEvent) []*output.ResultEvent { return nil }
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "multi", Protocol: "http"})
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "multi", Protocol: "dns"})
+	client.RequestEvent([]string{"multi.oast.test"}, data)
+
+	time.Sleep(20 * time.Millisecond)
+	interactions, err := client.interactions.Get("multi")
+	require.NoError(t, err, "the remaining callback must not expire with the request eviction")
+	require.Len(t, interactions, 1)
+	require.Equal(t, "http", interactions[0].Protocol)
+}
+
+// A closed execution rejects the registration on the buffered drain path too.
+func TestClosedRequestScopeRejectsRegistrationAfterBufferedDrain(t *testing.T) {
+	options := DefaultOptions(nil, nil, nil)
+	options.CooldownPeriod = 0
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	scope := client.NewRequestScope()
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "closed", Protocol: "dns"})
+	scope.Close()
+
+	data := newTestRequestData()
+	data.Scope = scope
+	client.RequestEvent([]string{"closed.oast.test"}, data)
+
+	require.False(t, client.requests.Has("closed"))
+}
+
+// A live unmatched callback still counts as a fuzzing failure, while its later
+// replay does not count it again.
+func TestLiveUnmatchedInteractionMarksFuzzFailure(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"smtp"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	options := DefaultOptions(nil, nil, nil)
+	options.FuzzParamsFrequency = frequency.New(10, 1)
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	request, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/?a=1", nil)
+	require.NoError(t, err)
+	data := newTestRequestData()
+	data.Operators = op
+	data.MatchFunc = func(map[string]interface{}, *matchers.Matcher) (bool, []string) { return false, nil }
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil }
+	data.Parameter = "a"
+	data.Request = request
+
+	client.RequestEvent([]string{"live.oast.test"}, data)
+	client.handleInteraction(&serverint.Interaction{UniqueID: "live", Protocol: "dns"})
+
+	require.True(t, options.FuzzParamsFrequency.IsParameterFrequent("a", request.String(), op.TemplateID),
+		"a live unmatched callback must count as a fuzzing failure")
 }

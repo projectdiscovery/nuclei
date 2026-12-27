@@ -157,7 +157,8 @@ func (t *connTrackingTransport) RoundTrip(req *http.Request) (*http.Response, er
 	// A tracked connection is not a *tls.Conn, and that is the only type
 	// net/http reads handshake metadata from, so it leaves resp.TLS nil over
 	// HTTPS. Restore it from the connection that served this exchange, which
-	// is what enrichEventWithTLSMetadata and the DSL fields depend on.
+	// is what enrichEventWithTLSMetadata and the DSL fields depend on, and do
+	// it before the 3xx below is copied so the kept copy carries it too.
 	if err == nil && resp != nil && resp.TLS == nil {
 		if tracked := used.Load(); tracked != nil {
 			if state, ok := tracked.tlsState(); ok {
@@ -165,6 +166,10 @@ func (t *connTrackingTransport) RoundTrip(req *http.Request) (*http.Response, er
 			}
 		}
 	}
+	// A redirect whose Location the client cannot parse comes back to the caller
+	// as an error with no response, so the 3xx the server sent is kept here for
+	// the caller to report instead (#9203).
+	resp = captureUnresolvableRedirect(req, resp)
 	return resp, err
 }
 
@@ -675,7 +680,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 				return nil
 			}
 		}
-		client.CheckRetry = retryablehttp.HostSprayRetryPolicy()
+		client.CheckRetry = stopRetryOnHeldRedirect(retryablehttp.HostSprayRetryPolicy())
 		return client, nil
 	}
 
@@ -879,8 +884,40 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 	}
 }
 
+// stopRetryOnHeldRedirect keeps a resend from being made for a request whose
+// redirect the client could not resolve. That response is already held for the
+// caller, so the resend cannot change the outcome: without this the payload goes
+// out again, the backoff before it is spent, and a duration matcher reads the
+// time the retries took rather than the exchange that produced the response.
+func stopRetryOnHeldRedirect(policy retryablehttp.CheckRetry) retryablehttp.CheckRetry {
+	return func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		if HasRedirectFallback(ctx) {
+			return false, nil
+		}
+		return policy(ctx, resp, err)
+	}
+}
+
+// isUsableRedirectTarget reports whether the next hop of a redirect can be
+// requested at all. A Location that resolves to a URL with no host, or with a
+// scheme the client cannot speak, is a hop that would fail in the transport,
+// and failing there drops the response that carried the redirect.
+func isUsableRedirectTarget(target *url.URL) bool {
+	if target == nil || target.Hostname() == "" {
+		return false
+	}
+	return target.Scheme == "http" || target.Scheme == "https"
+}
+
 func makeCheckRedirectPolicyFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
 	return func(req *http.Request, via []*http.Request) error {
+		// The redirect is reported as the response it is rather than followed:
+		// the 3xx, with its Location header, still reaches matchers and
+		// extractors, instead of the exchange failing with an error that carries
+		// no response at all (#9203).
+		if !isUsableRedirectTarget(req.URL) {
+			return http.ErrUseLastResponse
+		}
 		switch redirectType {
 		case DontFollowRedirect:
 			return http.ErrUseLastResponse
@@ -969,7 +1006,12 @@ func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int)
 			return fmt.Errorf("%w: %w", ErrRebuildURL, err)
 		}
 
-		req.URL = parsed.URL
+		// The parser reads a single-label host such as "intranet" as a scheme,
+		// so the rebuilt URL has no host and the hop could not be requested.
+		// Keeping the original URL is what lets that redirect be followed.
+		if parsed.Host != "" || req.URL.Host == "" {
+			req.URL = parsed.URL
+		}
 	}
 
 	return nil
