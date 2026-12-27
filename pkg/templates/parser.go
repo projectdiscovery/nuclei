@@ -269,6 +269,10 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, cache
 
 	data := sourceData
 	cacheSource := true
+	// set when the file as written carries an include directive: the parsed
+	// template then describes content the file does not hold, so a cache keyed on
+	// the file, such as the metadata index, cannot store it
+	carriesDirective := false
 
 	// For local YAML files, check if preprocessing is needed.
 	if fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML {
@@ -277,11 +281,19 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, cache
 			return nil, err
 		}
 
-		// A directive whose file was missing is left in place by preprocessing,
-		// so the bytes match while the parse still depends on a file that may
-		// appear later. Those bytes cannot answer for the parse: the entry is
-		// read again instead.
-		cacheSource = bytes.Equal(data, sourceData) && !yamlutil.HasIncludes(sourceData)
+		// A directive whose file was missing is left in place by preprocessing, so
+		// the bytes match while the parse still depends on a file that may appear
+		// later. Those bytes cannot answer for the parse: the entry is read again
+		// instead. A source that carries a directive is never cached, and the next
+		// parse expands it again.
+		carriesDirective = yamlutil.HasIncludes(sourceData)
+		cacheSource = bytes.Equal(data, sourceData) && !carriesDirective
+	} else if config.GetTemplateFormatFromExt(templatePath) == config.YAML && yamlutil.HasIncludes(data) {
+		// A template that is not a local file is never preprocessed: a directive names
+		// a file beside the template, and a URL has no directory to resolve it against.
+		// Left alone the directive is a comment, and the template loads without the
+		// payloads or matchers it asked for, so it is refused instead.
+		return nil, fmt.Errorf("template %s is not a local file, so its include directive cannot be expanded", templatePath)
 	}
 
 	template := &Template{}
@@ -307,11 +319,26 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, cache
 		return nil, err
 	}
 
+	// set after the decode: unmarshalling the source into the template resets the
+	// value, so it is written once the template holds the parsed file
+	template.ExpandedIncludes = carriesDirective
+
 	if !cache {
 		return template, nil
 	}
 
-	if cacheSource {
+	// A source whose directives are expanded is not settled: the next parse
+	// expands it again, so neither the raw bytes nor the template are cached, and
+	// metadata read from an include that has since changed cannot come back from
+	// here. A source that is not a local YAML file keeps its directives as
+	// comments, so it is cached as before.
+	expandsIncludes := yamlutil.HasIncludes(sourceData) &&
+		fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML
+	if expandsIncludes {
+		// a listing of the templates has to find this one, so it is stored; a
+		// parse does not get it back, so the directive is expanded again
+		p.parsedTemplatesCache.StoreUnsettledForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
+	} else if cacheSource {
 		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
 	} else {
 		// The parse came from data the source was expanded into, so these bytes

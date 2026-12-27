@@ -282,7 +282,39 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		sourceBytes = data
 		sourceDigest = sha256.Sum256(data)
 
+		// a local template is expanded before it is decoded, because a file
+		// include cannot be resolved at scan time. The bytes of the file as
+		// written are what the signature covers, so an include cannot carry
+		// unsigned content past the check.
+		asWritten := data
+		data, err = preprocessTemplateIncludes(data, filePath)
+		if err != nil {
+			return nil, err
+		}
+		// a template that is signed cannot be verified once an include has
+		// changed its content: the included file is not part of the bytes that
+		// were signed. Saying so is better than the verification failure that
+		// reads like a corrupted file.
+		expanded := !bytes.Equal(data, asWritten)
+		if expanded {
+			if len(signer.TrailingSignature(asWritten)) > 0 {
+				return nil, errkit.Newf("template %s is signed and carries include directives: the included content is not part of the signed bytes, so the template cannot be verified", filePath)
+			}
+		}
+
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options, false)
+		carriesDirective := expanded || yaml.HasIncludes(asWritten)
+		if template != nil {
+			template.ExpandedIncludes = carriesDirective
+		}
+		if carriesDirective {
+			// the cache is keyed on the modification time of the file alone, so
+			// a cached expanded template would keep serving the previous include
+			// after the included file changed, and a directive whose target did
+			// not exist yet leaves the bytes unchanged: a template that carries
+			// a directive is rebuilt on every parse instead.
+			cacheableTemplate = nil
+		}
 	}
 
 	if err != nil {
@@ -891,6 +923,22 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 
 	template, _, err := parseTemplateFromData(data, preprocessor, options, true)
 	return template, err
+}
+
+// preprocessTemplateIncludes expands the include directives of a local template
+// file, and the expanded bytes are what the template is parsed and verified
+// from. A signed template that carries an include therefore fails verification:
+// the digest covers the file as written, and an included file is not signed with
+// it, so trusting the expanded template would grant verified status to content
+// that was never signed.
+//
+// A template that arrives as data from a reader or a remote snapshot has no path
+// to resolve a directive against, and its directives stay comments.
+func preprocessTemplateIncludes(data []byte, filePath string) ([]byte, error) {
+	if !fileutil.FileExists(filePath) || config.GetTemplateFormatFromExt(filePath) != config.YAML {
+		return data, nil
+	}
+	return yaml.PreProcess(data, filePath)
 }
 
 // parseTemplateFromData parses and compiles template data while also returning
