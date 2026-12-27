@@ -67,8 +67,12 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 // sendToKDCTcp sends a message to the KDC via TCP.
 func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, true)
-	kclient.nj.HandleError(err, "error getting KDCs")
-	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+	if err != nil {
+		return nil, fmt.Errorf("error getting KDCs: %w", err)
+	}
+	if len(kdcs) == 0 {
+		return nil, fmt.Errorf("no KDCs found")
+	}
 
 	executionId := kclient.nj.ExecutionId()
 	dialers := protocolstate.GetDialersWithId(executionId)
@@ -109,8 +113,12 @@ func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 // sendToKDCUdp sends a message to the KDC via UDP.
 func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
 	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, false)
-	kclient.nj.HandleError(err, "error getting KDCs")
-	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+	if err != nil {
+		return nil, fmt.Errorf("error getting KDCs: %w", err)
+	}
+	if len(kdcs) == 0 {
+		return nil, fmt.Errorf("no KDCs found")
+	}
 
 	executionId := kclient.nj.ExecutionId()
 	dialers := protocolstate.GetDialersWithId(executionId)
