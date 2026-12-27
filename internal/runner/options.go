@@ -336,7 +336,7 @@ func validateDASTOptions(options *types.Options) error {
 // *reporting.Options with env-var expansion, matching the CLI's -report-config.
 func LoadReportingOptionsFromBytes(data []byte) (*reporting.Options, error) {
 	reportingOptions := &reporting.Options{}
-	if err := yaml.DecodeAndValidate(bytes.NewReader(data), reportingOptions); err != nil {
+	if err := yaml.DecodeAndValidateStrict(bytes.NewReader(data), reportingOptions); err != nil {
 		return nil, errors.Wrap(err, "could not parse reporting config file")
 	}
 	Walk(reportingOptions, expandEndVars)
@@ -354,7 +354,7 @@ func createReportingOptions(options *types.Options) (*reporting.Options, error) 
 			_ = file.Close()
 		}()
 
-		if err := yaml.DecodeAndValidate(file, reportingOptions); err != nil {
+		if err := yaml.DecodeAndValidateStrict(file, reportingOptions); err != nil {
 			return nil, errors.Wrap(err, "could not parse reporting config file")
 		}
 		Walk(reportingOptions, expandEndVars)
