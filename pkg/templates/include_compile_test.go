@@ -70,3 +70,62 @@ func TestParseRejectsASignedTemplateWithAnInclude(t *testing.T) {
 	require.Contains(t, err.Error(), "carries include directives")
 	require.Contains(t, err.Error(), "cannot be verified")
 }
+
+// TestParseKeepsATemplateThatQuotesTheSignatureMarker guards the signature check
+// from a false positive: a template can quote the marker text in its own content,
+// and only a marker on the last line, carrying a hex digest, means the template
+// is signed. A quoted marker must not turn an ordinary include into a rejection.
+func TestParseKeepsATemplateThatQuotesTheSignatureMarker(t *testing.T) {
+	setup()
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - admin\n"), 0o600))
+
+	templatePath := filepath.Join(dir, "quoted-marker.yaml")
+	source := "id: quoted-marker\ninfo:\n  name: quoted marker\n  author: test\n  severity: info\n  description: |\n    # digest: this line only documents the marker\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{users}}\"\n    payloads:\n      # !include:" + childPath + "\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
+
+	options := executerOpts.Copy()
+	options.Options = executerOpts.Options.Copy()
+	options.Options.NoStrictSyntax = true
+	options.TemplatePath = templatePath
+
+	parsed, err := templates.Parse(templatePath, nil, options)
+	require.NoError(t, err, "a template that quotes the signature marker is not a signed template")
+	require.NotNil(t, parsed)
+	require.NotEmpty(t, parsed.RequestsHTTP)
+	require.Contains(t, parsed.RequestsHTTP[0].Payloads, "users")
+}
+
+// TestParsePicksUpAChangedInclude guards the cache: the compiled template cache
+// is keyed on the modification time of the file it was parsed from, which does
+// not change when an included file changes, so an expanded template must not be
+// cached or the scan keeps running the previous include.
+func TestParsePicksUpAChangedInclude(t *testing.T) {
+	setup()
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - admin\n"), 0o600))
+
+	templatePath := filepath.Join(dir, "changing-include.yaml")
+	source := "id: changing-include\ninfo:\n  name: changing include\n  author: test\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{users}}\"\n    payloads:\n      # !include:" + childPath + "\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
+
+	options := executerOpts.Copy()
+	options.Options = executerOpts.Options.Copy()
+	options.Options.NoStrictSyntax = true
+	options.TemplatePath = templatePath
+
+	first, err := templates.Parse(templatePath, nil, options)
+	require.NoError(t, err)
+	require.Equal(t, []interface{}{"admin"}, first.RequestsHTTP[0].Payloads["users"])
+
+	// only the included file changes; the parent's modification time stays put
+	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - operator\n"), 0o600))
+
+	second, err := templates.Parse(templatePath, nil, options)
+	require.NoError(t, err)
+	require.Equal(t, []interface{}{"operator"}, second.RequestsHTTP[0].Payloads["users"], "the second parse served the previous include from the cache")
+}
