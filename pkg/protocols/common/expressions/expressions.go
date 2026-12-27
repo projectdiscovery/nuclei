@@ -251,6 +251,10 @@ func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]inter
 	return exps
 }
 
+// minScanBudget is the smallest number of bytes the expression scan may read,
+// so a short string of markers is scanned whatever its length.
+const minScanBudget = 4096
+
 // expressionSpan is one expression in template text: data[start:end] is the
 // whole marker and expression is the text between its markers.
 type expressionSpan struct {
@@ -259,9 +263,8 @@ type expressionSpan struct {
 }
 
 // findExpressionSpans finds the expressions in data and where each one sits.
-// For each open marker, it takes the nearest close marker that makes the text
-// between them an expression. When none does, the search resumes right after
-// the open marker.
+// For each open marker, it takes the nearest close marker that can end an
+// expression. When none does, the search resumes right after the open marker.
 func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) []expressionSpan {
 	// An empty open marker would match at every offset without moving it, so the
 	// scan refuses it rather than relying on a cap to end.
@@ -271,9 +274,13 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 
 	var spans []expressionSpan
 
-	// Every pass moves offset past the marker it looked at, whether it found an
-	// expression or not, so the scan ends with the data and a string may hold as
-	// many expressions as it likes.
+	// budget bounds the bytes the scan reads looking for close markers. Text whose
+	// open markers each close a few bytes later costs a few bytes per marker, so
+	// the multiple leaves room for the text between expressions; text that
+	// repeats an open marker and closes it only at the end of the string would
+	// otherwise read the whole suffix once per marker.
+	budget := 4*len(data) + minScanBudget
+
 	for offset := 0; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
 		if openIndex < 0 {
@@ -284,32 +291,67 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		inner := start + len(openMarker)
 		offset = inner
 
-		// A first close search that fails means no close marker sits anywhere after
-		// this open marker, and no later open marker can find one either, so the
-		// scan is over instead of rescanning the suffix once per open marker.
-		closed := false
-		for search := inner; ; {
-			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
-			if closeIndex < 0 {
-				break
-			}
-			closed = true
-
-			search = closeIndex + len(closeMarker)
-			if expression := data[inner:closeIndex]; isExpression(expression, base) {
-				spans = append(spans, expressionSpan{start: start, end: search, expression: expression})
-				offset = search
-
-				break
-			}
+		// Only a close marker outside a quoted string or an open bracket can end
+		// an expression: the engine refuses one inside them, so no candidate that
+		// spans one can parse. Looking no further than that marker and moving on
+		// when its candidate is not an expression keeps a string of plain
+		// placeholders from trying every later close marker in the suffix.
+		closeIndex, scanned := firstUnquotedClose(data, closeMarker, inner)
+		budget -= scanned
+		if closeIndex >= 0 {
+			// the candidate up to that marker is parsed, so its length is work too
+			budget -= closeIndex - inner + 1
 		}
 
-		if !closed {
+		if closeIndex < 0 {
+			// A failed search that found no close marker at all means no later open
+			// marker can find one either, so the scan is over instead of rescanning
+			// the suffix once per open marker.
+			if strings.Index(data[inner:], closeMarker) < 0 {
+				break
+			}
+		} else if expression := data[inner:closeIndex]; isExpression(expression, base) {
+			spans = append(spans, expressionSpan{start: start, end: closeIndex + len(closeMarker), expression: expression})
+			offset = closeIndex + len(closeMarker)
+		}
+
+		if budget < 0 {
 			break
 		}
 	}
 
 	return spans
+}
+
+// firstUnquotedClose returns the offset of the first close marker at or after
+// start that is not inside a quoted string or an open bracket, and the number of
+// bytes read to reach it. A close marker inside either cannot end an expression,
+// so a candidate that ends there cannot parse.
+func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
+	var quote byte
+	depth := 0
+	for i := start; i+len(closeMarker) <= len(data); i++ {
+		switch char := data[i]; {
+		case quote != 0:
+			if char == '\\' {
+				i++
+			} else if char == quote {
+				quote = 0
+			}
+		case char == '\'' || char == '"':
+			quote = char
+		case char == '[' || char == '(':
+			depth++
+		case char == ']' || char == ')':
+			if depth > 0 {
+				depth--
+			}
+		case depth == 0 && strings.HasPrefix(data[i:], closeMarker):
+			return i, i - start + len(closeMarker)
+		}
+	}
+
+	return -1, len(data) - start
 }
 
 func isExpression(data string, base map[string]interface{}) bool {

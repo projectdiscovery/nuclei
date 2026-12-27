@@ -362,3 +362,32 @@ func TestFindExpressionSpansEndsWhenNoCloseMarkerFollows(t *testing.T) {
 	// over, so the scan only ends when no close marker follows at all
 	require.Len(t, findExpressionSpans("{{x {{to_upper('a')}}", marker.ParenthesisOpen, marker.ParenthesisClose, nil), 1)
 }
+
+// TestFindExpressionSpansBoundsTheSearchForAPlainMarker covers text that repeats
+// a plain placeholder, a base key rather than an expression: the candidate at
+// each open marker used to be extended to every later close marker in the
+// suffix, and each of those candidates was parsed, so a body of them cost
+// quadratic work. Only a close marker that can end an expression is looked for
+// now, and the bytes read are budgeted, so the scan stays linear.
+func TestFindExpressionSpansBoundsTheSearchForAPlainMarker(t *testing.T) {
+	base := map[string]any{"token": "value"}
+
+	for _, text := range []string{
+		strings.Repeat("{{token}}", 200000),
+		strings.Repeat("{{ ", 200000) + "}}",
+	} {
+		done := make(chan []expressionSpan, 1)
+		go func() { done <- findExpressionSpans(text, marker.ParenthesisOpen, marker.ParenthesisClose, base) }()
+
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the scan did not finish on %d bytes: a plain marker still tries every later close marker", len(text))
+		}
+	}
+
+	// a quoted close marker is still passed over for the one that ends the call
+	spans := findExpressionSpans(`{{concat('}a}}b}}c}}', 'd')}}`, marker.ParenthesisOpen, marker.ParenthesisClose, nil)
+	require.Len(t, spans, 1)
+	require.Equal(t, `concat('}a}}b}}c}}', 'd')`, spans[0].expression)
+}
