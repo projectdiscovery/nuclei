@@ -35,7 +35,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/httpservice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
@@ -125,7 +127,15 @@ type ExecutorOptions struct {
 	HostErrorsCache hosterrorscache.CacheInterface
 	// HostBackoff paces a host that signals it is being overloaded, so a scan
 	// slows down for it instead of being blocked outright. Nil disables it.
-	HostBackoff *hostbackoff.Governor
+	HostBackoff hostbackoff.Pacer
+	// HTTPService answers whether an input port speaks HTTP, for service placement.
+	HTTPService *httpservice.Cache
+	// HostLimit adapts in-flight requests per endpoint to what it can take.
+	HostLimit *hostlimit.Limiter
+	// StreamLimit bounds concurrent raw connections (network, JS) per endpoint.
+	// It is separate from HostLimit so idle sockets that wait for a banner
+	// never hold the slots HTTP requests need.
+	StreamLimit *hostlimit.Limiter
 	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
 	CatchAll *catchall.Detector
 	// Stop execution once first match is found (Assigned while parsing templates)
@@ -158,8 +168,11 @@ type ExecutorOptions struct {
 	Flow string
 	// IsMultiProtocol is true if template has more than one protocol
 	IsMultiProtocol bool
-	// templateStore is a map which contains template context for each scan  (i.e input * template-id pair)
-	templateCtxStore *mapsutil.SyncLockMap[string, *contextargs.Context]
+	// templateCtxStore holds the template context of every scan. A workflow
+	// step's subtemplates run at the same time and share the options of their
+	// step, so the store is created by whichever of them asks for a template
+	// context first; the pointer publishes it to the others.
+	templateCtxStore atomic.Pointer[mapsutil.SyncLockMap[string, *contextargs.Context]]
 	// JsCompiler is abstracted javascript compiler which adds node modules and provides execution
 	// environment for javascript templates
 	JsCompiler *compiler.Compiler
@@ -247,11 +260,17 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 
 // HostBackoffWait pauses for the delay address has earned with HostBackoff.
 func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) error {
+	if e.HostBackoff == nil {
+		return nil
+	}
 	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
 }
 
 // HostBackoffObserveDial reports a connection attempt to address to HostBackoff.
 func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
+	if e.HostBackoff == nil {
+		return
+	}
 	// a canceled dial is the scan stopping, not the host asking for less traffic
 	if errors.Is(err, context.Canceled) {
 		return
@@ -271,7 +290,12 @@ func (e *ExecutorOptions) GetThreadsForNPayloadRequests(totalRequests int, curre
 
 // CreateTemplateCtxStore creates template context store (which contains templateCtx for every scan)
 func (e *ExecutorOptions) CreateTemplateCtxStore() {
-	e.templateCtxStore = &mapsutil.SyncLockMap[string, *contextargs.Context]{
+	e.templateCtxStore.Store(newTemplateCtxStore())
+}
+
+// newTemplateCtxStore returns an empty store.
+func newTemplateCtxStore() *mapsutil.SyncLockMap[string, *contextargs.Context] {
+	return &mapsutil.SyncLockMap[string, *contextargs.Context]{
 		Map:      make(map[string]*contextargs.Context),
 		ReadOnly: atomic.Bool{},
 	}
@@ -280,16 +304,16 @@ func (e *ExecutorOptions) CreateTemplateCtxStore() {
 // RemoveTemplateCtx removes template context of given scan from store
 func (e *ExecutorOptions) RemoveTemplateCtx(input *contextargs.MetaInput) {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		e.templateCtxStore.Delete(scanId)
+	if store := e.templateCtxStore.Load(); store != nil {
+		store.Delete(scanId)
 	}
 }
 
 // HasTemplateCtx returns true if template context exists for given input
 func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		return e.templateCtxStore.Has(scanId)
+	if store := e.templateCtxStore.Load(); store != nil {
+		return store.Has(scanId)
 	}
 	return false
 }
@@ -297,17 +321,20 @@ func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 // GetTemplateCtx returns template context for given input
 func (e *ExecutorOptions) GetTemplateCtx(input *contextargs.MetaInput) *contextargs.Context {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore == nil {
-		// if template context store is not initialized create it
-		e.CreateTemplateCtxStore()
+	// if template context store is not initialized create it
+	store := e.templateCtxStore.Load()
+	if store == nil {
+		e.templateCtxStore.CompareAndSwap(nil, newTemplateCtxStore())
+		store = e.templateCtxStore.Load()
 	}
+
 	// get template context from store
-	templateCtx, ok := e.templateCtxStore.Get(scanId)
+	templateCtx, ok := store.Get(scanId)
 	if !ok {
 		// if template context does not exist create new and add it to store and return it
 		templateCtx = contextargs.New(context.Background())
 		templateCtx.MetaInput = input
-		_ = e.templateCtxStore.Set(scanId, templateCtx)
+		_ = store.Set(scanId, templateCtx)
 	}
 	return templateCtx
 }
@@ -413,6 +440,9 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		HostErrorsCache:              e.HostErrorsCache,
 		InteractshScope:              e.InteractshScope,
 		HostBackoff:                  e.HostBackoff,
+		HTTPService:                  e.HTTPService,
+		HostLimit:                    e.HostLimit,
+		StreamLimit:                  e.StreamLimit,
 		CatchAll:                     e.CatchAll,
 		StopAtFirstMatch:             e.StopAtFirstMatch,
 		Variables:                    e.Variables,
@@ -704,6 +734,37 @@ func (e *ExecutorOptions) EncodeTemplate() string {
 	return ""
 }
 
+// AttachScanFeatures gives the executor fresh per-scan state for service
+// placement and adaptive concurrency, honouring the Disable options.
+func (e *ExecutorOptions) AttachScanFeatures() {
+	if e == nil || e.Options == nil {
+		return
+	}
+	o := e.Options
+	e.HTTPService, e.HostLimit, e.StreamLimit = nil, nil, nil
+	if !o.DisableServicePlacement {
+		e.HTTPService = httpservice.New(o.ExecutionId)
+	}
+	if !o.DisableAdaptiveConcurrency {
+		e.HostLimit = hostlimit.New(hostlimit.Config{})
+		// Raw connections carry no latency signal, so this limit never grows:
+		// a fixed bound per endpoint, halved when dials start failing.
+		e.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 64, Min: 8, Max: 64})
+	}
+}
+
+// ResetScanState clears the per-scan content of the attached features in place.
+// Compiled templates may hold their own copy of these options, so a long-lived
+// engine must reset the shared instances rather than replace them.
+func (e *ExecutorOptions) ResetScanState() {
+	if e == nil {
+		return
+	}
+	e.HTTPService.Reset()
+	e.HostLimit.Reset()
+	e.StreamLimit.Reset()
+}
+
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
 // handles things like the ExecutionID that need to be updated.
 func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
@@ -725,6 +786,9 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.InteractshScope = n.InteractshScope
 	e.HostErrorsCache = n.HostErrorsCache
 	e.HostBackoff = n.HostBackoff
+	e.HTTPService = n.HTTPService
+	e.HostLimit = n.HostLimit
+	e.StreamLimit = n.StreamLimit
 	e.CatchAll = n.CatchAll
 	e.InputHelper = n.InputHelper
 	e.FuzzParamsFrequency = n.FuzzParamsFrequency

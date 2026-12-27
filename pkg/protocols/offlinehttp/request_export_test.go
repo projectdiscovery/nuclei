@@ -1,6 +1,7 @@
 package offlinehttp
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,6 +67,22 @@ func TestExecuteWithResultsUsesReqRespResponse(t *testing.T) {
 type countingProgress struct {
 	progress.Progress
 	requests int
+	failed   atomic.Int64
+	errors   atomic.Int64
+}
+
+func (c *countingProgress) IncrementErrorsBy(count int64) {
+	c.errors.Add(count)
+	if c.Progress != nil {
+		c.Progress.IncrementErrorsBy(count)
+	}
+}
+
+func (c *countingProgress) IncrementFailedRequestsBy(count int64) {
+	c.failed.Add(count)
+	if c.Progress != nil {
+		c.Progress.IncrementFailedRequestsBy(count)
+	}
 }
 
 func (c *countingProgress) IncrementRequests() {

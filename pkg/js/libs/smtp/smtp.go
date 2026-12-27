@@ -5,9 +5,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/smtp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
@@ -48,32 +50,65 @@ type (
 )
 
 // Constructor for SMTP Client
-// Constructor: constructor(public host: string, public port: string)
+// Constructor: constructor(public host: string, public port: string | number)
 func NewSMTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 	// setup nucleijs utils
 	c := &Client{nj: utils.NewNucleiJS(runtime)}
 	c.nj.ObjectSig = "Client(host, port)" // will be included in error messages
 
 	host, _ := c.nj.GetArg(call.Arguments, 0).(string) // host
-	port, _ := c.nj.GetArg(call.Arguments, 1).(string) // port
+	portArg := c.nj.GetArg(call.Arguments, 1)          // port
+
+	host = strings.TrimSpace(host)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
 
 	// validate arguments
 	c.nj.Require(host != "", "host cannot be empty")
-	c.nj.Require(port != "", "port cannot be empty")
-
-	// validate port
-	portInt, err := strconv.Atoi(port)
-	c.nj.Require(err == nil && portInt > 0 && portInt < 65536, "port must be a valid number")
+	port, empty, ok := parseSMTPPort(portArg)
+	c.nj.Require(!empty, "port cannot be empty")
+	c.nj.Require(ok, "port must be a valid number")
 	c.host = host
 	c.port = port
 
 	executionId := c.nj.ExecutionId()
 
 	// check if this is allowed address
-	c.nj.Require(protocolstate.IsHostAllowed(executionId, host+":"+port), protocolstate.ErrHostDenied.Msgf(host+":"+port).Error())
+	addr := net.JoinHostPort(host, port)
+	c.nj.Require(protocolstate.IsHostAllowed(executionId, addr), protocolstate.ErrHostDenied.Msgf(addr).Error())
 
 	// Link Constructor to Client and return
 	return utils.LinkConstructor(call, runtime, c)
+}
+
+func parseSMTPPort(arg any) (port string, empty bool, valid bool) {
+	switch v := arg.(type) {
+	case nil:
+		return "", true, false
+	case string:
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "", true, false
+		}
+		portInt, err := strconv.Atoi(v)
+		if err != nil || portInt <= 0 || portInt >= 65536 {
+			return "", false, false
+		}
+		return strconv.Itoa(portInt), false, true
+	case int64:
+		if v <= 0 || v >= 65536 {
+			return "", false, false
+		}
+		return strconv.FormatInt(v, 10), false, true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v <= 0 || v >= 65536 {
+			return "", false, false
+		}
+		return strconv.FormatInt(int64(v), 10), false, true
+	default:
+		return "", false, false
+	}
 }
 
 // IsSMTP checks if a host is running a SMTP server.

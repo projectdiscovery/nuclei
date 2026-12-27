@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/uncover"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
-	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -106,10 +106,48 @@ func main() {
 
 		successCounter := 0
 		errorCounter := 0
+		excludedDirs := config.GetKnownMiscDirectories()
+		for i, dir := range excludedDirs {
+			excludedDirs[i] = filepath.Base(dir)
+		}
 		for _, item := range options.Templates {
-			err := filepath.WalkDir(item, func(iterItem string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || !strings.HasSuffix(iterItem, extensions.YAML) {
-					// skip non yaml files
+			root, err := filepath.Abs(item)
+			if err != nil {
+				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, err)
+				errorCounter++
+				continue
+			}
+			// A root that cannot be resolved is a path this run cannot sign, even
+			// when its name gives the extension filter nothing to look at.
+			resolved, resolveErr := filepath.EvalSymlinks(root)
+			if resolveErr != nil {
+				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, resolveErr)
+				errorCounter++
+				continue
+			}
+			// A root that is a symlink to a directory is walked through the link:
+			// Abs drops a trailing separator, and WalkDir then sees the link itself,
+			// which it does not descend into. A file root keeps the selected path,
+			// so a link named .yaml is still a template the loader would sign.
+			if info, statErr := os.Stat(resolved); statErr == nil && info.IsDir() {
+				root = resolved
+			}
+			err = filepath.WalkDir(root, func(iterItem string, d fs.DirEntry, err error) error {
+				if iterItem != root && d != nil && d.IsDir() && slices.ContainsFunc(excludedDirs, func(name string) bool {
+					return strings.EqualFold(name, d.Name())
+				}) {
+					// Do not open directories that cannot contribute a template.
+					return fs.SkipDir
+				}
+				if err != nil {
+					// a path that cannot be read is not a template that signed
+					options.Logger.Error().Msgf("could not read %s: %s\n", iterItem, err)
+					errorCounter++
+					return nil
+				}
+				if d.IsDir() || !config.IsTemplateWithRoot(iterItem, root) || !templates.CanSignTemplatePath(iterItem) {
+					// skip what the loader skips (.git, .github, helpers) and what
+					// -sign cannot sign
 					return nil
 				}
 
@@ -127,9 +165,16 @@ func main() {
 			})
 			if err != nil {
 				options.Logger.Error().Msgf("%s\n", err)
+				errorCounter++
 			}
 		}
 		options.Logger.Info().Msgf("All templates signatures were elaborated success=%d failed=%d\n", successCounter, errorCounter)
+		if errorCounter > 0 {
+			// A step that signs a template set reads the exit status, not the
+			// log: a run that could not sign everything it was given has not
+			// succeeded, and reporting zero would let it pass unnoticed.
+			fatalf("Could not sign %d template(s)\n", errorCounter)
+		}
 		return
 	}
 
@@ -483,9 +528,12 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("interactsh", "interactsh",
 		flagSet.StringVarP(&options.InteractshURL, "interactsh-server", "iserver", "", fmt.Sprintf("interactsh server url for self-hosted instance (default: %s)", client.DefaultOptions.ServerURL)),
 		flagSet.StringVarP(&options.InteractshToken, "interactsh-token", "itoken", "", "authentication token for self-hosted interactsh server"),
-		flagSet.IntVar(&options.InteractionsCacheSize, "interactions-cache-size", 5000, "number of requests to keep in the interactions cache"),
-		flagSet.IntVar(&options.InteractionsEviction, "interactions-eviction", 60, "number of seconds to wait before evicting requests from cache"),
-		flagSet.IntVar(&options.InteractionsPollDuration, "interactions-poll-duration", 5, "number of seconds to wait before each interaction poll request"),
+		flagSet.StringVarP(&options.InteractshCorrelationID, "interactsh-correlation-id", "icid", "", "correlation id of an interactsh registration another program owns and polls (feed mode, with -idomain and -ifeed)"),
+		flagSet.StringVarP(&options.InteractshDomain, "interactsh-domain", "idomain", "", "domain the feed-mode registration's interaction urls are built under"),
+		flagSet.StringVarP(&options.InteractshFeed, "interactsh-feed", "ifeed", "", "file the registration's owner appends interactions to, one json object per line (feed mode)"),
+		flagSet.IntVar(&options.InteractionsCacheSize, "interactions-cache-size", 5000, "number of requests to keep in the interactions cache (0 uses the default)"),
+		flagSet.IntVar(&options.InteractionsEviction, "interactions-eviction", 60, "number of seconds to wait before evicting requests from cache (0 uses the default)"),
+		flagSet.IntVar(&options.InteractionsPollDuration, "interactions-poll-duration", 5, "number of seconds to wait before each interaction poll request (0 uses the default, except with a feed, where it must be positive)"),
 		flagSet.IntVar(&options.InteractionsCoolDownPeriod, "interactions-cooldown-period", 5, "extra time for interaction polling before exiting"),
 		flagSet.BoolVarP(&options.NoInteractsh, "no-interactsh", "ni", false, "disable interactsh server for OAST testing, exclude OAST based templates"),
 	)
@@ -512,7 +560,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("uncover", "Uncover",
 		flagSet.BoolVarP(&options.Uncover, "uncover", "uc", false, "enable uncover engine"),
 		flagSet.StringSliceVarP(&options.UncoverQuery, "uncover-query", "uq", nil, "uncover search query", goflags.FileStringSliceOptions),
-		flagSet.StringSliceVarP(&options.UncoverEngine, "uncover-engine", "ue", nil, fmt.Sprintf("uncover search engine (%s) (default shodan)", uncover.GetUncoverSupportedAgents()), goflags.FileStringSliceOptions),
+		flagSet.StringSliceVarP(&options.UncoverEngine, "uncover-engine", "ue", nil, fmt.Sprintf("uncover search engine (%s) (default shodan)", uncover.GetUncoverSupportedAgents()), goflags.FileNormalizedStringSliceOptions),
 		flagSet.StringVarP(&options.UncoverField, "uncover-field", "uf", "ip:port", "uncover fields to return (ip,port,host)"),
 		flagSet.IntVarP(&options.UncoverLimit, "uncover-limit", "ul", 100, "uncover results to return"),
 		flagSet.IntVarP(&options.UncoverRateLimit, "uncover-ratelimit", "ur", 60, "override ratelimit of engines with unknown ratelimit (default 60 req/min)"),
@@ -521,12 +569,14 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("rate-limit", "Rate-Limit",
 		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", 150, "maximum number of requests to send per second"),
 		flagSet.DurationVarP(&options.RateLimitDuration, "rate-limit-duration", "rld", time.Second, "maximum number of requests to send per second"),
+		flagSet.BoolVar(&options.DisableAdaptiveConcurrency, "disable-adaptive-concurrency", false, "do not adapt in-flight requests per host:port to its latency and errors"),
+		flagSet.BoolVar(&options.DisableServicePlacement, "disable-service-placement", false, "run js templates that only speak non-http protocols (smb, ssh, mysql, ...) even on ports that answer http"),
 		flagSet.BoolVar(&options.HostBackoff, "host-backoff", false, "slow down a host that starts blocking (429, repeated 403s, connection failures)"),
 		flagSet.DurationVar(&options.HostBackoffMax, "host-backoff-max", 30*time.Second, "maximum delay applied to a host that is blocking"),
 		flagSet.BoolVar(&options.PerHostRateLimit, "per-host-rate-limit", false, "enable per-host rate limiting (global rate limit becomes unlimited when enabled)"),
 		flagSet.IntVarP(&options.RateLimitMinute, "rate-limit-minute", "rlm", 0, "maximum number of requests to send per minute (DEPRECATED)"),
 		flagSet.IntVarP(&options.BulkSize, "bulk-size", "bs", 25, "maximum number of hosts to be analyzed in parallel per template"),
-		flagSet.IntVarP(&options.TemplateThreads, "concurrency", "c", 25, "maximum number of templates to be executed in parallel"),
+		flagSet.IntVarP(&options.TemplateThreads, "concurrency", "c", 0, "maximum number of templates to be executed in parallel (default 25, or 100 with adaptive concurrency)"),
 		flagSet.IntVarP(&options.HeadlessBulkSize, "headless-bulk-size", "hbs", 10, "maximum number of headless hosts to be analyzed in parallel per template"),
 		flagSet.IntVarP(&options.HeadlessTemplateThreads, "headless-concurrency", "headc", 10, "maximum number of headless templates to be executed in parallel"),
 		flagSet.IntVarP(&options.JsConcurrency, "js-concurrency", "jsc", 120, "maximum number of javascript runtimes to be executed in parallel"),
@@ -668,6 +718,13 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 		fatalf("Could not load configuration: %s\n", err)
 	}
 	pdcpAuth = cliOnlyDynamicValue(flagSet, "auth", pdcpAuth)
+
+	// -c defaults to 0, meaning "not set" on the command line and in every
+	// config file. With adaptive concurrency each endpoint's own limit decides
+	// what a target receives, so a higher template concurrency is safe and keeps
+	// endpoints busy. Any explicit value wins; without the endpoint limit the
+	// historical default stays.
+	options.ResolveTemplateThreads()
 
 	if disableUpdateCheck {
 		config.DefaultConfig.DisableUpdateCheck()

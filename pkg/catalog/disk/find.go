@@ -1,6 +1,7 @@
 package disk
 
 import (
+	stderrors "errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -80,16 +81,20 @@ func (c *DiskCatalog) GetTemplatePath(target string) ([]string, error) {
 	}
 
 	if strings.Contains(target, "*") {
-		globMatches, err := c.findGlobPathMatches(target, processed)
-		if err != nil {
-			return nil, errors.Wrap(err, "could not globbing path")
+		globMatches, globErr := c.findGlobPathMatches(target, processed)
+		if globErr != nil {
+			if len(globMatches) == 0 {
+				return nil, errors.Wrap(globErr, "could not globbing path")
+			}
+			// Part of the glob matched, so the caller gets those templates and
+			// the error for the part that could not be read.
+			return globMatches, errors.Wrap(globErr, "could not read every glob match")
 		}
 
 		if len(globMatches) > 0 {
 			return globMatches, nil
-		} else {
-			return globMatches, fmt.Errorf("%w in path %q", ErrNoTemplatesFound, target)
 		}
+		return globMatches, fmt.Errorf("%w in path %q", ErrNoTemplatesFound, target)
 	}
 
 	// `target` is either a file or a directory
@@ -107,9 +112,14 @@ func (c *DiskCatalog) GetTemplatePath(target string) ([]string, error) {
 
 	// Recursively walk down the Templates directory and run all
 	// the template file checks
-	matches, err := c.findDirectoryMatches(target, processed, target)
-	if err != nil {
-		return nil, errors.Wrap(err, "could not find directory matches")
+	matches, walkErr := c.findDirectoryMatches(target, processed, target)
+	if walkErr != nil {
+		if len(matches) == 0 {
+			return nil, errors.Wrap(walkErr, "could not find directory matches")
+		}
+		// The templates that were read are still usable, and the caller is
+		// told which part of the tree it could not read.
+		return matches, errors.Wrap(walkErr, "could not read every template in this directory")
 	}
 
 	if len(matches) == 0 {
@@ -226,14 +236,20 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 	}
 
 	results := make([]string, 0, len(matches))
+	var dirErrs []error
 	for _, match := range matches {
 		// A wildcard that matches a directory stands for the templates in it.
 		if c.isDirectory(match) {
-			dirMatches, err := c.findDirectoryMatches(match, processed, searchRoot)
-			if err != nil {
-				return nil, err
+			// A glob match is not the search root. Exclude it before
+			// walking so an unreadable excluded directory is never opened.
+			if isExcludedBelowRoot(match, searchRoot) {
+				continue
 			}
+			dirMatches, dirErr := c.findDirectoryMatches(match, processed, searchRoot)
 			results = append(results, dirMatches...)
+			if dirErr != nil {
+				dirErrs = append(dirErrs, dirErr)
+			}
 			continue
 		}
 		if _, ok := processed[match]; !ok {
@@ -242,7 +258,21 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 		}
 	}
 
-	return results, nil
+	return results, stderrors.Join(dirErrs...)
+}
+
+func isExcludedBelowRoot(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	sep := string(filepath.Separator)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
+		return false
+	}
+	for component := range strings.SplitSeq(rel, sep) {
+		if config.IsExcludedDirectory(component) {
+			return true
+		}
+	}
+	return false
 }
 
 // isDirectory reports whether path is a directory of the catalog's file system.
@@ -318,6 +348,15 @@ func globSearchRoot(pattern string) string {
 func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]struct{}, searchRoot string) ([]string, error) {
 	var results []string
 	var err error
+	// A directory that cannot be read, or an entry that vanished mid-walk, is
+	// collected instead of dropped: silently skipping it made a scan miss
+	// templates and let -validate pass a tree it could not read.
+	var walkErrs []error
+	collectWalkError := func(walkErr error) {
+		if walkErr != nil {
+			walkErrs = append(walkErrs, walkErr)
+		}
+	}
 	if c.templatesFS == nil {
 		walkPath := absPath
 		resolvedRoot := false
@@ -336,8 +375,17 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 		err = filepath.WalkDir(
 			walkPath,
 			func(path string, d fs.DirEntry, err error) error {
-				// continue on errors
+				// continue on errors, but report them
 				if err != nil {
+					collectWalkError(err)
+					return nil
+				}
+				if d.IsDir() {
+					// No template comes from these, so their read errors are not
+					// the gate's business and reading them is wasted work.
+					if path != walkPath && config.IsExcludedDirectory(d.Name()) {
+						return fs.SkipDir
+					}
 					return nil
 				}
 				if resolvedRoot {
@@ -345,7 +393,7 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 						path = filepath.Join(absPath, rel)
 					}
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(path, searchRoot) {
+				if config.IsTemplateWithRoot(path, searchRoot) {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}
@@ -365,8 +413,9 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 			c.templatesFS,
 			absPath,
 			func(path string, d fs.DirEntry, err error) error {
-				// continue on errors
+				// continue on errors, but report them
 				if err != nil {
+					collectWalkError(err)
 					return nil
 				}
 				// Walk paths from an fs.FS are relative, and
@@ -379,7 +428,13 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 				if rel, relErr := filepath.Rel(searchRoot, path); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 					checkPath = rel
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(checkPath, "") {
+				if d.IsDir() {
+					if path != absPath && config.IsExcludedDirectory(d.Name()) {
+						return fs.SkipDir
+					}
+					return nil
+				}
+				if config.IsTemplateWithRoot(checkPath, "") {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}
@@ -389,7 +444,8 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 			},
 		)
 	}
-	return results, err
+
+	return results, stderrors.Join(append([]error{err}, walkErrs...)...)
 }
 
 // PrintDeprecatedPathsMsgIfApplicable prints a warning message if any

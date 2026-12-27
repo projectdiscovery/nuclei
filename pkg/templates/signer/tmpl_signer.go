@@ -308,6 +308,13 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		return nil, err
 	}
 
+	// A signer whose key does not belong to its certificate signs with one key
+	// and is verified with the other, so every signature it writes fails to
+	// verify while the signing itself reports success.
+	if err := handler.ValidateKeyPair(); err != nil {
+		return nil, err
+	}
+
 	return &TemplateSigner{
 		handler: handler,
 	}, nil

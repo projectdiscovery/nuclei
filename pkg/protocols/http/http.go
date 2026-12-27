@@ -441,6 +441,13 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		}
 	}
 
+	// Redirects take their rate-limit slots inside the request, so the request's
+	// own deadline bounds the chain instead of a client clock (see sendDeadline).
+	if connectionConfiguration.RedirectFlow != httpclientpool.DontFollowRedirect &&
+		(options.Options.RateLimit > 0 || options.Options.PerHostRateLimit) {
+		connectionConfiguration.NoChainTimeout = true
+	}
+
 	// If we have request level timeout, ignore http client timeouts
 	for _, req := range request.Raw {
 		if hasTimeoutAnnotation(req) {

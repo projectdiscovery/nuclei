@@ -163,3 +163,29 @@ func TestCompileExtractorsReportsInvalidJSONQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestCompileExtractorsIdempotent(t *testing.T) {
+	re := &Extractor{
+		Type:  ExtractorTypeHolder{ExtractorType: RegexExtractor},
+		Regex: []string{"([a-z]+)", "([0-9]+)"},
+	}
+	require.NoError(t, re.CompileExtractors())
+	require.NoError(t, re.CompileExtractors())
+	require.Len(t, re.regexCompiled, 2)
+
+	je := &Extractor{
+		Type: ExtractorTypeHolder{ExtractorType: JSONExtractor},
+		JSON: []string{".a", ".b"},
+	}
+	require.NoError(t, je.CompileExtractors())
+	require.NoError(t, je.CompileExtractors())
+	require.Len(t, je.jsonCompiled, 2)
+
+	de := &Extractor{
+		Type: ExtractorTypeHolder{ExtractorType: DSLExtractor},
+		DSL:  []string{"body", "status_code"},
+	}
+	require.NoError(t, de.CompileExtractors())
+	require.NoError(t, de.CompileExtractors())
+	require.Len(t, de.dslCompiled, 2)
+}

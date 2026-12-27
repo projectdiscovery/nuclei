@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 )
 
 var errConnectionRefused = errors.New("connection refused")
@@ -385,6 +386,28 @@ type lateDownCache struct {
 
 func (c *lateDownCache) Check(string, *contextargs.Context) bool {
 	return c.checks.Add(1) > c.downAfter
+}
+
+// A request that waited for a stream slot checks the address again after
+// admission. When the address turned unresponsive while it waited, it is not
+// dialed, the slot goes back, and the skip counts as one processed request, not
+// an error.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestUnresponsiveAddressMarkedDuringStreamLimitWait(t *testing.T) {
+	address, accepted := listen(t, nil, "ok")
+	request := &Request{Address: []string{address}, Inputs: []*Input{{Data: pingData}}}
+	cache := compileWithCache(t, request)
+	request.options.HostErrorsCache = &lateDownCache{Cache: cache, downAfter: 1}
+	request.options.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	progress := countRequests(request)
+
+	_, err := executeCounting(request, address)
+
+	require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+	require.Equal(t, int64(1), progress.requests.Load())
+	require.Zero(t, progress.errors.Load())
+	require.Zero(t, accepted.Load(), "dialed an address marked down")
 }
 
 // Each request that a skip leaves unsent counts as processed once, and none
