@@ -255,6 +255,17 @@ func (metaInput *MetaInput) GetScanHash(templateId string) string {
 	return metaInput.hash
 }
 
+// SeparateScan gives the input a scan hash of its own, so a template run on it
+// keeps its template context apart from other runs of the same template on
+// the same target that happen at the same time, such as the subtemplates a
+// workflow step starts once per match.
+func (metaInput *MetaInput) SeparateScan() {
+	metaInput.mu.Lock()
+	defer metaInput.mu.Unlock()
+
+	metaInput.hash = getMd5Hash(metaInput.hash + ":" + ksuid.New().String())
+}
+
 func getMd5Hash(data string) string {
 	bin := md5.Sum([]byte(data))
 	return string(bin[:])
