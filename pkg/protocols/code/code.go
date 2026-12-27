@@ -497,14 +497,15 @@ func (request *Request) dropInheritedOutput(input *contextargs.Context, data out
 	if !request.options.IsMultiProtocol && request.options.Flow == "" {
 		return
 	}
-	prefixes := []string{request.Type().String()}
+	// the request exports its output under its own id when it has one, and under
+	// the protocol's name otherwise: only the prefix this request wrote is
+	// cleared, so a flow of code("code"); code("step") keeps the first request's
+	// code_response when the second one runs
+	prefix := request.Type().String()
 	if request.ID != "" {
-		prefixes = append(prefixes, request.ID)
+		prefix = request.ID
 	}
-	var stale []string
-	for _, prefix := range prefixes {
-		stale = append(stale, prefix+"_response", prefix+"_stderr")
-	}
+	stale := []string{prefix + "_response", prefix + "_stderr"}
 	for _, key := range stale {
 		delete(data, key)
 	}
