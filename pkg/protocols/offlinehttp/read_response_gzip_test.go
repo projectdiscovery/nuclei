@@ -192,6 +192,12 @@ func TestOfflineHTTPKeepsATruncatedGzipBodyAsItIs(t *testing.T) {
 	require.Equal(t, 1, events, "a truncated dump was not scanned at all")
 	require.Empty(t, results, "a truncated gzip body matched as if it had decoded")
 
+	// the bytes the stream decoded before it failed are not the body: a body kept
+	// half-decoded would carry the page's own text, which is what this checks
+	half, halfEvents := runOffline(t, nil, wordsIn("body", "filler text"), []byte(raw))
+	require.Equal(t, 1, halfEvents, "a truncated dump was not scanned at all")
+	require.Empty(t, half, "a truncated stream was scanned with its half-decoded body")
+
 	status, statusEvents := runOffline(t, nil, wordsIn("status_code", "200"), []byte(raw))
 	require.Equal(t, 1, statusEvents, "a truncated dump was not scanned at all")
 	require.Len(t, status, 1, "a truncated dump lost its status line")
@@ -246,9 +252,15 @@ func TestOfflineHTTPCapsTheDecodedBody(t *testing.T) {
 	options.ResponseReadSize = 4 * 1024
 
 	results, events := runOffline(t, options, wordAndExtract("offline-marker-value"), gzipDump(t, offlineResponse()))
-
 	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Empty(t, results, "a body past the scan's read limit matched on text beyond it")
+
+	// the prefix is what the scan reads, so text from the start of the page is
+	// still there: a body dropped past the limit, or not decoded at all, fails
+	// here as well as above
+	prefix, prefixEvents := runOffline(t, options, wordsIn("body", "filler text"), gzipDump(t, offlineResponse()))
+	require.Equal(t, 1, prefixEvents, "the saved response was never scanned")
+	require.Len(t, prefix, 1, "the decoded prefix was not kept up to the read limit")
 }
 
 // TestOfflineHTTPKeepsAnotherEncodingAsItIs covers the encodings the transport
@@ -263,4 +275,18 @@ func TestOfflineHTTPKeepsAnotherEncodingAsItIs(t *testing.T) {
 	header, headerEvents := runOffline(t, nil, wordsIn("header", "Content-Encoding"), []byte(raw))
 	require.Equal(t, 1, headerEvents, "the saved response was never scanned")
 	require.Len(t, header, 1, "an encoding that is not decoded lost its header")
+}
+
+// a body may be several gzip members, and a live scan decodes all of them: the
+// marker in the second member has to be found
+func TestOfflineHTTPDecodesEveryGzipMember(t *testing.T) {
+	first := gzippedBody(t, strings.Repeat("<p>first member filler text</p>", 200))
+	second := gzippedBody(t, "<span>offline-marker-value</span>")
+	body := append(append([]byte{}, first...), second...)
+	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+
+	results, events := runOffline(t, nil, wordsIn("body", "offline-marker-value"), []byte(raw))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Len(t, results, 1, "a gzip body of several members lost the members after the first")
 }

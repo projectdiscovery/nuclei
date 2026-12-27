@@ -56,29 +56,26 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 		return
 	}
 
-	reader, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		restore()
-		return
-	}
-	// A dump whose gzip stream is followed by stray bytes - a trailing CRLF, a
-	// second member - decodes its first member and then fails. The first member
-	// is the body the server sent, so it is kept rather than thrown away.
-	reader.Multistream(false)
 	if limit <= 0 {
 		limit = defaultDecodedBodyLimit
 	}
-	decoded, decodeErr := io.ReadAll(io.LimitReader(reader, limit+1))
-	closeErr := reader.Close()
-	if decodeErr != nil || closeErr != nil || int64(len(decoded)) > limit {
-		if int64(len(decoded)) > limit {
-			// A body that decodes past the limit is kept up to it: a scan reads a
-			// body up to its own limit live too, and the rest would not be read.
-			decoded = decoded[:limit]
-		} else {
-			restore()
-			return
-		}
+	// A body may be several gzip members, and a live scan decodes all of them, so
+	// they are read as one stream first. A dump whose stream is followed by stray
+	// bytes - a trailing CRLF a tool appended - fails that read; the members
+	// before those bytes are still the body, so the first member is read instead
+	// of throwing the body away.
+	decoded, ok := readGzipBody(compressed, limit, true)
+	if !ok {
+		decoded, ok = readGzipBody(compressed, limit, false)
+	}
+	if !ok {
+		restore()
+		return
+	}
+	if int64(len(decoded)) > limit {
+		// A body that decodes past the limit is kept up to it: a scan reads a
+		// body up to its own limit live too, and the rest would not be read.
+		decoded = decoded[:limit]
 	}
 
 	resp.Body = io.NopCloser(bytes.NewReader(decoded))
@@ -88,4 +85,28 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Del("Content-Length")
 	resp.Uncompressed = true
+}
+
+// readGzipBody reads a gzip body up to limit bytes. With allMembers the whole
+// stream is read, so every member is decoded; without it only the first member
+// is, which is what a stream followed by stray bytes leaves to read.
+func readGzipBody(compressed []byte, limit int64, allMembers bool) ([]byte, bool) {
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = reader.Close() }()
+	reader.Multistream(allMembers)
+
+	decoded, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		// A stream cut short decodes partly and then fails. The bytes that decoded
+		// are not the body the server sent, so they are dropped rather than kept
+		// as a half body, unless the limit already stopped the read: a body past
+		// the limit is a page cut at the limit, not a failed stream.
+		if int64(len(decoded)) < limit {
+			return nil, false
+		}
+	}
+	return decoded, true
 }
