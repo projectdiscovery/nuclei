@@ -507,3 +507,34 @@ func TestPreProcessLeavesDirectiveTextAfterAKeyAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, string(out))
 }
+
+// TestPreProcessExpandsADirectiveAfterAUTF8BOM guards a directive written on the
+// first line of a file an editor saved with a byte order mark: the marker is not
+// part of the line, so the directive still names a file and is expanded.
+func TestPreProcessExpandsADirectiveAfterAUTF8BOM(t *testing.T) {
+	restoreStrictSyntax(t)
+
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(child, []byte("tags: x\n"), 0o600))
+
+	source := append([]byte{0xEF, 0xBB, 0xBF}, []byte(fmt.Sprintf("# !include:%s\nid: root\n", child))...)
+	output, err := PreProcess(source, filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(output), "tags: x")
+	require.NotContains(t, string(output), "# !include:")
+}
+
+// TestPreProcessLeavesDirectiveTextInsideABlockScalar guards the text of a value:
+// a directive written inside a block scalar is part of the value, so it is
+// neither expanded nor refused as a directive that shares its line.
+func TestPreProcessLeavesDirectiveTextInsideABlockScalar(t *testing.T) {
+	restoreStrictSyntax(t)
+
+	dir := t.TempDir()
+	source := "id: root\ninfo:\n  description: |\n    usage: # !include:missing.yaml\n    # !include:missing.yaml\n"
+	output, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(output), "usage: # !include:missing.yaml")
+	require.Contains(t, string(output), "    # !include:missing.yaml")
+}

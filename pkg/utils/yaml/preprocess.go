@@ -20,7 +20,7 @@ import (
 // anchored to the start of the line so that the same text inside a template
 // value is left alone, and the rest of the line is read by includeDirectives, so
 // a path with spaces in it and a comment after it are both understood.
-var reImportsPattern = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*!include:(.*)$`)
+var reImportsPattern = regexp.MustCompile(`(?m)^(?:\x{FEFF})?([ \t]*)#[ \t]*!include:(.*)$`)
 
 // reInlineImportsPattern matches a directive that shares its line with a YAML
 // structure marker: a list dash or a mapping key, with the directive written as
@@ -28,7 +28,7 @@ var reImportsPattern = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*!include:(.*)$`)
 // line of its own, so it cannot be expanded where it stands: expanding it would
 // splice the included lines under the marker, and ignoring it would load a
 // template with a null value where the include was asked for.
-var reInlineImportsPattern = regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+|[^#\n]*?:[ \t]+)#[ \t]*!include:(.*)$`)
+var reInlineImportsPattern = regexp.MustCompile(`(?m)^(?:\x{FEFF})?[ \t]*(?:-[ \t]+|[^#\n]*?:[ \t]+)#[ \t]*!include:(.*)$`)
 
 // includeFileExtensions are the extensions an include directive may name.
 // nuclei loads both .yaml and .yml templates, so both are valid include
@@ -65,6 +65,7 @@ func PreProcess(data []byte, templatePath string) ([]byte, error) {
 // saying so is better than loading a template that silently has a null value
 // where the included content was meant to be.
 func rejectInlineDirectives(data []byte) error {
+	valueLines := blockScalarLines(data)
 	for _, match := range reInlineImportsPattern.FindAllSubmatchIndex(data, -1) {
 		if len(match) < 4 || match[2] < 0 {
 			continue
@@ -73,9 +74,81 @@ func rejectInlineDirectives(data []byte) error {
 			continue
 		}
 		line := 1 + bytes.Count(data[:match[0]], []byte("\n"))
+		if valueLines[line] {
+			// the text is the value of a block scalar, not a directive
+			continue
+		}
 		return errkit.Newf("include directive on line %d must be on a line of its own, not after a list dash or a mapping key", line)
 	}
 	return nil
+}
+
+// blockScalarLines returns the line numbers whose text is the content of a block
+// scalar value, such as the body of a "description: |" key. A directive written
+// there is part of the value, so it is neither expanded nor rejected.
+func blockScalarLines(data []byte) map[int]bool {
+	lines := make(map[int]bool)
+	blockIndent := 0
+	inBlock := false
+	for index, line := range bytes.Split(data, []byte("\n")) {
+		indent := leadingIndent(line)
+		trimmed := strings.TrimSpace(string(line))
+		if inBlock {
+			if trimmed == "" || indent > blockIndent {
+				lines[index+1] = true
+				continue
+			}
+			inBlock = false
+		}
+		if opensBlockScalar(trimmed) {
+			inBlock = true
+			blockIndent = indent
+		}
+	}
+	return lines
+}
+
+// leadingIndent is the width of the spaces and tabs that start a line.
+func leadingIndent(line []byte) int {
+	indent := 0
+	for _, b := range line {
+		if b != ' ' && b != '\t' {
+			break
+		}
+		indent++
+	}
+	return indent
+}
+
+// opensBlockScalar reports whether a trimmed line starts a block scalar: a
+// mapping key whose value is "|" or ">", with optional chomping and indentation
+// indicators and an optional comment after it.
+func opensBlockScalar(trimmed string) bool {
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	if index := strings.Index(trimmed, " #"); index >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:index])
+	}
+	if trimmed == "" {
+		return false
+	}
+	// strip the chomping indicator and the indentation indicator, in either order
+	for range 2 {
+		last := trimmed[len(trimmed)-1]
+		if last == '+' || last == '-' || (last >= '0' && last <= '9') {
+			trimmed = trimmed[:len(trimmed)-1]
+			if trimmed == "" {
+				return false
+			}
+			continue
+		}
+		break
+	}
+	if !strings.HasSuffix(trimmed, "|") && !strings.HasSuffix(trimmed, ">") {
+		return false
+	}
+	return strings.Contains(trimmed[:len(trimmed)-1], ":")
 }
 
 // includeDirective is one include directive of a template: where its line starts
@@ -92,9 +165,14 @@ type includeDirective struct {
 // mentions one in a comment still loads.
 func includeDirectives(data []byte) []includeDirective {
 	matches := reImportsPattern.FindAllSubmatchIndex(data, -1)
+	valueLines := blockScalarLines(data)
 	directives := make([]includeDirective, 0, len(matches))
 	for _, match := range matches {
 		if len(match) < 6 || match[4] < 0 {
+			continue
+		}
+		if valueLines[1+bytes.Count(data[:match[0]], []byte("\n"))] {
+			// the text is the value of a block scalar, not a directive
 			continue
 		}
 		path, ok := includePathFromDirective(data[match[4]:match[5]])
