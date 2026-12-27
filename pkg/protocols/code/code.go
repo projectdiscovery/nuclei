@@ -35,7 +35,6 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	contextutil "github.com/projectdiscovery/utils/context"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -312,8 +311,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	runMetaSrc := metaSrc
 	ctx, cancel := context.WithTimeoutCause(input.Context(), request.options.Options.GetTimeouts().CodeExecutionTimeout, ErrCodeExecutionDeadline)
 	defer cancel()
-	// Note: we use contextutil despite the fact that gozero accepts context as argument
-	gOutput, err := contextutil.ExecFuncWithTwoReturns(ctx, func() (*gozerotypes.Result, error) {
+	// the run is given its own context with the code execution deadline
+	gOutput, err, completed := execFuncWithOutcome(ctx, func() (*gozerotypes.Result, error) {
 		// Cleanup runs in the worker so a timed-out run still owns its source
 		// until the engine returns. gozero closes this descriptor before it runs
 		// the source (EarlyCloseFileDescriptor), and its Cleanup stops at that
@@ -342,6 +341,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		}
 		return request.gozero.Eval(ctx, src, metaSrc)
 	})
+	// the outcome is the one the helper reported: a run that finished before its
+	// deadline is a finished run, even if the deadline passes while its output is
+	// logged, and reading ctx.Err() here could not tell the two apart
+	unfinished := !completed
 	if gOutput == nil {
 		// write error to stderr buff
 		var buff bytes.Buffer
@@ -391,7 +394,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	data["type"] = request.Type().String()
-	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
+	if !unfinished {
+		data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
+	}
 	data["input"] = input.MetaInput.Input
 	// host and matched are the parts the generated template docs promise for a
 	// code request, and both are the target this request ran on, as they are in
@@ -406,9 +411,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
-	if gOutput.Stderr.Len() > 0 {
+	// the stderr of a run that never finished holds the deadline's own text, not
+	// the script's: a matcher on it would read the stop as the script's answer
+	if gOutput.Stderr.Len() > 0 && !unfinished {
 		data["stderr"] = fmtStdout(gOutput.Stderr.String())
 	}
+
+	request.dropInheritedOutput(input, data, unfinished)
 
 	// expose response variables in proto_var format
 	// this is no-op if the template is not a multi protocol template
@@ -421,6 +430,26 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)
+	}
+
+	if unfinished {
+		// a run that never finished has no response: what it printed is not the
+		// answer to the request. The key is removed rather than left out, so a
+		// template variable named response cannot stand in for it, and so a flow
+		// that repeats the request does not keep the previous answer.
+		delete(data, "response")
+		delete(data, "stderr")
+		// the scan stopped, or the script ran past the deadline. A run the scan
+		// itself stopped reports nothing, but a run that only ran out of time can
+		// still be proven by an out-of-band callback: the request is registered
+		// with an event that carries no response, so a callback that arrives
+		// after the deadline is still attributed to this target and only a
+		// matcher on the interaction itself can fire.
+		if input.Context().Err() == nil {
+			request.registerInteractshWithoutResponse(input, data, interactshURLs)
+		}
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return stoppedRunError(ctx, err)
 	}
 
 	// todo #1: interactsh async callback should be eliminated as it lead to ton of code duplication
@@ -454,6 +483,55 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	callback(event)
 
 	return nil
+}
+
+// dropInheritedOutput removes the response and stderr an earlier run of this
+// request left in the template context of a multi protocol or flow template,
+// from the context and from data, under the prefix this request writes: its id
+// when it has one, code_ otherwise. data inherits them from the context, and AddTemplateVars writes
+// its keys in map order, so an inherited code_response could win over the
+// response of the run that just finished. A run that did not finish also drops
+// the unprefixed response and stderr, so nothing stands in for its answer.
+func (request *Request) dropInheritedOutput(input *contextargs.Context, data output.InternalEvent, unfinished bool) {
+	if !request.options.IsMultiProtocol && request.options.Flow == "" {
+		return
+	}
+	// the request exports its output under its own id when it has one, and under
+	// the protocol's name otherwise: only the prefix this request wrote is
+	// cleared, so a flow of code("code"); code("step") keeps the first request's
+	// code_response when the second one runs
+	prefix := request.Type().String()
+	if request.ID != "" {
+		prefix = request.ID
+	}
+	stale := []string{prefix + "_response", prefix + "_stderr"}
+	for _, key := range stale {
+		delete(data, key)
+	}
+	if unfinished {
+		delete(data, "response")
+		delete(data, "stderr")
+	}
+	request.options.GetTemplateCtx(input.MetaInput).ReplaceValues(nil, stale)
+}
+
+// registerInteractshWithoutResponse registers the request of a run that did not
+// finish, so an out-of-band callback that arrives after the deadline is still
+// attributed to it. The event carries no response: a matcher reading one has
+// nothing to read, and only a matcher on the interaction itself can fire.
+func (request *Request) registerInteractshWithoutResponse(input *contextargs.Context, data output.InternalEvent, interactshURLs []string) {
+	if request.options == nil || request.options.Interactsh == nil || len(interactshURLs) == 0 {
+		return
+	}
+	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
+	event.UsesInteractsh = true
+	request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
+		MakeResultFunc: request.MakeResultEvent,
+		Event:          event,
+		Operators:      request.CompiledOperators,
+		MatchFunc:      request.Match,
+		ExtractFunc:    request.Extract,
+	})
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their

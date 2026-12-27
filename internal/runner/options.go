@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/server/proxy"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/installer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -179,6 +180,12 @@ func ValidateOptions(options *types.Options) error {
 	if options.Verbose && options.Silent {
 		return errors.New("both verbose and silent mode specified")
 	}
+	if err := validateInteractshFeedOptions(options); err != nil {
+		return err
+	}
+	if err := validateInteractshCacheOptions(options); err != nil {
+		return err
+	}
 
 	if (options.HeadlessOptionalArguments != nil || options.ShowBrowser || options.UseInstalledChrome) && !options.Headless {
 		return errors.New("headless mode (-headless) is required if -ho, -sb, -sc or -lha are set")
@@ -195,6 +202,28 @@ func ValidateOptions(options *types.Options) error {
 	default:
 		return fmt.Errorf("invalid templates update channel %q, must be %q or %q", options.UpdateTemplatesChannel, installer.TemplatesChannelStable, installer.TemplatesChannelLatest)
 	}
+	// A rate limit is a count per window: 0 means unlimited, which the limiter
+	// treats as no limit at all, but a negative count or window has no meaning.
+	// It is refused here instead of reaching the limiter, where a negative count
+	// becomes a huge unsigned limit and a negative window panics the ticker.
+	if options.RateLimit < 0 {
+		return fmt.Errorf("-rate-limit cannot be negative, got %d (0 means unlimited)", options.RateLimit)
+	}
+	if options.RateLimitDuration < 0 {
+		return fmt.Errorf("-rate-limit-duration cannot be negative, got %s (0 is replaced by one second when -rate-limit is set)", options.RateLimitDuration)
+	}
+	if options.RateLimitMinute < 0 {
+		return fmt.Errorf("-rate-limit-minute cannot be negative, got %d", options.RateLimitMinute)
+	}
+	// A negative timeout reaches the HTTP client as a negative duration, which it
+	// reads as no timeout at all: a user who asked for a shorter wait gets an
+	// unbounded one. The message says nothing about what 0 does, because 0 is not
+	// "no timeout": HTTP requests keep their own bounds and a network template
+	// gets a deadline that has already passed.
+	if options.Timeout < 0 {
+		return fmt.Errorf("-timeout cannot be negative, got %d", options.Timeout)
+	}
+
 	// loading the proxy server list from file or cli and test the connectivity
 	if err := loadProxyServers(options); err != nil {
 		return err
@@ -329,7 +358,7 @@ func validateDASTOptions(options *types.Options) error {
 // *reporting.Options with env-var expansion, matching the CLI's -report-config.
 func LoadReportingOptionsFromBytes(data []byte) (*reporting.Options, error) {
 	reportingOptions := &reporting.Options{}
-	if err := yaml.DecodeAndValidate(bytes.NewReader(data), reportingOptions); err != nil {
+	if err := yaml.DecodeAndValidateStrict(bytes.NewReader(data), reportingOptions); err != nil {
 		return nil, errors.Wrap(err, "could not parse reporting config file")
 	}
 	Walk(reportingOptions, expandEndVars)
@@ -347,7 +376,7 @@ func createReportingOptions(options *types.Options) (*reporting.Options, error) 
 			_ = file.Close()
 		}()
 
-		if err := yaml.DecodeAndValidate(file, reportingOptions); err != nil {
+		if err := yaml.DecodeAndValidateStrict(file, reportingOptions); err != nil {
 			return nil, errors.Wrap(err, "could not parse reporting config file")
 		}
 		Walk(reportingOptions, expandEndVars)
@@ -587,6 +616,42 @@ func readEnvInputVars(options *types.Options) {
 func getBoolEnvValue(key string) bool {
 	value := os.Getenv(key)
 	return strings.EqualFold(value, "true")
+}
+
+// validateInteractshCacheOptions refuses the cache values that cannot mean
+// anything, before the scan starts. interactsh.New already refuses them, but the
+// runner only stops on that error in feed mode, so on the command line the run
+// used to continue without an interactsh client and skip every out-of-band
+// template. Zero keeps its meaning: it selects the default.
+func validateInteractshCacheOptions(options *types.Options) error {
+	if options.InteractionsCacheSize < 0 {
+		return fmt.Errorf("-interactions-cache-size cannot be negative, got %d", options.InteractionsCacheSize)
+	}
+	if options.InteractionsEviction < 0 {
+		return fmt.Errorf("-interactions-eviction cannot be negative, got %d", options.InteractionsEviction)
+	}
+	if options.InteractionsPollDuration < 0 {
+		return fmt.Errorf("-interactions-poll-duration cannot be negative, got %d", options.InteractionsPollDuration)
+	}
+	return nil
+}
+
+// validateInteractshFeedOptions checks feed mode: all three of its flags,
+// and none of the flags that pick or disable an interactsh server.
+func validateInteractshFeedOptions(options *types.Options) error {
+	if options.InteractshFeed == "" && options.InteractshCorrelationID == "" && options.InteractshDomain == "" {
+		return nil
+	}
+	if options.NoInteractsh {
+		return errors.New("-no-interactsh cannot be used with -interactsh-feed")
+	}
+	if options.InteractshURL != "" || options.InteractshToken != "" {
+		return errors.New("-interactsh-server and -interactsh-token cannot be used with -interactsh-feed")
+	}
+	if err := interactsh.ValidateFeedOptions(options.InteractshCorrelationID, options.InteractshDomain, options.InteractshFeed); err != nil {
+		return err
+	}
+	return interactsh.CheckFeedFile(options.InteractshFeed)
 }
 
 // validatePlanOptions rejects options that change the templates or targets

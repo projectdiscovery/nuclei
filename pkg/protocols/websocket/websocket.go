@@ -104,7 +104,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.CustomFastdialer,
+		CustomDialer: options.CheckedDialer(),
 	})
 	if err != nil {
 		return errors.Wrap(err, "could not get network client")
@@ -298,6 +298,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		Protocols: subprotocols,
 		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
 		NetDial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialCtx, err := request.options.CheckDialAddress(ctx, address)
+			if err != nil {
+				return nil, err
+			}
+			ctx = dialCtx
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
 			dialErr = err
@@ -442,7 +447,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if target.MetaInput.CustomIP != "" {
 		data["ip"] = target.MetaInput.CustomIP
 	} else {
-		data["ip"] = request.dialer.GetDialedIP(hostname)
+		data["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn, len(request.options.Options.Proxy) > 0)
 	}
 	if len(stepDurations) > 0 {
 		addWebsocketDurationFields(data, stepDurations)

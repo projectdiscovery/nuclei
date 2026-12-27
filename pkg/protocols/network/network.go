@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/portutil"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
 )
@@ -288,7 +289,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 
 	// Create a client for the class
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.CustomFastdialer,
+		CustomDialer: options.CheckedDialer(),
 	})
 	if err != nil {
 		return errors.Wrap(err, "could not get network client")
@@ -314,10 +315,10 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 func (request *Request) Requests() int {
 	requests := len(request.Address)
 	if len(request.ports) > 0 {
-		requests *= len(request.ports)
+		requests = utils.SaturatingMulInt(requests, len(request.ports))
 	}
 
-	return requests * request.requestsPerAddress()
+	return utils.SaturatingMulInt(requests, request.requestsPerAddress())
 }
 
 func (request *Request) SetDialer(dialer *fastdialer.Dialer) {
