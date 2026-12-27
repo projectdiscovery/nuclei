@@ -33,6 +33,16 @@ func TestExtractJSONSkipsANumberOutsideFloat64Range(t *testing.T) {
 			corpus: `{"a":{"b":1e400}}`,
 		},
 		{
+			name:   "a repeated key does not hide the out-of-range token",
+			query:  ".id",
+			corpus: `{"id":1e400,"id":1}`,
+		},
+		{
+			name:   "an integer too wide to keep costs nothing",
+			query:  ".id",
+			corpus: `{"id":` + wideInteger(400) + `}`,
+		},
+		{
 			name:     "an integer wider than float64 keeps its digits",
 			query:    ".id",
 			corpus:   `{"id":12345678901234567890}`,
@@ -66,4 +76,13 @@ func TestExtractJSONSkipsANumberOutsideFloat64Range(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wideInteger builds a plain integer with the given number of digits.
+func wideInteger(digits int) string {
+	text := "1"
+	for len(text) < digits {
+		text += "0"
+	}
+	return text
 }

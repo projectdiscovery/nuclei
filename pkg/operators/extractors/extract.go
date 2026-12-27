@@ -1,6 +1,8 @@
 package extractors
 
 import (
+	"bytes"
+	stdjson "encoding/json"
 	"fmt"
 	"strings"
 
@@ -207,10 +209,9 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}
-	// A number float64 cannot hold fails the decode this replaced, and gojq
-	// renders its text as +Inf or -Inf instead. The response never carried that,
-	// so nothing is extracted, exactly as before the numbers were kept as text.
-	if hasOutOfRangeNumber(jsonObj) {
+	// A number the extractor cannot hand back honestly refuses the whole body,
+	// as the decode into float64 did before the numbers were kept as text.
+	if hasUnusableNumber([]byte(corpus)) {
 		return results
 	}
 
@@ -396,29 +397,49 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	return false
 }
 
-// hasOutOfRangeNumber reports whether the decoded document holds a number that
-// float64 cannot represent. A plain integer is never one: it is kept as the text
-// the response carried, however many digits it has.
-func hasOutOfRangeNumber(value interface{}) bool {
-	switch typed := value.(type) {
-	case json.Number:
-		text := string(typed)
+// maxPlainIntegerDigits is the widest plain integer a response may carry. 309
+// digits is about the reach of float64, which is where the decode this replaced
+// stopped accepting one.
+const maxPlainIntegerDigits = 309
+
+// hasUnusableNumber reports whether the body carries a number the extractor
+// cannot hand back honestly.
+//
+// A decimal or exponent that float64 cannot represent renders as +Inf or -Inf
+// through gojq, which the response never carried, and the decode into float64
+// refused the same body. A plain integer is different: it is kept as the text
+// the response carried, so it may be wider than float64, but only as far as the
+// old decode went, because gojq parses every integer it is given into a big.Int
+// and a response could otherwise spend unbounded CPU on a token the query never
+// selects.
+//
+// The tokens are read from the stream rather than from the decoded value: a
+// repeated key replaces the earlier value, so a document such as
+// {"id":1e400,"id":1} would look usable once decoded, while the float64 decode
+// failed on it.
+func hasUnusableNumber(data []byte) bool {
+	decoder := stdjson.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			// The body decoded above, so a token error is not a reason to refuse
+			// it; the decode already decided that.
+			return false
+		}
+		number, ok := token.(stdjson.Number)
+		if !ok {
+			continue
+		}
+		text := string(number)
 		if strings.ContainsAny(text, ".eE") {
-			_, err := typed.Float64()
-			return err != nil
-		}
-	case map[string]interface{}:
-		for _, item := range typed {
-			if hasOutOfRangeNumber(item) {
+			if _, err := number.Float64(); err != nil {
 				return true
 			}
+			continue
 		}
-	case []interface{}:
-		for _, item := range typed {
-			if hasOutOfRangeNumber(item) {
-				return true
-			}
+		if len(strings.TrimPrefix(text, "-")) > maxPlainIntegerDigits {
+			return true
 		}
 	}
-	return false
 }
