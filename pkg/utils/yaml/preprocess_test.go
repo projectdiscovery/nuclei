@@ -538,3 +538,34 @@ func TestPreProcessLeavesDirectiveTextInsideABlockScalar(t *testing.T) {
 	require.Contains(t, string(output), "usage: # !include:missing.yaml")
 	require.Contains(t, string(output), "    # !include:missing.yaml")
 }
+
+// TestPreProcessExpandsADirectiveAfterABlockScalarKey guards the parent column of
+// a block scalar opened on a mapping key inside a list item: taking the column of
+// the dash marked every later line of the item as scalar text, so a real include
+// directive among the item's sibling keys was dropped without a word.
+func TestPreProcessExpandsADirectiveAfterABlockScalarKey(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "args.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	source := fmt.Sprintf("javascript:\n  - code: |\n      Export(1);\n    # !include:%s\n  matchers: []\n", childPath)
+	out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "!include:", "the directive was left unexpanded")
+	require.Contains(t, string(out), "- value", "the include was not expanded")
+}
+
+// TestPreProcessLeavesADirectiveInABareListItemScalarAlone guards the "- |" form
+// used for raw requests: the body is a block scalar too, so directive text in it
+// is the request's own text and must not be expanded or refused.
+func TestPreProcessLeavesADirectiveInABareListItemScalarAlone(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	source := "http:\n  - raw:\n      - |\n        POST / HTTP/1.1\n        Host: {{Hostname}}\n        # !include:notes.yml\n"
+	out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, source, string(out), "the raw request body was rewritten")
+}

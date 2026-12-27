@@ -100,9 +100,9 @@ func blockScalarLines(data []byte) map[int]bool {
 			}
 			inBlock = false
 		}
-		if opensBlockScalar(trimmed) {
+		if parent, ok := blockScalarParent(line); ok {
 			inBlock = true
-			blockIndent = indent
+			blockIndent = parent
 		}
 	}
 	return lines
@@ -120,18 +120,22 @@ func leadingIndent(line []byte) int {
 	return indent
 }
 
-// opensBlockScalar reports whether a trimmed line starts a block scalar: a
-// mapping key whose value is "|" or ">", with optional chomping and indentation
-// indicators and an optional comment after it.
-func opensBlockScalar(trimmed string) bool {
+// blockScalarParent reports whether the line opens a block scalar and, if it
+// does, the column that owns it: the column of the mapping key, or of the last
+// list dash when the item is the value itself, as in "- |". A line indented
+// deeper than that column is the scalar's content, and a line at the column ends
+// it. The column of the dash itself cannot own a "key: |" value: a sibling key of
+// the same list item is indented to the key's column, not past the dash.
+func blockScalarParent(line []byte) (int, bool) {
+	trimmed := strings.TrimSpace(string(line))
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return false
+		return 0, false
 	}
 	if index := strings.Index(trimmed, " #"); index >= 0 {
 		trimmed = strings.TrimSpace(trimmed[:index])
 	}
 	if trimmed == "" {
-		return false
+		return 0, false
 	}
 	// strip the chomping indicator and the indentation indicator, in either order
 	for range 2 {
@@ -139,16 +143,70 @@ func opensBlockScalar(trimmed string) bool {
 		if last == '+' || last == '-' || (last >= '0' && last <= '9') {
 			trimmed = trimmed[:len(trimmed)-1]
 			if trimmed == "" {
-				return false
+				return 0, false
 			}
 			continue
 		}
 		break
 	}
 	if !strings.HasSuffix(trimmed, "|") && !strings.HasSuffix(trimmed, ">") {
-		return false
+		return 0, false
 	}
-	return strings.Contains(trimmed[:len(trimmed)-1], ":")
+	head := trimmed[:len(trimmed)-1]
+	if !strings.Contains(head, ":") {
+		// "- |" and "- - |": the value is the item itself, and the item's dash
+		// owns it. Text after the dash that is not another dash would be a key.
+		if column, ok := lastListDashColumn(line); ok {
+			return column, true
+		}
+		return 0, false
+	}
+	// "key: |" and "- key: |": the key's column owns the value
+	return firstKeyColumn(line), true
+}
+
+// firstKeyColumn is the column of the first character after any leading spaces
+// and list dashes, which is where the mapping key starts.
+func firstKeyColumn(line []byte) int {
+	column := 0
+	for column < len(line) {
+		switch {
+		case line[column] == ' ' || line[column] == '\t':
+			column++
+		case line[column] == '-' && isListItemDash(line, column):
+			column++
+		default:
+			return column
+		}
+	}
+	return column
+}
+
+// lastListDashColumn is the column of the last list dash that starts the line.
+func lastListDashColumn(line []byte) (int, bool) {
+	last, found := 0, false
+	column := 0
+	for column < len(line) {
+		switch {
+		case line[column] == ' ' || line[column] == '\t':
+			column++
+		case line[column] == '-' && isListItemDash(line, column):
+			last, found = column, true
+			column++
+		default:
+			return last, found
+		}
+	}
+	return last, found
+}
+
+// isListItemDash reports whether the dash at column starts a list item: it is the
+// last character of the line or is followed by a space or a tab.
+func isListItemDash(line []byte, column int) bool {
+	if column+1 >= len(line) {
+		return true
+	}
+	return line[column+1] == ' ' || line[column+1] == '\t'
 }
 
 // includeDirective is one include directive of a template: where its line starts
