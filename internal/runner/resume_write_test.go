@@ -394,3 +394,40 @@ func TestSaveResumeFileInPlaceSavesTheCopyBeforeTheWrite(t *testing.T) {
 	require.True(t, copyPresent, "the copy was not on the disk when the in-place write started")
 	require.Contains(t, err.Error(), filepath.Join(cache, "nuclei", "resume"), "the error does not name the copy")
 }
+
+// TestSaveResumeConfigDoesNotFollowAReplacedTempFile guards a directory another
+// user owns: the temporary file is created beside the checkpoint, and that user
+// can swap the name for a link to a file of their choosing. The mode and the
+// owner are set through the descriptor, so the link is not followed, and the
+// rename does not put the link under the checkpoint's name.
+func TestSaveResumeConfigDoesNotFollowAReplacedTempFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the mode this test watches is not a mode on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "checkpoint.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o644))
+
+	victim := filepath.Join(t.TempDir(), "victim.cfg")
+	require.NoError(t, os.WriteFile(victim, []byte("do not touch"), 0o600))
+
+	original := resumeTempFileHook
+	resumeTempFileHook = func(name string) {
+		// what another user who owns the directory can do between the create and
+		// the write
+		require.NoError(t, os.Remove(name))
+		require.NoError(t, os.Symlink(victim, name))
+	}
+	t.Cleanup(func() { resumeTempFileHook = original })
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	err := runner.SaveResumeConfig(path)
+	require.Error(t, err, "the save used a temporary file another user replaced")
+
+	info, statErr := os.Stat(victim)
+	require.NoError(t, statErr)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the link was followed and the victim's mode changed")
+	kept, readErr := os.ReadFile(victim)
+	require.NoError(t, readErr)
+	require.Equal(t, "do not touch", string(kept))
+}

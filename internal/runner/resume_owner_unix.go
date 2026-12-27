@@ -10,9 +10,11 @@ import (
 
 // preserveResumeOwner gives the temporary file the owner of the checkpoint it is
 // about to replace, so a save under sudo does not leave the checkpoint owned by
-// root. It is best effort: a filesystem or an unprivileged process may refuse the
-// change, and that is not a reason to lose the checkpoint.
-func preserveResumeOwner(tempName string, previous fs.FileInfo) {
+// root. The change goes through the descriptor, so a link another user put in the
+// temporary file's place cannot redirect it. It is best effort: a filesystem or
+// an unprivileged process may refuse the change, and that is not a reason to lose
+// the checkpoint.
+func preserveResumeOwner(file *os.File, previous fs.FileInfo) {
 	if previous == nil {
 		return
 	}
@@ -20,5 +22,5 @@ func preserveResumeOwner(tempName string, previous fs.FileInfo) {
 	if !ok {
 		return
 	}
-	_ = os.Chown(tempName, int(stat.Uid), int(stat.Gid))
+	_ = file.Chown(int(stat.Uid), int(stat.Gid))
 }

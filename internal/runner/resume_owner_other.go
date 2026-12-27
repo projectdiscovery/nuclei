@@ -2,7 +2,10 @@
 
 package runner
 
-import "io/fs"
+import (
+	"io/fs"
+	"os"
+)
 
 // preserveResumeOwner is a no-op where file ownership is not a Unix uid and gid.
-func preserveResumeOwner(string, fs.FileInfo) {}
+func preserveResumeOwner(*os.File, fs.FileInfo) {}

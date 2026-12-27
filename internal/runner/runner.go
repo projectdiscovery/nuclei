@@ -1333,6 +1333,9 @@ var writeResumeFile = func(path string, data []byte) error {
 	}
 	tempName := temp.Name()
 	defer func() { _ = os.Remove(tempName) }()
+	if resumeTempFileHook != nil {
+		resumeTempFileHook(tempName)
+	}
 
 	if _, err := temp.Write(data); err != nil {
 		_ = temp.Close()
@@ -1344,15 +1347,30 @@ var writeResumeFile = func(path string, data []byte) error {
 		_ = temp.Close()
 		return err
 	}
+	written, err := temp.Stat()
+	if err != nil {
+		_ = temp.Close()
+		return err
+	}
+	// The mode and the owner are set through the descriptor and not by name: the
+	// temporary file lives in the checkpoint's directory, which another user can
+	// own, and a chmod or chown by path follows a link that user puts in its
+	// place. A filesystem that refuses the mode, such as some CIFS and FUSE
+	// mounts, is not a reason to lose the checkpoint: the bytes are written and
+	// synced already.
+	_ = temp.Chmod(mode)
+	// the renamed file takes the owner of the checkpoint it replaces, so a run
+	// under sudo does not leave the file owned by root
+	preserveResumeOwner(temp, previous)
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	// A filesystem that refuses chmod, such as some CIFS and FUSE mounts, is not a
-	// reason to lose the checkpoint: the bytes are written and synced already.
-	_ = os.Chmod(tempName, mode)
-	// the renamed file takes the owner of the checkpoint it replaces, so a run
-	// under sudo does not leave the file owned by root
-	preserveResumeOwner(tempName, previous)
+	// the name has to still be the file this write created: a directory another
+	// user controls can swap it for a link, and the rename would put that link
+	// under the checkpoint's name
+	if current, statErr := os.Lstat(tempName); statErr == nil && !os.SameFile(written, current) {
+		return fmt.Errorf("resume checkpoint temporary file %q was replaced during the write", tempName)
+	}
 
 	if err := renameResumeFile(tempName, path); err != nil {
 		// The checkpoint cannot be replaced, as a bind-mounted file cannot be:
@@ -1363,6 +1381,11 @@ var writeResumeFile = func(path string, data []byte) error {
 	}
 	return nil
 }
+
+// resumeTempFileHook runs with the temporary checkpoint's name right after it is
+// created, so a test can replace it the way another user who owns the directory
+// could. It is nil outside tests.
+var resumeTempFileHook func(name string)
 
 // renameResumeFile replaces the checkpoint with the file written beside it. It is
 // a variable so a test can fail that last step while the rest of the writer runs,
