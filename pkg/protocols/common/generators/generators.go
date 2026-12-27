@@ -4,6 +4,7 @@ package generators
 
 import (
 	"maps"
+	"math"
 	"math/rand"
 
 	"github.com/pkg/errors"
@@ -192,10 +193,26 @@ func (i *Iterator) Total() int {
 	case ClusterBombAttack:
 		count = 1
 		for _, p := range i.payloads {
-			count *= len(p.values)
+			count = combinationsTotal(count, len(p.values))
 		}
 	}
 	return count
+}
+
+// combinationsTotal returns the product of the combinations counted so far and
+// the values of one more payload set, stopping at the largest int rather than
+// wrapping. A clusterbomb of three 1300-line payload sets has more combinations
+// than a 32-bit int holds, and multiplying in an int wrapped it negative: the
+// iterator then reported itself finished before its first value and the template
+// sent nothing, with no error.
+func combinationsTotal(count, values int) int {
+	if count == 0 || values == 0 {
+		return 0
+	}
+	if count > math.MaxInt/values {
+		return math.MaxInt
+	}
+	return count * values
 }
 
 // Value returns the next value for an iterator

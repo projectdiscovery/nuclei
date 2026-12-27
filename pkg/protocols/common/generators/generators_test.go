@@ -3,6 +3,7 @@ package generators
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -343,4 +344,31 @@ func TestBatteringRamOverrideRequiresSinglePayloadSet(t *testing.T) {
 	generator, err := New(map[string]interface{}{"username": usernames}, PitchForkAttack, "", catalogInstance, "batteringram", getOptions(false))
 	require.Nil(t, err, "single payload set with batteringram override must be accepted")
 	require.Equal(t, BatteringRamAttack, generator.Type, "override must set the effective attack type")
+}
+
+// a clusterbomb total larger than a 32-bit int used to wrap negative: the
+// iterator then reported itself finished before its first value and the template
+// sent nothing, with no error. Three payload sets of 1300 lines are enough.
+func TestClusterBombTotalDoesNotWrap(t *testing.T) {
+	values := make([]string, 1300)
+	for i := range values {
+		values[i] = fmt.Sprintf("v%d", i)
+	}
+	payloads := map[string]interface{}{"a": values, "b": values, "c": values}
+
+	generator, err := New(payloads, ClusterBombAttack, "", disk.NewCatalog(""), "", getOptions(false))
+	require.NoError(t, err)
+
+	iterator := generator.NewIterator()
+	total := iterator.Total()
+	require.Greater(t, total, 0, "the total of %d combinations wrapped negative", len(values)*len(values)*len(values))
+	if strconv.IntSize == 64 {
+		require.Equal(t, len(values)*len(values)*len(values), total)
+	}
+
+	value, ok := iterator.Value()
+	require.True(t, ok, "the iterator reported itself finished before its first value")
+	require.Equal(t, "v0", value["a"])
+	require.Equal(t, "v0", value["b"])
+	require.Equal(t, "v0", value["c"])
 }
