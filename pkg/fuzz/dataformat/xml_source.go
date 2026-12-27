@@ -248,10 +248,26 @@ func (n *xmlNode) attribute(local string) (xmlNodeAttr, bool) {
 
 // textSpan returns the range of the element's text when the element has exactly
 // one run of it, and an empty range inside the element when it has none.
-func (n *xmlNode) textSpan() (xmlSpan, bool) {
-	switch len(n.texts) {
+// A pretty-printed element puts a whitespace run before and after its value, so
+// a run that holds nothing but whitespace is not counted: the value keeps its
+// span, and the document is not rebuilt without its prefixes.
+func (n *xmlNode) textSpan(doc string) (xmlSpan, bool) {
+	runs := n.texts
+	if len(runs) > 1 {
+		valued := make([]xmlSpan, 0, len(runs))
+		for _, run := range runs {
+			if strings.TrimSpace(doc[run.start:run.end]) == "" {
+				continue
+			}
+			valued = append(valued, run)
+		}
+		if len(valued) > 0 {
+			runs = valued
+		}
+	}
+	switch len(runs) {
 	case 1:
-		return n.texts[0], true
+		return runs[0], true
 	case 0:
 		if n.selfClosing {
 			// the "/>" is what text replaces: it becomes ">text</name>"
@@ -277,7 +293,7 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 	switch typed := value.(type) {
 	case string:
 		source.values[path] = typed
-		if span, ok := node.textSpan(); ok {
+		if span, ok := node.textSpan(source.raw); ok {
 			source.spans[path] = span
 		}
 		return value
@@ -287,7 +303,7 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 			case key == "#text":
 				leaf := appendXMLPath(path, key)
 				source.values[leaf] = toStringValue(child)
-				if span, ok := node.textSpan(); ok {
+				if span, ok := node.textSpan(source.raw); ok {
 					source.spans[leaf] = span
 				}
 			case strings.HasPrefix(key, "-"):
@@ -314,7 +330,7 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 			// an element with nothing in it still has to be named by the map,
 			// or the document cannot be written back
 			source.values[path] = ""
-			if span, ok := node.textSpan(); ok {
+			if span, ok := node.textSpan(source.raw); ok {
 				source.spans[path] = span
 			}
 			return ""
