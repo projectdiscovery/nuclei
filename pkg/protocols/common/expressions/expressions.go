@@ -251,9 +251,16 @@ func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]inter
 	return exps
 }
 
-// maxFailedLooks bounds how many open markers may look for a closer and find
-// none within the length an expression may have.
-const maxFailedLooks = 4096
+const (
+	// maxFailedLooks bounds how many open markers may look for a closer and find
+	// none within the length an expression may have.
+	maxFailedLooks = 4096
+
+	// maxExpressionLen is the longest expression the scan reads between its
+	// markers. A template expression is a short call or a comparison, and a
+	// candidate longer than this is text that happens to sit between two markers.
+	maxExpressionLen = 4096
+)
 
 // expressionSpan is one expression in template text: data[start:end] is the
 // whole marker and expression is the text between its markers.
@@ -300,7 +307,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		// gap longer than that cannot end an expression, so the opener costs one
 		// bounded look and nothing else, and it does not spend the budget: the
 		// expressions after a run of them still get theirs.
-		limit := inner + maxCachedSourceLen + len(closeMarker)
+		limit := inner + maxExpressionLen + len(closeMarker)
 		if limit > len(data) {
 			limit = len(data)
 		}
@@ -317,7 +324,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			// A failed search that found no close marker at all means no later open
 			// marker can find one either, so the scan is over instead of rescanning
 			// the suffix once per open marker.
-			if strings.Index(data[inner:], closeMarker) < 0 {
+			if !strings.Contains(data[inner:], closeMarker) {
 				break
 			}
 		} else if expression := data[inner:closeIndex]; isExpression(expression, base) {
@@ -338,23 +345,29 @@ func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 	var quote byte
 	depth := 0
 	for i := start; i+len(closeMarker) <= len(data); i++ {
+		// The closer is matched before the character is read as anything else:
+		// a closer that is itself a bracket, such as "]]", would otherwise be
+		// counted as a closing bracket and never end the expression.
+		if quote == 0 && strings.HasPrefix(data[i:], closeMarker) {
+			return i, i - start + len(closeMarker)
+		}
+
 		switch char := data[i]; {
 		case quote != 0:
-			if char == '\\' {
+			switch char {
+			case '\\':
 				i++
-			} else if char == quote {
+			case quote:
 				quote = 0
 			}
 		case char == '\'' || char == '"':
 			quote = char
-		case char == '[' || char == '(':
+		case char == '(':
 			depth++
-		case char == ']' || char == ')':
+		case char == ')':
 			if depth > 0 {
 				depth--
 			}
-		case depth == 0 && strings.HasPrefix(data[i:], closeMarker):
-			return i, i - start + len(closeMarker)
 		}
 	}
 

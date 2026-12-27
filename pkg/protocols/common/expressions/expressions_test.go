@@ -407,3 +407,24 @@ func TestFindExpressionSpansReachesAnExpressionAfterRejectedCandidates(t *testin
 	require.NoError(t, err)
 	require.Contains(t, rendered, "A", "the expression after the rejected candidates is left unrendered")
 }
+
+// TestFindExpressionsWithBracketMarkers guards a closer that is itself a bracket:
+// "]]" was counted as a closing bracket before it could end the expression, so a
+// template written with [[ ]] markers found nothing.
+func TestFindExpressionsWithBracketMarkers(t *testing.T) {
+	require.Equal(t, []string{"to_upper('a')"}, FindExpressions("[[to_upper('a')]]", "[[", "]]", nil))
+}
+
+// TestFindExpressionSpansReadsALongExpression guards the length the scan reads
+// between markers: an expression longer than the cache threshold is still an
+// expression, and only a candidate longer than the scan's own limit is skipped.
+func TestFindExpressionSpansReadsALongExpression(t *testing.T) {
+	// a single argument longer than the cache threshold, still well inside the
+	// scan's limit
+	arg := strings.Repeat("a", maxCachedSourceLen+100)
+	text := "{{to_upper('" + arg + "')}}"
+
+	spans := findExpressionSpans(text, marker.ParenthesisOpen, marker.ParenthesisClose, nil)
+	require.Len(t, spans, 1, "an expression longer than the cache threshold is still an expression")
+	require.Equal(t, "to_upper('"+arg+"')", spans[0].expression)
+}
