@@ -447,7 +447,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if target.MetaInput.CustomIP != "" {
 		data["ip"] = target.MetaInput.CustomIP
 	} else {
-		data["ip"] = request.dialer.GetDialedIP(hostname)
+		data["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn)
 	}
 	if len(stepDurations) > 0 {
 		addWebsocketDurationFields(data, stepDurations)
