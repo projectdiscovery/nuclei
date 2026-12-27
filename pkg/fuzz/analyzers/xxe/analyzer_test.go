@@ -1,6 +1,7 @@
 package xxe
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,7 +22,7 @@ func TestAnalyzerRegistered(t *testing.T) {
 // a response that carries the contents of the file the entity asked for is the
 // proof: the parser resolved the entity and read the file
 func TestMatchXXEFileContents(t *testing.T) {
-	evidence, matched := MatchXXE("r\nroot:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n")
+	evidence, matched := MatchXXE("r\nroot:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n", "file:///etc/passwd")
 	require.True(t, matched)
 	require.Contains(t, evidence, "local file")
 }
@@ -29,30 +30,53 @@ func TestMatchXXEFileContents(t *testing.T) {
 // a parser that tried and failed to load the entity says so in its error, which
 // is proof the declaration was resolved rather than rejected
 func TestMatchXXEParserError(t *testing.T) {
-	evidence, matched := MatchXXE("warning: failed to load external entity \"file:///etc/passwd\"\n")
+	for _, body := range []string{
+		`warning: failed to load external entity "file:///etc/passwd"`,
+		`error: unable to resolve external entity "file:///etc/passwd"`,
+		`failed to load external DTD http://xxe-canary.invalid/xxe.dtd`,
+	} {
+		evidence, matched := MatchXXE(body, "file:///etc/passwd")
+		require.True(t, matched, "a resolution error was not recognised: %s", body)
+		require.Contains(t, evidence, "parser tried")
+	}
+}
+
+// a parser that refuses the document never loaded anything, so a rejection is
+// not a finding however firmly it is worded
+func TestMatchXXEDoesNotMatchARejection(t *testing.T) {
+	for _, body := range []string{
+		"doctype is not allowed",
+		"undefined entity: xxe",
+		"External entity resolution is disabled for security reasons",
+		"entity is not defined",
+	} {
+		_, matched := MatchXXE(body, "file:///etc/passwd")
+		require.False(t, matched, "a rejection was reported as a resolved entity: %s", body)
+	}
+}
+
+// an HTML error page that wraps a parser error is still a parser error
+func TestMatchXXEKeepsAParserErrorInsideAnHTMLPage(t *testing.T) {
+	body := "<!DOCTYPE html><html><body><h1>500</h1><p>failed to load external entity file:///etc/passwd</p></body></html>"
+	_, matched := MatchXXE(body, "file:///etc/passwd")
 	require.True(t, matched)
-	require.Contains(t, evidence, "parser reported")
 }
 
 // an application that writes the document it was sent back to the page has not
 // resolved anything, and must not be reported
 func TestMatchXXEDoesNotMatchAReflectedPayload(t *testing.T) {
-	for _, body := range []string{
-		`<?xml version="1.0"?><!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><r>&xxe;</r>`,
-		`<request><!DOCTYPE r SYSTEM "http://xxe-canary.invalid/xxe.dtd"><r/></request>`,
-	} {
-		_, matched := MatchXXE(body)
-		require.False(t, matched, "a reflected document was reported as a resolved entity: %s", body)
-	}
+	body := `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><r>&xxe;</r>`
+	_, matched := MatchXXE(body, "file:///etc/passwd")
+	require.False(t, matched, "a reflected document was reported as a resolved entity")
 }
 
 // an ordinary XML response is not a hit
 func TestMatchXXEKeepsAnOrdinaryResponse(t *testing.T) {
-	_, matched := MatchXXE(`<?xml version="1.0"?><response><status>ok</status></response>`)
+	_, matched := MatchXXE(`<?xml version="1.0"?><response><status>ok</status></response>`, "file:///etc/passwd")
 	require.False(t, matched)
 }
 
-// a page that already prints a parser error before any payload was sent says
+// a page that already prints a parser error before any document was sent says
 // nothing about this request, so the analyzer reports nothing
 func TestAnalyzeIgnoresABaselineThatAlreadyShowsTheEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,18 +84,20 @@ func TestAnalyzeIgnoresABaselineThatAlreadyShowsTheEvidence(t *testing.T) {
 	}))
 	defer server.Close()
 
-	matched, _, err := (&Analyzer{}).Analyze(newOptions(t, server.URL))
+	matched, _, err := (&Analyzer{}).Analyze(newBodyOptions(t, server.URL))
 	require.NoError(t, err)
 	require.False(t, matched, "a baseline that already carries the evidence was reported as a hit")
 }
 
-// a target whose parser resolves the entity is reported, and the payload that
+// a target whose parser resolves the entity is reported, and the document that
 // found it is named
 func TestAnalyzeReportsAResolvedEntity(t *testing.T) {
+	var transmitted []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := make([]byte, r.ContentLength)
-		_, _ = r.Body.Read(body)
-		if strings.Contains(string(body), "file:///etc/passwd") {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		transmitted = append(transmitted, body)
+		if strings.Contains(body, "file:///etc/passwd") {
 			_, _ = w.Write([]byte("<r>root:x:0:0:root:/root:/bin/bash\n</r>"))
 			return
 		}
@@ -79,32 +105,43 @@ func TestAnalyzeReportsAResolvedEntity(t *testing.T) {
 	}))
 	defer server.Close()
 
-	matched, reason, err := (&Analyzer{}).Analyze(newOptions(t, server.URL))
+	matched, reason, err := (&Analyzer{}).Analyze(newBodyOptions(t, server.URL))
 	require.NoError(t, err)
 	require.True(t, matched, "a parser that read the file was not reported")
 	require.Contains(t, reason, "xxe:")
 	require.Contains(t, reason, "file:///etc/passwd")
+
+	// every document is sent whole: a declaration and DOCTYPE placed inside the
+	// element the body component would replace is not a document at all
+	require.NotEmpty(t, transmitted)
+	for _, body := range transmitted {
+		if strings.HasPrefix(body, "<?xml") {
+			require.True(t, strings.HasPrefix(body, `<?xml version="1.0"`), "a document was sent nested inside the body: %s", body)
+			require.Equal(t, 1, strings.Count(body, "<!DOCTYPE"), "a document carried more than one DOCTYPE: %s", body)
+		}
+	}
 }
 
 // a target that reflects the document it was sent resolves nothing
 func TestAnalyzeDoesNotReportAReflectedDocument(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := make([]byte, r.ContentLength)
-		_, _ = r.Body.Read(body)
-		_, _ = w.Write(body)
+		raw, _ := io.ReadAll(r.Body)
+		_, _ = w.Write(raw)
 	}))
 	defer server.Close()
 
-	matched, _, err := (&Analyzer{}).Analyze(newOptions(t, server.URL))
+	matched, _, err := (&Analyzer{}).Analyze(newBodyOptions(t, server.URL))
 	require.NoError(t, err)
 	require.False(t, matched, "a reflected document was reported as a resolved entity")
 }
 
-// newOptions builds the analyzer options for a request whose body is fuzzed.
-func newOptions(t *testing.T, target string) *analyzers.Options {
+// newBodyOptions builds analyzer options for a request whose XML body is fuzzed,
+// using the field the body component discovers.
+func newBodyOptions(t *testing.T, target string) *analyzers.Options {
 	t.Helper()
 	raw, err := retryablehttp.NewRequest(http.MethodPost, target+"/", strings.NewReader("<r>value</r>"))
 	require.NoError(t, err)
+	raw.Header.Set("Content-Type", "application/xml")
 	body := component.NewBody()
 	parsed, err := body.Parse(raw)
 	require.NoError(t, err)
@@ -115,9 +152,9 @@ func newOptions(t *testing.T, target string) *analyzers.Options {
 		FuzzGenerated: fuzz.GeneratedRequest{
 			Request:       raw,
 			Component:     body,
-			Key:           "body",
-			Value:         "<r>value</r>",
-			OriginalValue: "<r>value</r>",
+			Key:           "r",
+			Value:         "value",
+			OriginalValue: "value",
 		},
 	}
 }
