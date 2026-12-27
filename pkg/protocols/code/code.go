@@ -449,7 +449,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			request.registerInteractshWithoutResponse(input, data, interactshURLs)
 		}
 		request.options.Progress.IncrementFailedRequestsBy(1)
-		return errkit.Wrap(ctx.Err(), "code execution stopped before the script finished")
+		return stoppedRunError(ctx, err)
 	}
 
 	// todo #1: interactsh async callback should be eliminated as it lead to ton of code duplication

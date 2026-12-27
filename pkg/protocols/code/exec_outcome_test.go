@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
 	"testing"
@@ -179,4 +180,32 @@ func TestExecFuncWithOutcomeKeepsARealScriptThatExitedBeforeTheDeadline(t *testi
 	require.Error(t, err)
 	require.True(t, completed, "a script that exited 1 before the deadline was reported as stopped: %v", err)
 	require.Equal(t, "final\n", value)
+}
+
+// an engine that ends on a timeout of its own returns an error that wraps the
+// deadline while the run's context is still live: the run is unfinished and the
+// request returns that error instead of reporting a success
+func TestStoppedRunErrorKeepsTheRunsErrorWhenTheContextIsLive(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	engineErr := fmt.Errorf("sandbox command timed out: %w", context.DeadlineExceeded)
+	_, err, completed := execFuncWithOutcome(ctx, func() (string, error) {
+		return "partial", engineErr
+	})
+	require.False(t, completed)
+	require.NoError(t, ctx.Err())
+
+	stopped := stoppedRunError(ctx, err)
+	require.Error(t, stopped)
+	require.ErrorIs(t, stopped, context.DeadlineExceeded)
+}
+
+// a context that is done stays the error of the stop
+func TestStoppedRunErrorKeepsTheContextsErrorWhenItIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	stopped := stoppedRunError(ctx, errors.New("signal: killed"))
+	require.ErrorIs(t, stopped, context.Canceled)
 }

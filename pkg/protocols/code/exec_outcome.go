@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+
+	"github.com/projectdiscovery/utils/errkit"
 )
 
 // execResult is what a worker produced, sent once it returns.
@@ -79,4 +81,17 @@ func killedByDeadline(ctx context.Context, err error) bool {
 	}
 	var exitErr *exec.ExitError
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == -1
+}
+
+// stoppedRunError is the error of a run that never finished: the context's when
+// it is done, and the run's own otherwise. An engine with a timeout of its own
+// (the docker sandbox) can end first with an error that wraps the deadline while
+// the context is still live, and wrapping the nil context error would report
+// the failed run as a success.
+func stoppedRunError(ctx context.Context, runErr error) error {
+	cause := ctx.Err()
+	if cause == nil {
+		cause = runErr
+	}
+	return errkit.Wrap(cause, "code execution stopped before the script finished")
 }
