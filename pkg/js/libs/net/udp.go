@@ -70,8 +70,8 @@ func ListenUDP(ctx context.Context, localAddress ...string) (*UDPConn, error) {
 	}
 	local := ":0"
 	if len(localAddress) > 0 && localAddress[0] != "" {
-		local = localAddress[0]
-		if err := checkListenAddress(dialers, local); err != nil {
+		local, err = checkListenAddress(dialers, localAddress[0])
+		if err != nil {
 			return nil, err
 		}
 	}

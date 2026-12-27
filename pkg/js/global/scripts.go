@@ -152,6 +152,10 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 		FuncDecl: func(ctx context.Context, host string, port string, timeout ...int) (bool, error) {
 			wait := time.Second
 			if len(timeout) > 0 && timeout[0] > 0 {
+				// the dial waits 5 seconds longer, so that sum must fit too
+				if int64(timeout[0]) > (int64(1<<63-1)-int64(5*time.Second))/int64(time.Second) {
+					return false, errkit.Newf("isUDPPortOpen: timeout is too large (got %d s)", timeout[0])
+				}
 				wait = time.Duration(timeout[0]) * time.Second
 			}
 			if host == "" || port == "" {
@@ -169,6 +173,9 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 				return false, err
 			}
 			defer func() { _ = conn.Close() }()
+			// a cancelled script ends the read instead of waiting out the timeout
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			defer stop()
 			if err := reportPortUnreachable(conn); err != nil {
 				return false, err
 			}
@@ -187,6 +194,9 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 			// than the buffer instead of truncating them
 			buf := make([]byte, 64<<10)
 			_, err = conn.Read(buf)
+			if ctx.Err() != nil {
+				return false, errkit.Newf("isUDPPortOpen interrupted: %v", context.Cause(ctx))
+			}
 			var netErr net.Error
 			switch {
 			case err == nil:

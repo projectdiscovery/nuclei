@@ -1449,6 +1449,30 @@ func TestRace(t *testing.T) {
 }
 
 func TestListen(t *testing.T) {
+	t.Run("binds the address it checked", func(t *testing.T) {
+		// a name that answers loopback when checked must not be resolved
+		// again at bind time, where it could answer another address
+		orig := resolveListenAddr
+		t.Cleanup(func() { resolveListenAddr = orig })
+		resolveListenAddr = func(network, address string) (*net.TCPAddr, error) {
+			if address == "rebind.invalid:0" {
+				return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, nil
+			}
+			return orig(network, address)
+		}
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		got, err := rt.RunString(`(function(){
+			const tcp = net.Listen('tcp', 'rebind.invalid:0');
+			const udp = net.ListenUDP('rebind.invalid:0');
+			const ok = tcp.Address().startsWith('127.0.0.1:') && udp.LocalAddress().startsWith('127.0.0.1:');
+			tcp.Close();
+			udp.Close();
+			return ok;
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "true", got.String())
+	})
+
 	t.Run("accepts a callback from the target", func(t *testing.T) {
 		rt := newWireRuntime(t, "127.0.0.1:1")
 		// the "target": connects back to the port the script announces

@@ -54,10 +54,11 @@ func Listen(ctx context.Context, protocol, address string) (*Listener, error) {
 	if proxyURLFromContext(ctx) != "" || dialers.SocksProxy {
 		return nil, fmt.Errorf("listeners cannot be used while a proxy is configured: a callback would reveal the scanner's address")
 	}
-	if err := checkListenAddress(dialers, address); err != nil {
+	bind, err := checkListenAddress(dialers, address)
+	if err != nil {
 		return nil, err
 	}
-	l, err := net.Listen("tcp", address)
+	l, err := net.Listen("tcp", bind)
 	if err != nil {
 		return nil, err
 	}
@@ -67,22 +68,28 @@ func Listen(ctx context.Context, protocol, address string) (*Listener, error) {
 	return &Listener{ctx: ctx, listener: tcp, timeout: getTimeoutFromContext(ctx)}, nil
 }
 
+// resolveListenAddr resolves a listen address; tests replace it.
+var resolveListenAddr = net.ResolveTCPAddr
+
 // checkListenAddress allows loopback listeners freely. Any other address,
 // including an empty or unspecified host that binds every interface, exposes
 // a port to the network and needs -allow-local-file-access, the opt-in for
 // templates that reach outside the scan.
-func checkListenAddress(dialers *protocolstate.Dialers, address string) error {
+//
+// It returns the address to bind: the checked loopback address itself, so a
+// host name cannot resolve to another address when the socket binds.
+func checkListenAddress(dialers *protocolstate.Dialers, address string) (string, error) {
 	if dialers.LocalFileAccessAllowed {
-		return nil
+		return address, nil
 	}
-	addr, err := net.ResolveTCPAddr("tcp", address)
+	addr, err := resolveListenAddr("tcp", address)
 	if err != nil {
-		return fmt.Errorf("invalid listen address %q: %w", address, err)
+		return "", fmt.Errorf("invalid listen address %q: %w", address, err)
 	}
 	if addr.IP != nil && addr.IP.IsLoopback() {
-		return nil
+		return addr.String(), nil
 	}
-	return fmt.Errorf("listening on %q exposes a port to the network: use a loopback address such as 127.0.0.1:0, or enable -allow-local-file-access", address)
+	return "", fmt.Errorf("listening on %q exposes a port to the network: use a loopback address such as 127.0.0.1:0, or enable -allow-local-file-access", address)
 }
 
 // Accept waits up to the timeout for the next connection.

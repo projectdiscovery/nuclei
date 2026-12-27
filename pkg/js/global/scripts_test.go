@@ -257,6 +257,25 @@ func TestIsUDPPortOpen(t *testing.T) {
 	if got := evalString(t, runtime, `attempt(() => isUDPPortOpen('', '53'))`); !strings.Contains(got, "isUDPPortOpen: host or port is empty") {
 		t.Errorf("empty host = %q", got)
 	}
+
+	// a timeout whose duration overflows is refused, like sleep
+	if got := evalString(t, runtime, fmt.Sprintf(`attempt(() => isUDPPortOpen('127.0.0.1', '%s', 9223372037))`, port(silent))); !strings.Contains(got, "timeout is too large") {
+		t.Errorf("overflowing timeout = %q", got)
+	}
+
+	// a cancelled script ends the probe at once, with an error, not true
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	runtime.SetContext(ctx)
+	defer runtime.SetContext(context.Background())
+	start := time.Now()
+	got := evalString(t, runtime, fmt.Sprintf(`attempt(() => isUDPPortOpen('127.0.0.1', '%s', 10))`, port(silent)))
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("isUDPPortOpen was not interrupted, took %s", elapsed)
+	}
+	if !strings.Contains(got, "isUDPPortOpen interrupted") {
+		t.Fatalf("interrupted isUDPPortOpen = %q", got)
+	}
 }
 
 func TestRandInt(t *testing.T) {
