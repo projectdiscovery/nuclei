@@ -2,9 +2,8 @@ package generators
 
 import (
 	"os"
+	"strings"
 	"sync"
-
-	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
 var (
@@ -16,8 +15,7 @@ func parseEnvVars() map[string]interface{} {
 	sliceEnvVars := os.Environ()
 	parsedEnvVars := make(map[string]interface{}, len(sliceEnvVars))
 	for _, envVar := range sliceEnvVars {
-		key, _ := stringsutil.Before(envVar, "=")
-		val, _ := stringsutil.After(envVar, "=")
+		key, val, _ := strings.Cut(envVar, "=")
 		parsedEnvVars[key] = val
 	}
 	return parsedEnvVars

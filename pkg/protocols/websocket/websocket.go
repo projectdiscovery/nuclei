@@ -27,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -103,7 +104,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.CustomFastdialer,
+		CustomDialer: options.CheckedDialer(),
 	})
 	if err != nil {
 		return errors.Wrap(err, "could not get network client")
@@ -297,6 +298,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		Protocols: subprotocols,
 		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
 		NetDial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialCtx, err := request.options.CheckDialAddress(ctx, address)
+			if err != nil {
+				return nil, err
+			}
+			ctx = dialCtx
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
 			dialErr = err
@@ -330,12 +336,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	// Reject empty/zero ports in the dial URL host (e.g. ws://host:/path from
 	// a portless {{Port}}) before gobwas dials TCP port 0.
+	streamKey := addressToDial
 	if dialURL, parseErr := url.Parse(addressToDial); parseErr == nil && dialURL.Host != "" {
 		if err := protocolstate.ValidateDialAddress(dialURL.Host); err != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return err
 		}
+		streamKey = dialURL.Host
 	}
 
 	if err := requestOptions.HostBackoffWait(target.Context(), addressToDial); err != nil {
@@ -351,6 +359,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 		return errors.Wrap(err, "could not take rate limit")
 	}
+
+	ticket, admitErr := requestOptions.StreamLimit.Acquire(target.Context(), streamKey)
+	if admitErr != nil {
+		return errors.Wrap(admitErr, "could not admit request")
+	}
+	defer func() {
+		ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr), Refused: hostlimit.IsRefused(dialErr), Answered: dialed && dialErr == nil})
+	}()
 
 	timeStart := time.Now()
 	// websocketDialer.Timeout (-timeout) bounds the whole handshake, the
@@ -431,7 +447,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if target.MetaInput.CustomIP != "" {
 		data["ip"] = target.MetaInput.CustomIP
 	} else {
-		data["ip"] = request.dialer.GetDialedIP(hostname)
+		data["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn, len(request.options.Options.Proxy) > 0)
 	}
 	if len(stepDurations) > 0 {
 		addWebsocketDurationFields(data, stepDurations)

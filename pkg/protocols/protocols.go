@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net"
 	"reflect"
 	"sync/atomic"
 
@@ -35,8 +37,11 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/httpservice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -125,7 +130,15 @@ type ExecutorOptions struct {
 	HostErrorsCache hosterrorscache.CacheInterface
 	// HostBackoff paces a host that signals it is being overloaded, so a scan
 	// slows down for it instead of being blocked outright. Nil disables it.
-	HostBackoff *hostbackoff.Governor
+	HostBackoff hostbackoff.Pacer
+	// HTTPService answers whether an input port speaks HTTP, for service placement.
+	HTTPService *httpservice.Cache
+	// HostLimit adapts in-flight requests per endpoint to what it can take.
+	HostLimit *hostlimit.Limiter
+	// StreamLimit bounds concurrent raw connections (network, JS) per endpoint.
+	// It is separate from HostLimit so idle sockets that wait for a banner
+	// never hold the slots HTTP requests need.
+	StreamLimit *hostlimit.Limiter
 	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
 	CatchAll *catchall.Detector
 	// Stop execution once first match is found (Assigned while parsing templates)
@@ -158,8 +171,11 @@ type ExecutorOptions struct {
 	Flow string
 	// IsMultiProtocol is true if template has more than one protocol
 	IsMultiProtocol bool
-	// templateStore is a map which contains template context for each scan  (i.e input * template-id pair)
-	templateCtxStore *mapsutil.SyncLockMap[string, *contextargs.Context]
+	// templateCtxStore holds the template context of every scan. A workflow
+	// step's subtemplates run at the same time and share the options of their
+	// step, so the store is created by whichever of them asks for a template
+	// context first; the pointer publishes it to the others.
+	templateCtxStore atomic.Pointer[mapsutil.SyncLockMap[string, *contextargs.Context]]
 	// JsCompiler is abstracted javascript compiler which adds node modules and provides execution
 	// environment for javascript templates
 	JsCompiler *compiler.Compiler
@@ -245,13 +261,117 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 	return nil
 }
 
+// PolicyDialer returns the dialer an embedder handed in, or nil when the scan has
+// an address policy of its own. The default dialer carries the deny list built
+// from -exclude and -restrict-local-network-access; a dialer from an embedder does
+// not, so a protocol that cannot check an address itself keeps the default one for
+// such a scan.
+func (e *ExecutorOptions) PolicyDialer() *fastdialer.Dialer {
+	if e.CustomFastdialer == nil {
+		return nil
+	}
+	if e.hasAddressPolicy() {
+		return nil
+	}
+	return e.CustomFastdialer
+}
+
+// CheckedDialer returns the dialer for a protocol that applies the scan's address
+// policy to each address itself with CheckDialAddress: the embedder's dialer, or
+// nil for the default one. A protocol that takes this dialer has to call
+// CheckDialAddress before every dial.
+func (e *ExecutorOptions) CheckedDialer() *fastdialer.Dialer {
+	return e.CustomFastdialer
+}
+
+// hasAddressPolicy reports whether the scan refuses addresses of its own, through
+// -exclude or -restrict-local-network-access.
+func (e *ExecutorOptions) hasAddressPolicy() bool {
+	return e.Options != nil && (e.Options.RestrictLocalNetworkAccess || len(e.Options.ExcludeTargets) > 0)
+}
+
+// CheckDialAddress applies the scan's address policy to an address about to be
+// dialed through the embedder's dialer. That dialer carries no deny list, so the
+// address is checked here: a literal IP against the policy, a host name against
+// the addresses the dialer resolves it to, and the connection is pinned to the
+// address that was checked, which keeps the name for the TLS handshake. The
+// returned context carries the pin. A scan with no policy of its own, or one
+// using the default dialer, gets its context back unchanged.
+func (e *ExecutorOptions) CheckDialAddress(ctx context.Context, address string) (context.Context, error) {
+	if e.CustomFastdialer == nil || !e.hasAddressPolicy() {
+		return ctx, nil
+	}
+	executionID := ""
+	if e.Options != nil {
+		executionID = e.Options.ExecutionId
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	if net.ParseIP(host) != nil {
+		if !protocolstate.IsHostAllowed(executionID, host) {
+			return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
+		}
+		return context.WithValue(ctx, fastdialer.IP, host), nil
+	}
+
+	// The name is checked before it is resolved: a name the scan excludes is
+	// refused whatever the dialer resolves it to, and an address check alone
+	// would let it through on an allowed address.
+	if !protocolstate.IsHostnameAllowed(executionID, host) {
+		return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
+	}
+
+	// A target that pins its own address keeps it, once the policy accepts it. A
+	// pin that is not an address would be resolved again by the dialer, so the
+	// address that reaches the network would be one the policy never saw.
+	if override := contextargs.ResolveOverride(ctx, host); override != "" {
+		if net.ParseIP(override) == nil {
+			return ctx, fmt.Errorf("the address pinned for %s is not an IP address: %q", host, override)
+		}
+		if !protocolstate.IsHostAllowed(executionID, override) {
+			return ctx, fmt.Errorf("%s is refused by the scan's network policy", override)
+		}
+		return context.WithValue(ctx, fastdialer.IP, override), nil
+	}
+
+	data, err := e.CustomFastdialer.GetDNSData(host)
+	if err != nil {
+		return ctx, err
+	}
+	if address, ok := allowedResolvedAddress(executionID, data.A, data.AAAA); ok {
+		return context.WithValue(ctx, fastdialer.IP, address), nil
+	}
+	return ctx, fmt.Errorf("%s resolves only to addresses the scan's network policy refuses", host)
+}
+
+// allowedResolvedAddress returns the first resolved address the scan's network
+// policy allows. Every address is checked: a name that resolves to a refused one
+// and an allowed one reaches only the allowed one, and a name that resolves only
+// to refused addresses reaches nothing.
+func allowedResolvedAddress(executionID string, ipv4, ipv6 []string) (string, bool) {
+	for _, candidate := range append(append([]string{}, ipv4...), ipv6...) {
+		if protocolstate.IsHostAllowed(executionID, candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
 // HostBackoffWait pauses for the delay address has earned with HostBackoff.
 func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) error {
+	if e.HostBackoff == nil {
+		return nil
+	}
 	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
 }
 
 // HostBackoffObserveDial reports a connection attempt to address to HostBackoff.
 func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
+	if e.HostBackoff == nil {
+		return
+	}
 	// a canceled dial is the scan stopping, not the host asking for less traffic
 	if errors.Is(err, context.Canceled) {
 		return
@@ -271,7 +391,12 @@ func (e *ExecutorOptions) GetThreadsForNPayloadRequests(totalRequests int, curre
 
 // CreateTemplateCtxStore creates template context store (which contains templateCtx for every scan)
 func (e *ExecutorOptions) CreateTemplateCtxStore() {
-	e.templateCtxStore = &mapsutil.SyncLockMap[string, *contextargs.Context]{
+	e.templateCtxStore.Store(newTemplateCtxStore())
+}
+
+// newTemplateCtxStore returns an empty store.
+func newTemplateCtxStore() *mapsutil.SyncLockMap[string, *contextargs.Context] {
+	return &mapsutil.SyncLockMap[string, *contextargs.Context]{
 		Map:      make(map[string]*contextargs.Context),
 		ReadOnly: atomic.Bool{},
 	}
@@ -280,16 +405,16 @@ func (e *ExecutorOptions) CreateTemplateCtxStore() {
 // RemoveTemplateCtx removes template context of given scan from store
 func (e *ExecutorOptions) RemoveTemplateCtx(input *contextargs.MetaInput) {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		e.templateCtxStore.Delete(scanId)
+	if store := e.templateCtxStore.Load(); store != nil {
+		store.Delete(scanId)
 	}
 }
 
 // HasTemplateCtx returns true if template context exists for given input
 func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		return e.templateCtxStore.Has(scanId)
+	if store := e.templateCtxStore.Load(); store != nil {
+		return store.Has(scanId)
 	}
 	return false
 }
@@ -297,17 +422,20 @@ func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 // GetTemplateCtx returns template context for given input
 func (e *ExecutorOptions) GetTemplateCtx(input *contextargs.MetaInput) *contextargs.Context {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore == nil {
-		// if template context store is not initialized create it
-		e.CreateTemplateCtxStore()
+	// if template context store is not initialized create it
+	store := e.templateCtxStore.Load()
+	if store == nil {
+		e.templateCtxStore.CompareAndSwap(nil, newTemplateCtxStore())
+		store = e.templateCtxStore.Load()
 	}
+
 	// get template context from store
-	templateCtx, ok := e.templateCtxStore.Get(scanId)
+	templateCtx, ok := store.Get(scanId)
 	if !ok {
 		// if template context does not exist create new and add it to store and return it
 		templateCtx = contextargs.New(context.Background())
 		templateCtx.MetaInput = input
-		_ = e.templateCtxStore.Set(scanId, templateCtx)
+		_ = store.Set(scanId, templateCtx)
 	}
 	return templateCtx
 }
@@ -413,6 +541,9 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		HostErrorsCache:              e.HostErrorsCache,
 		InteractshScope:              e.InteractshScope,
 		HostBackoff:                  e.HostBackoff,
+		HTTPService:                  e.HTTPService,
+		HostLimit:                    e.HostLimit,
+		StreamLimit:                  e.StreamLimit,
 		CatchAll:                     e.CatchAll,
 		StopAtFirstMatch:             e.StopAtFirstMatch,
 		Variables:                    e.Variables,
@@ -437,6 +568,7 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		GlobalMatchers:               e.GlobalMatchers,
 		Logger:                       e.Logger,
 		TargetScope:                  e.TargetScope,
+		CustomFastdialer:             e.CustomFastdialer,
 	}
 	copy.ClusterMappings = e.ClusterMappings.Copy()
 	copy.CreateTemplateCtxStore()
@@ -704,6 +836,37 @@ func (e *ExecutorOptions) EncodeTemplate() string {
 	return ""
 }
 
+// AttachScanFeatures gives the executor fresh per-scan state for service
+// placement and adaptive concurrency, honouring the Disable options.
+func (e *ExecutorOptions) AttachScanFeatures() {
+	if e == nil || e.Options == nil {
+		return
+	}
+	o := e.Options
+	e.HTTPService, e.HostLimit, e.StreamLimit = nil, nil, nil
+	if !o.DisableServicePlacement {
+		e.HTTPService = httpservice.New(o.ExecutionId)
+	}
+	if !o.DisableAdaptiveConcurrency {
+		e.HostLimit = hostlimit.New(hostlimit.Config{})
+		// Raw connections carry no latency signal, so this limit never grows:
+		// a fixed bound per endpoint, halved when dials start failing.
+		e.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 64, Min: 8, Max: 64})
+	}
+}
+
+// ResetScanState clears the per-scan content of the attached features in place.
+// Compiled templates may hold their own copy of these options, so a long-lived
+// engine must reset the shared instances rather than replace them.
+func (e *ExecutorOptions) ResetScanState() {
+	if e == nil {
+		return
+	}
+	e.HTTPService.Reset()
+	e.HostLimit.Reset()
+	e.StreamLimit.Reset()
+}
+
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
 // handles things like the ExecutionID that need to be updated.
 func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
@@ -725,6 +888,9 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.InteractshScope = n.InteractshScope
 	e.HostErrorsCache = n.HostErrorsCache
 	e.HostBackoff = n.HostBackoff
+	e.HTTPService = n.HTTPService
+	e.HostLimit = n.HostLimit
+	e.StreamLimit = n.StreamLimit
 	e.CatchAll = n.CatchAll
 	e.InputHelper = n.InputHelper
 	e.FuzzParamsFrequency = n.FuzzParamsFrequency

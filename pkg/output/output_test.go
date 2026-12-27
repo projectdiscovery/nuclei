@@ -246,13 +246,19 @@ func TestTruncateResponseUTF8AndBinary(t *testing.T) {
 	// "HTTP/1.1 " is 9 bytes; € is 3 bytes (E2 82 AC). Total: 12 bytes.
 	utf8Resp := "HTTP/1.1 €"
 	// Slicing at 10 or 11 cuts €; should back off to 9 bytes.
-	require.Equal(t, "HTTP/1.1 ", truncateResponse(utf8Resp, 10))
-	require.Equal(t, "HTTP/1.1 ", truncateResponse(utf8Resp, 11))
-	require.Equal(t, "HTTP/1.1 €", truncateResponse(utf8Resp, 12))
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(utf8Resp, 10))
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(utf8Resp, 11))
+	require.Equal(t, "HTTP/1.1 €", TruncateResponse(utf8Resp, 12))
+
+	// a literal U+FFFD is a character too, although it decodes to utf8.RuneError
+	replacementResp := "HTTP/1.1 \uFFFD"
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(replacementResp+"x", 10))
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(replacementResp+"x", 11))
+	require.Equal(t, replacementResp, TruncateResponse(replacementResp+"x", 12))
 
 	// Binary data: non-UTF-8 bytes retain byte-based limit
 	binaryResp := "HTTP/1.1 \x80\x81\x82\x83"
-	require.Equal(t, "HTTP/1.1 \x80\x81", truncateResponse(binaryResp, 11))
+	require.Equal(t, "HTTP/1.1 \x80\x81", TruncateResponse(binaryResp, 11))
 }
 
 func TestWriteTruncatesAfterRedaction(t *testing.T) {
@@ -314,6 +320,34 @@ func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	data, err := w.formatJSON(event)
 	require.NoError(t, err, "formatJSON should not fail on nested map[interface{}]interface{} (#7971)")
 	require.Contains(t, string(data), `"labels":{"en":"Hello","nested_list":[{"inner_key":"inner_val"}]}`)
+}
+
+// A javascript result's request is the template script; it is shown as
+// written while the response and other protocols are still redacted.
+func TestStandardWriterKeepsJavascriptSource(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.DisableStdout = true
+
+	const script = "const COOKIE = 'monster';\nres.cookie = COOKIE;\nExport(JSON.stringify(res));"
+	js := &ResultEvent{Type: "javascript", Request: script, Response: "Cookie: session=abc"}
+	httpEvent := &ResultEvent{Type: "http", Request: "GET / HTTP/1.1\r\nCookie: session=abc\r\n\r\n"}
+	require.NoError(t, w.Write(js))
+	require.NoError(t, w.Write(httpEvent))
+
+	require.Equal(t, script, js.Request)
+	require.Equal(t, "Cookie: ***", js.Response)
+	require.Equal(t, "GET / HTTP/1.1\r\nCookie: ***\r\n\r\n", httpEvent.Request)
+
+	// keys the user asked to redact still apply to the script
+	w, err = NewStandardWriter(&types.Options{Redact: []string{"api_token"}})
+	require.NoError(t, err)
+	w.DisableStdout = true
+	const withToken = "const api_token = 'secret-value';\nconst cookie = 'x';"
+	js = &ResultEvent{Type: "javascript", Request: withToken}
+	require.NoError(t, w.Write(js))
+	require.NotContains(t, js.Request, "secret-value")
+	require.Contains(t, js.Request, "const cookie = 'x';")
 }
 
 // -omit-raw only drops the request and response from the emitted JSON line.

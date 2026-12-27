@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/flow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/generic"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/multiproto"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -111,7 +112,9 @@ func (e *TemplateExecuter) ProtocolRequests() []protocols.Request {
 func (e *TemplateExecuter) Requests() int {
 	var count int
 	for _, request := range e.requests {
-		count += request.Requests()
+		// A block's count is clamped at MaxInt, so the sum of several of them
+		// has to saturate rather than wrap into a negative total.
+		count = utils.SaturatingAddInt(count, request.Requests())
 	}
 	return count
 }
@@ -181,7 +184,16 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
+	// A caller can install a callback before running a template: a workflow
+	// step collects the extracts a later step may reference that way. The
+	// template's own callback is installed over it below, so the caller's is
+	// kept here and called with every event first.
+	callerOnResult := ctx.OnResult
+
 	ctx.OnResult = func(event *output.InternalWrappedEvent) {
+		if callerOnResult != nil {
+			callerOnResult(event)
+		}
 		callbackCalled.Store(true)
 		if event == nil {
 			// something went wrong
@@ -255,7 +267,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		lastMatcherEvent.Lock()
 		defer lastMatcherEvent.Unlock()
 
-		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage())
+		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage(), e.hasJavascript())
 		lastMatcherEvent.InternalEvent["template-verifier"] = e.options.TemplateVerifier
 
 		writeFailureCallback(lastMatcherEvent, e.options.Options.MatcherStatus)
@@ -284,7 +296,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 					URL:              fields.URL,
 					Path:             fields.Path,
 					Timestamp:        time.Now(),
-					Error:            getErrorCause(ctx.GenerateErrorMessage()),
+					Error:            getErrorCause(ctx.GenerateErrorMessage(), e.hasJavascript()),
 				},
 			},
 			OperatorsResult: &operators.Result{
@@ -300,7 +312,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 // getErrorCause tries to parse the cause of given error
 // this is legacy support due to use of errorutil in existing libraries
 // but this should not be required once all libraries are updated
-func getErrorCause(err error) string {
+func getErrorCause(err error, keepContext bool) string {
 	if err == nil {
 		return ""
 	}
@@ -317,7 +329,7 @@ func getErrorCause(err error) string {
 		cause = errkit.Append(errkit.New("could not get error cause"), errx)
 	}
 	// parseScanError prettifies the error message and removes everything except the cause
-	return parseScanError(cause.Error())
+	return parseScanError(cause.Error(), keepContext)
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -343,6 +355,18 @@ func (e *TemplateExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.
 		ctx.LogError(errx)
 	}
 	return ctx.GenerateResult(), errx
+}
+
+// hasJavascript reports whether the template runs a javascript request, alone
+// or inside a flow or multi-protocol template. Their errors are the script's
+// own text and keep their context.
+func (e *TemplateExecuter) hasJavascript() bool {
+	for _, request := range e.requests {
+		if request.Type().String() == "javascript" {
+			return true
+		}
+	}
+	return false
 }
 
 // getTemplateType returns the template type of the template
