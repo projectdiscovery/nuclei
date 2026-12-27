@@ -198,7 +198,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	if err := json.Unmarshal([]byte(corpus), &jsonObj); err != nil {
+	// Numbers are kept as json.Number: decoding them into float64 rounds every
+	// integer above 2^53, so a snowflake id or an 18-digit key would be extracted
+	// with different last digits than the response carried.
+	decoder := json.NewDecoder(strings.NewReader(corpus))
+	decoder.UseNumber()
+	if err := decoder.Decode(&jsonObj); err != nil {
 		return results
 	}
 
