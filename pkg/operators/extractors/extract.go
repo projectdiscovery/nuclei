@@ -1,6 +1,7 @@
 package extractors
 
 import (
+	stdjson "encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -203,6 +204,13 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	// exactly only up to 2^53, so an id like 741234567890123456 would read back
 	// as 741234567890123500. gojq turns a json.Number into an int or a
 	// *big.Int, which keeps every digit.
+	// The whole corpus has to be one JSON value. The JSON implementation used
+	// here accepts a document followed by other content, so `{"id":1} garbage`
+	// and a second document both decoded and extracted from a corpus the
+	// extractor used to reject.
+	if !stdjson.Valid([]byte(corpus)) {
+		return results
+	}
 	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}

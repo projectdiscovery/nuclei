@@ -37,6 +37,9 @@ func TestExtractJSONKeepsIntegersExact(t *testing.T) {
 		{"integer past the length bound", `{"v":1` + strings.Repeat("0", 1024) + `,"id":"x"}`, ".id", nil},
 		{"nested negative integer past the length bound", `{"a":[{"v":-1` + strings.Repeat("0", 1024) + `}],"id":"x"}`, ".id", nil},
 		{"long decimal is not an integer", `{"v":1.` + strings.Repeat("0", 2000) + `,"id":"x"}`, ".id", []string{"x"}},
+		{"trailing text after the document", `{"id":1} garbage`, ".id", nil},
+		{"second document after the first", `{"id":1}{"id":2}`, ".id", nil},
+		{"trailing whitespace is not content", "{\"id\":1}  \n\t", ".id", []string{"1"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
