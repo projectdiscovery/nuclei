@@ -41,6 +41,11 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		if template == nil {
 			continue
 		}
+		// A cancelled scan starts no further step. Each one would set up its own
+		// context and report a step warning for work the operator stopped.
+		if ctx.Context().Err() != nil {
+			break
+		}
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 		extracted := newStepExtracts()
 		// Root steps do not own a waitgroup slot.
@@ -206,13 +211,22 @@ func (e *Engine) runWorkflowStep(
 						if err := swg.AddWithContext(ctx.Context()); err != nil {
 							return
 						}
+						// The input is cloned here, on the goroutine that reports this
+						// match, and not inside the child: a step reports one result
+						// per response, so the next response would overwrite the
+						// extracts of this one before the child read them, and the
+						// subtemplate would see the values of whichever response
+						// came last.
+						subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+						// Protocols read these values from the template context, which
+						// is keyed by template and target: without a scan of its own,
+						// every child of this matcher would share one context and read
+						// the value of whichever match merged into it last.
+						subCtx.Input.MetaInput.SeparateScan()
+
 						children.Go(func() {
 							release := slotRelease(swg)
 							defer release()
-
-							// Clone the input: sibling subtemplates run in
-							// parallel and write their extracts into it.
-							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
 							// A subtemplate's extracts stay in its own input: the
 							// workflow store receives the extracts of the step the
@@ -260,6 +274,7 @@ func (e *Engine) runWorkflowStep(
 				// Clone the input: sibling subtemplates run in parallel and
 				// write their extracts into it.
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+				subCtx.Input.MetaInput.SeparateScan()
 
 				// The child keeps its extracts in its cloned input, as above.
 				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
