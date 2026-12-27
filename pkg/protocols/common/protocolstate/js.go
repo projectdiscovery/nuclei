@@ -1,7 +1,6 @@
 package protocolstate
 
 import (
-	"errors"
 	"fmt"
 	"runtime"
 	"runtime/debug"
@@ -56,11 +55,13 @@ func RunProgram(vm *goja.Runtime, program *goja.Program) (value goja.Value, err 
 		value, err = nil, ScriptError(recovered)
 	}()
 	value, err = vm.RunProgram(program)
-	// a script that recursed past the call stack bound is named for it: the
-	// position alone does not tell a template author what stopped them
-	var overflow *goja.StackOverflowError
-	if errors.As(err, &overflow) {
-		err = &scriptError{text: callDepthExceeded(), cause: overflow}
+	if err != nil {
+		// The runtime reports a script's exception as an error, and reading that
+		// error's text runs the script: it is turned into the text it stands for
+		// here, where the recover above still covers it. A call stack that ran
+		// out is named as such, because the position alone does not tell a
+		// template author what stopped them.
+		err = ScriptError(err)
 	}
 	return value, err
 }
@@ -79,12 +80,12 @@ func ScriptError(recovered any) error {
 		// the caller interrupted the run, and matches its own context error
 		return r
 	case *goja.StackOverflowError:
-		return &scriptError{text: callDepthExceeded(), cause: r}
+		return &scriptError{text: callDepthExceeded(), overflow: r}
 	case *goja.Exception:
-		if unwrapped := r.Unwrap(); unwrapped != nil {
-			return &scriptError{text: renderText(unwrapped.Error, unreadableErrorText), cause: r}
+		if unwrapped := unwrapException(r); unwrapped != nil {
+			return &scriptError{text: renderText(unwrapped.Error, unreadableErrorText), exception: r}
 		}
-		return &scriptError{text: renderText(r.Error, unreadableErrorText), cause: r}
+		return &scriptError{text: renderText(r.Error, unreadableErrorText), exception: r}
 	case error:
 		// an error the runtime already returned: its text is the runtime's own,
 		// and no script code runs to read it
@@ -103,14 +104,49 @@ const unreadableErrorText = "javascript error whose text cannot be read"
 
 // scriptError carries text that was rendered where a script could not run
 // again: formatting it a second time would run the script's own code.
+//
+// It wraps nothing on purpose. errkit renders the innermost error it can reach,
+// and the exception is a script value whose rendering runs the script: exposing
+// it through Unwrap would run that code on whichever goroutine formats the
+// error, outside the recover that made this one. A caller that needs the
+// exception matches it with errors.As, which As answers without rendering.
 type scriptError struct {
-	text  string
-	cause error
+	text      string
+	exception *goja.Exception
+	overflow  *goja.StackOverflowError
 }
 
 func (e *scriptError) Error() string { return e.text }
 
-func (e *scriptError) Unwrap() error { return e.cause }
+// As fills target with the exception or the call-stack error this error stands
+// for, so a caller can match either one without the error being rendered.
+func (e *scriptError) As(target any) bool {
+	if e.exception != nil {
+		if p, ok := target.(**goja.Exception); ok {
+			*p = e.exception
+			return true
+		}
+	}
+	if e.overflow != nil {
+		if p, ok := target.(**goja.StackOverflowError); ok {
+			*p = e.overflow
+			return true
+		}
+	}
+	return false
+}
+
+// unwrapException returns the Go error an exception carries, or nil when reading
+// it throws: the value is the script's own object, and a Proxy trap or a getter
+// in it runs here.
+func unwrapException(exception *goja.Exception) (unwrapped error) {
+	defer func() {
+		if recover() != nil {
+			unwrapped = nil
+		}
+	}()
+	return exception.Unwrap()
+}
 
 // renderText renders an error whose text runs script code, and falls back to
 // fixed text when that rendering throws again.

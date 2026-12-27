@@ -313,6 +313,11 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	_, err = protocolstate.RunProgram(runtime, f.program)
 	f.reconcileProgress()
 	if err != nil {
+		// The runtime hands back its own exception, whose text runs the script:
+		// rendering it here, in LogError and in the wrapped error, would run script
+		// code on this goroutine, outside the recover that stopped the run. It is
+		// turned into the text it stands for first, once, where that is safe.
+		err = protocolstate.ScriptError(err)
 		ctx.LogError(err)
 		return errkit.Wrapf(err, "failed to execute flow\n%v\n", f.options.Flow)
 	}
