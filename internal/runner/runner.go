@@ -1310,9 +1310,37 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 // the target is also the only copy of the progress being resumed from, so a write
 // that is cut short must not leave a truncated checkpoint behind.
 var writeResumeFile = func(path string, data []byte) error {
+	// A checkpoint reached through a symlink is written through the link rather
+	// than beside the file it names. Resolving the link here and renaming onto its
+	// target does the write in user space, where the kernel's protected_symlinks
+	// check does not apply: a link planted in a shared sticky directory would let
+	// a scan running as root replace any file. Writing through the link leaves the
+	// kernel following it, with the permission checks it enforces.
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// a link that cannot be resolved at all, such as a loop, is reported by the
+		// resolver: writing through it would only say the kernel gave up
+		if _, resolveErr := resolveCheckpointPath(path); resolveErr != nil {
+			return resolveErr
+		}
+		return writeResumeFileInPlace(path, data)
+	}
+
 	path, err := resolveCheckpointPath(path)
 	if err != nil {
 		return err
+	}
+
+	// A checkpoint the user write-protected is not replaced: the rename only needs
+	// write permission on the directory, so the file's own mode would not stop it
+	// and a file kept as a fixed starting point would be overwritten without a
+	// word. A file that refuses a write is written in place, which fails the way it
+	// did before the temporary file existed.
+	if _, err := os.Stat(path); err == nil {
+		probe, probeErr := os.OpenFile(path, os.O_WRONLY, 0)
+		if probeErr != nil {
+			return writeResumeFileInPlace(path, data)
+		}
+		_ = probe.Close()
 	}
 
 	// A checkpoint that already exists keeps its mode: a run under sudo must not
