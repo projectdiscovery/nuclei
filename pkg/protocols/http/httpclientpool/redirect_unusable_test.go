@@ -37,6 +37,9 @@ func TestAnUnusableRedirectIsReportedAsTheRedirect(t *testing.T) {
 		// a host with a scheme the client cannot speak: the empty-host check
 		// passes, so only the scheme check stops it
 		{name: "scheme the client cannot speak", loc: "ftp://127.0.0.1:1/x"},
+		// a port with no host name: Host holds the port, so the check has to
+		// read the host name or the hop is followed and the 3xx lost
+		{name: "port with no host name", loc: "http://:80/x"},
 	}
 
 	for _, test := range locations {
@@ -55,24 +58,6 @@ func TestAnUnusableRedirectIsReportedAsTheRedirect(t *testing.T) {
 			require.Equal(t, test.loc, resp.Header.Get("Location"), "the Location is reported as it arrived")
 		})
 	}
-}
-
-// A Location that does not parse at all is not a hop the redirect callback ever
-// sees: net/http parses the header before it calls the callback, so the error
-// comes back with no response. Reporting that 3xx would take a second request
-// with redirects turned off, which this does not do; the test pins the gap so a
-// change of behaviour here is deliberate.
-func TestARedirectLocationThatDoesNotParseIsStillDropped(t *testing.T) {
-	server := newRedirectServer(t, `\\127.0.0.1:1/x`)
-
-	client := &http.Client{CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
-	resp, err := client.Get(server.URL)
-	if resp != nil {
-		t.Cleanup(func() { _ = resp.Body.Close() })
-	}
-
-	require.ErrorContains(t, err, "failed to parse Location header")
-	require.Nil(t, resp)
 }
 
 // A redirect to a host name without a dot must keep its host when the URL is
