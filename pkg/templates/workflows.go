@@ -158,8 +158,12 @@ func isTemplateURL(path string) bool {
 // at least one file. The scan filters are not applied here: a template they drop
 // still counts as found.
 func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
-	matches, err := cat.GetTemplatePath(templatePath)
-	return err == nil && len(matches) > 0
+	// A lookup that reads some directories and fails on others still returns the
+	// files it could read. Those matches are found; the loader reports the error
+	// it got and carries on with them, so requiring a clean error here would drop
+	// a step's templates and fall back to the workflow-relative path.
+	matches, _ := cat.GetTemplatePath(templatePath)
+	return len(matches) > 0
 }
 
 // describeWorkflowStep names a workflow step by the templates it selects.
