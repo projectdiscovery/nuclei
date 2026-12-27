@@ -289,7 +289,7 @@ func mappingKeyIdentity(node *yaml.Node) string {
 	if node == nil {
 		return ""
 	}
-	return string(rune(node.Kind)) + "\x00" + node.Value
+	return string(rune(node.Kind)) + "\x00" + node.Tag + "\x00" + node.Value
 }
 
 func unwrapDoc(node *yaml.Node) *yaml.Node {
