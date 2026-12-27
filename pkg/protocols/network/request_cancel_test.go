@@ -192,7 +192,7 @@ func TestCancelEndsAReadThatIsWaiting(t *testing.T) {
 // A cancel that lands after a step has been answered keeps the reply the
 // request already has: the steps left are not sent, and the response is still
 // matched and reported instead of the request coming back empty.
-func TestCancelKeepsTheReplyItAlreadyHas(t *testing.T) {
+func TestCancelDropsTheReplyItAlreadyHas(t *testing.T) {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -270,7 +270,7 @@ func TestCancelKeepsTheReplyItAlreadyHas(t *testing.T) {
 // rest of the answer never arrived, so the operators would answer a question the
 // target never finished answering and a negative matcher reads the missing part
 // as absent. The cancellation is reported and no event is built.
-func TestCancelKeepsThePartialReplyOfAStep(t *testing.T) {
+func TestCancelDropsThePartialReplyOfAStep(t *testing.T) {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -359,7 +359,7 @@ func TestCancelKeepsThePartialReplyOfAStep(t *testing.T) {
 // A scan deadline that expires during a step read ends the request the way a
 // cancel does: the reply it cut is a fragment, so the deadline is reported and no
 // event is built from it.
-func TestADeadlineKeepsThePartialReplyOfAStep(t *testing.T) {
+func TestADeadlineDropsThePartialReplyOfAStep(t *testing.T) {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)

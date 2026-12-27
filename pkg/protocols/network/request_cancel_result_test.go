@@ -115,7 +115,7 @@ func TestCancelledScanWithoutAReplyWritesNoResult(t *testing.T) {
 // An answer that arrives just after the cancel, collected by the final read,
 // belongs to the step that was cut before its first byte: a matcher on that
 // step's name has to see it.
-func TestReplyCollectedAfterCancelKeepsTheStepName(t *testing.T) {
+func TestReplyCollectedAfterCancelIsNotMatched(t *testing.T) {
 	address, received := networkCancelServer(t, func(conn net.Conn) {
 		time.Sleep(100 * time.Millisecond)
 		_, _ = conn.Write([]byte("pong"))
@@ -150,7 +150,52 @@ func TestReplyCollectedAfterCancelKeepsTheStepName(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, context.Canceled, "the request did not end with the cancellation")
-		require.EqualValues(t, 1, results.Load(), "the answer the final read collected was not stored under the step's name")
+		require.Zero(t, results.Load(), "a conversation the cancel cut short was matched")
+	case <-time.After(8 * time.Second):
+		t.Fatal("the read did not end with the scan")
+	}
+}
+
+// a step whose read is satisfied as the cancel lands is not the whole answer:
+// the final read still runs, so a negative matcher on the data part does not
+// report content that never arrived
+func TestCancelledRequestDoesNotMatchAnEmptyDataPart(t *testing.T) {
+	address, received := networkCancelServer(t, func(conn net.Conn) {
+		_, _ = conn.Write([]byte("pong"))
+		time.Sleep(50 * time.Millisecond)
+		_, _ = conn.Write([]byte("NOAUTH"))
+		<-t.Context().Done()
+	})
+
+	request := newCancelledStepRequest(t, []*matchers.Matcher{{
+		Type:     matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Words:    []string{"NOAUTH"},
+		Negative: true,
+	}}, &Input{Data: "ping", Read: 4})
+
+	var results atomic.Int32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(contextargs.NewWithInput(ctx, address), nil, nil, func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				results.Add(1)
+			}
+		})
+	}()
+
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the peer did not receive the request")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled, "the request did not end with the cancellation")
+		require.Zero(t, results.Load(), "a negative matcher on the data part matched a conversation the cancel cut short")
 	case <-time.After(8 * time.Second):
 		t.Fatal("the read did not end with the scan")
 	}

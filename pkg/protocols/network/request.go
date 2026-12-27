@@ -549,12 +549,6 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	var (
 		cancelErr    error
 		inFlightRead bool
-		// truncated reports that the cancellation cut the conversation short: a
-		// step was never sent, or a step's reply was cut before its read was
-		// satisfied. Matchers on a fragment answer a question the target was never
-		// asked, and a negative matcher on absent content reports a finding for a
-		// host that never said it.
-		truncated bool
 		// cutStep is the step whose read the cancel ended before its first byte.
 		// The answer the final read collects still belongs to it, so the step's
 		// name and extractors are applied to those bytes.
@@ -566,15 +560,11 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		// the steps after it are not started: each of them would wait out the
 		// read timeout of a scan that is already over.
 		//
-		// The final read after this loop belongs to that step in flight, not to
-		// a step of its own: it reads the response to data that has already
-		// been sent, and a matcher reads those bytes, so it is not skipped
-		// here. A one-step request therefore still waits out the read timeout
-		// once when the scan is cancelled, which is the same bound the step in
-		// flight already has.
-		//
-		// The steps already answered still go to the matchers below, as they
-		// did before the check, and the request then reports the cancellation.
+		// A conversation the cancellation cut short is not answered, so nothing
+		// is matched from it: a step never went out, or the reply stopped
+		// wherever the cancel landed. The request reports the cancellation
+		// instead, and a payload that carried an out-of-band url is still
+		// registered, because the target can call back for it.
 		if err := scanContext.Err(); err != nil {
 			if step == 0 {
 				// nothing was sent: a skipped request is a processed request, not a failure.
@@ -583,8 +573,6 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 			}
 			cancelErr = err
 			inFlightRead = request.Inputs[step-1].Read > 0
-			// this step never went out, so the conversation stops before its answer
-			truncated = true
 			break
 		}
 		result, err := render.Render(render.Input{
@@ -653,19 +641,13 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 					stepDurations = append(stepDurations, time.Since(timeStart))
 					cancelErr = ctxErr
 					// a cut read that got nothing leaves the answer to the final
-					// read, which is the one that can still collect it
-					inFlightRead = len(buffer) > 0
+					// read, which is the one that can still collect it. A read that
+					// got every byte it asked for is not the answer either: the
+					// final read is what collects what arrived after it, and
+					// skipping it left the data part empty for the matchers
+					inFlightRead = len(buffer) > 0 && int64(len(buffer)) < int64(input.Read)
 					if len(buffer) == 0 {
 						cutStep = step
-					} else if int64(len(buffer)) < int64(input.Read) {
-						// the read asked for more than it got, so this reply is a
-						// fragment and nothing more of it is attributed to the step
-						truncated = true
-					}
-					// the steps after this one never go out, so the conversation
-					// stops here whatever this step managed to read
-					if step+1 < len(request.Inputs) {
-						truncated = true
 					}
 					break
 				}
@@ -743,18 +725,15 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	responseBuilder.Write(final)
 
 	// The answer the final read collected belongs to the step the cancel cut
-	// before its first byte, so it reaches that step's name and extractors
-	// instead of only raw and data. A step whose read was cut before its bytes,
-	// and whose answer the final read only partly collected, has a fragment of a
-	// reply and is not matched.
+	// before its first byte, so it reaches that step's name and extractors and
+	// the dumps below. The request is not matched either way: the conversation
+	// was cut short, and its bytes answer a question the target was never asked.
 	if cancelErr != nil && cutStep >= 0 {
 		cut := request.Inputs[cutStep]
 		reply := final
 		if cut.Read > 0 && cut.Read < len(reply) {
 			reply = reply[:cut.Read]
 		}
-		truncated = truncated || (cut.Read > 0 && len(reply) < cut.Read)
-
 		if len(reply) > 0 {
 			replyStr := string(reply)
 			if cut.Name != "" {
@@ -766,6 +745,9 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 				maps.Copy(payloads, values)
 			}
 		}
+		// the bytes that belong to the cut step are that step's answer, not the
+		// data that arrives after it, so they do not stay in the data part
+		final = final[len(reply):]
 	}
 	// A conversation the cancellation cut short is not answered: a step never went
 	// out, or a reply stopped before its read was satisfied, so the operators would
@@ -773,7 +755,25 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	// content that never arrived reports a finding for a host that said nothing, so
 	// the cancellation is reported instead of an event, as it was before the step
 	// read was cut short.
-	if cancelErr != nil && (truncated || responseBuilder.Len() == 0) {
+	if cancelErr != nil {
+		// a payload that carried an out-of-band url has already been sent, and the
+		// target can still call back. The request is registered so the interaction
+		// finds it, with an event that carries no response: the conversation never
+		// finished, so nothing is matched against it here.
+		if request.options.Interactsh != nil && len(interactshURLs) > 0 {
+			unfinished := make(output.InternalEvent)
+			maps.Copy(unfinished, interimValues)
+			maps.Copy(unfinished, inputEvents)
+			request.options.Interactsh.MakePlaceholders(interactshURLs, unfinished)
+			event := &output.InternalWrappedEvent{InternalEvent: unfinished, UsesInteractsh: true}
+			request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
+				MakeResultFunc: request.MakeResultEvent,
+				Event:          event,
+				Operators:      request.CompiledOperators,
+				MatchFunc:      request.Match,
+				ExtractFunc:    request.Extract,
+			})
+		}
 		return cancelErr
 	}
 
