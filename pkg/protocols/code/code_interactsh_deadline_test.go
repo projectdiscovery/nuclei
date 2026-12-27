@@ -116,6 +116,28 @@ func TestCodeProtocolRegistersInteractshForATimedOutRun(t *testing.T) {
 		matched, _ = recorder.requests[0].MatchFunc(late, newDSL(expr, false))
 		require.False(t, matched, "a matcher on %s matched a run that has no such key", expr)
 	}
+
+	// several expressions: with or, the expression that can be read still decides
+	// and a late interaction matches; with and, or with a negation, one expression
+	// that cannot be read leaves no match
+	multi := func(condition string, negative bool, exprs ...string) *matchers.Matcher {
+		m := &matchers.Matcher{Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher}, DSL: exprs, Condition: condition, Negative: negative}
+		require.NoError(t, m.CompileMatchers())
+		return m
+	}
+	unreadable, readable, wrong := `contains(stderr, "x")`, `contains(interactsh_protocol, "dns")`, `contains(interactsh_protocol, "http")`
+	for _, order := range [][]string{{unreadable, readable}, {readable, unreadable}} {
+		matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, order...))
+		require.True(t, matched, "an or matcher did not fire on the late interaction with %v", order)
+		matched, _ = recorder.requests[0].MatchFunc(late, multi("and", false, order...))
+		require.False(t, matched, "an and matcher fired with an expression that cannot be read: %v", order)
+		matched, _ = recorder.requests[0].MatchFunc(late, multi("or", true, order...))
+		require.False(t, matched, "a negative or matcher fired with an expression that cannot be read: %v", order)
+	}
+	matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, unreadable, wrong))
+	require.False(t, matched, "an or matcher fired although the readable expression is false")
+	matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, unreadable, "len(response) == 0"))
+	require.False(t, matched, "an or matcher fired with nothing it can read")
 }
 
 // a run the scan itself stopped registers nothing: there is no interaction to

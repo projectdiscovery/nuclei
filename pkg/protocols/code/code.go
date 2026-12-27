@@ -538,33 +538,56 @@ func (request *Request) registerInteractshWithoutResponse(input *contextargs.Con
 
 // matchWithoutResponse matches the event of a run that did not finish. Such a
 // run has no response, no stderr and, in a flow or multi protocol template, none
-// of the prefixed copies of them. A matcher that reads a key the event does not
-// have has nothing to read, so it does not match, even when it is negative: the
-// key is missing and a negated DSL on it would otherwise turn the missing answer
-// into a finding. A matcher on the interaction itself is matched as usual.
+// of the prefixed copies of them. An expression that reads a key the event does
+// not have has nothing to read, so it is never a match, and a negation never
+// turns it into one. A matcher on the interaction itself is matched as usual.
+//
+// With the and condition one such expression decides the matcher. With the or
+// condition the expressions that can be read are still evaluated, as they are
+// for any event, so a late interaction matches through its own expression. A
+// negative matcher with such an expression does not match.
 func (request *Request) matchWithoutResponse(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
-	if matcher.NeedsResponse() || dslReadsMissingKey(data, matcher) {
-		return false, nil
-	}
-	return request.Match(data, matcher)
-}
-
-// dslReadsMissingKey reports whether a dsl matcher has an expression that reads
-// a variable the event does not carry.
-func dslReadsMissingKey(data map[string]interface{}, matcher *matchers.Matcher) bool {
 	if matcher.GetType() != matchers.DSLMatcher {
-		return false
+		if matcher.NeedsResponse() {
+			return false, nil
+		}
+		return request.Match(data, matcher)
 	}
+	var readable []string
 	for _, expression := range matcher.DSL {
-		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
-		if err != nil {
-			// the matcher reports its own compile problems
+		if dslReadsMissingKey(data, expression) {
 			continue
 		}
-		for _, name := range compiled.Vars() {
-			if _, ok := data[name]; !ok {
-				return true
-			}
+		readable = append(readable, expression)
+	}
+	if len(readable) == len(matcher.DSL) {
+		return request.Match(data, matcher)
+	}
+	if len(readable) == 0 || matcher.Negative || strings.EqualFold(matcher.Condition, "and") {
+		return false, nil
+	}
+	narrowed := *matcher
+	narrowed.DSL = readable
+	if err := narrowed.CompileMatchers(); err != nil {
+		return false, nil
+	}
+	return request.Match(data, &narrowed)
+}
+
+// dslReadsMissingKey reports whether a dsl expression reads a variable the
+// event does not carry, or the response, which a stopped run never has.
+func dslReadsMissingKey(data map[string]interface{}, expression string) bool {
+	if matchers.DSLMentionsResponse([]string{expression}) {
+		return true
+	}
+	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
+	if err != nil {
+		// the matcher reports its own compile problems
+		return false
+	}
+	for _, name := range compiled.Vars() {
+		if _, ok := data[name]; !ok {
+			return true
 		}
 	}
 	return false
