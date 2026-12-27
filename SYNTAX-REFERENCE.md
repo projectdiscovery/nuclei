@@ -2950,6 +2950,14 @@ Valid values:
   - <code>CH</code>
 
   - <code>HS</code>
+
+  - <code>in</code>
+
+  - <code>cs</code>
+
+  - <code>ch</code>
+
+  - <code>hs</code>
 </div>
 
 <hr />

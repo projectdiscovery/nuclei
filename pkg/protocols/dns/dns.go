@@ -55,7 +55,11 @@ type Request struct {
 	//   - "CS"
 	//   - "CH"
 	//   - "HS"
-	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any,enum=IN,enum=CS,enum=CH,enum=HS"`
+	//   - "in"
+	//   - "cs"
+	//   - "ch"
+	//   - "hs"
+	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any,enum=IN,enum=CS,enum=CH,enum=HS,enum=in,enum=cs,enum=ch,enum=hs"`
 	// description: |
 	//   Retries is the number of retries for the DNS request
 	// examples:
