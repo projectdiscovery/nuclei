@@ -678,6 +678,35 @@ func TestSecretKeepsDeclaredDefaultPort(t *testing.T) {
 	}
 }
 
+// A default-port declaration does not hide a no-port declaration for the same
+// host: the no-port entry still applies on every port.
+func TestSecretKeepsNoPortAlongsideDefaultPort(t *testing.T) {
+	tests := []struct {
+		name    string
+		domains []string
+	}{
+		{name: "default 80 before no port", domains: []string{"example.com:80", "example.com"}},
+		{name: "default 443 before no port", domains: []string{"example.com:443", "example.com"}},
+		{name: "no port before default 80", domains: []string{"example.com", "example.com:80"}},
+		{name: "no port before default 443", domains: []string{"example.com", "example.com:443"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newTestProvider(t, []authx.Secret{{
+				Type:    "BearerToken",
+				Domains: test.domains,
+				Token:   "secret-token",
+			}})
+
+			for _, host := range []string{"example.com:8443", "example.com:8080"} {
+				if got := len(f.LookupAddr(host)); got != 1 {
+					t.Errorf("%s matched %d strategies, want 1", host, got)
+				}
+			}
+		})
+	}
+}
+
 // A domain regex that names a port still matches the host with that port.
 func TestDomainsRegexNamesPort(t *testing.T) {
 	tests := []struct {

@@ -115,7 +115,7 @@ func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthSt
 		}
 	}
 
-	seenDomains := make(map[string]struct{}, len(secret.Domains))
+	seenDomains := make(map[string]int, len(secret.Domains))
 	for _, domain := range secret.Domains {
 		host, port := splitHostPort(domain)
 		key := strings.ToLower(host)
@@ -124,10 +124,15 @@ func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthSt
 			dedupePort = ""
 		}
 		dedupeKey := key + "\x00" + dedupePort
-		if _, dup := seenDomains[dedupeKey]; dup {
+		if idx, dup := seenDomains[dedupeKey]; dup {
+			// A no-port domain for the same host broadens a declared default
+			// port to every port, wherever it appears in the list.
+			if port == "" && idx < len(f.entries) && f.entries[idx].port != "" {
+				f.entries[idx].port = ""
+			}
 			continue
 		}
-		seenDomains[dedupeKey] = struct{}{}
+		seenDomains[dedupeKey] = len(f.entries)
 		f.addDomain(key, port, strategy)
 	}
 	return nil
