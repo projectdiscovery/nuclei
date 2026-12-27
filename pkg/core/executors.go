@@ -87,9 +87,11 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, pool *WorkPool, al
 			if err != nil {
 				e.options.Logger.Warning().Msgf("[%s] Could not execute step (self-contained): %s\n", e.executerOpts.Colorizer.BrightBlue(template.ID), err)
 			}
-			// a result that could not be persisted still ran, so the target is
-			// planned as before; only the progress entry keeps it in flight
-			if ctx.Context().Err() == nil && (err == nil || output.IsResultNotPersisted(err)) {
+			// A result that could not be persisted still ran, but it is not done:
+			// the plan's done log is what -run-plan skips on, and it cannot be
+			// combined with -resume, so recording the pair would lose the finding
+			// for good. Only a clean run settles the plan.
+			if ctx.Context().Err() == nil && err == nil {
 				planned()
 			}
 			results.CompareAndSwap(false, match)
@@ -569,9 +571,12 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	ranCleanly := func() bool {
 		return ctx.Err() == nil && (err == nil || output.IsResultNotPersisted(err))
 	}
-	// an origin a sibling already covered is settled too, so it is recorded
+	// an origin a sibling already covered is settled too, so it is recorded. The
+	// plan's done log is not: a pair whose result was not persisted is left out of
+	// it, because -run-plan skips what it holds and cannot be combined with
+	// -resume, so a recorded pair would take the finding with it.
 	defer func() {
-		if ranCleanly() {
+		if err == nil && ctx.Err() == nil {
 			planned()
 		}
 	}()
