@@ -19,57 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// compiledCacheTemplate returns an http template whose only request path is path.
-func compiledCacheTemplate(path string) string {
-	return `id: compiled-cache
-
-info:
-  name: Compiled Cache
-  author: pdteam
-  severity: info
-
-http:
-  - method: GET
-    path:
-      - "` + path + `"
-    matchers:
-      - type: status
-        status:
-          - 200
-`
-}
-
-// rewriteKeepingModTime replaces path with content and restores its
-// modification time, which is what an unpacked archive or a copy that keeps
-// times does.
-func rewriteKeepingModTime(t *testing.T, path, content string) {
-	t.Helper()
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
-
-	after, err := os.Stat(path)
-	require.NoError(t, err)
-	require.True(t, after.ModTime().Equal(info.ModTime()), "the rewrite keeps the modification time")
-	require.Equal(t, int64(len(content)), after.Size())
-}
-
-func parseWith(t *testing.T, options *types.Options, templatePath, dir string, parser *templates.Parser) *templates.Template {
-	t.Helper()
-
-	executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
-	executerOptions.TemplatePath = templatePath
-	executerOptions.Catalog = disk.NewCatalog(dir)
-	executerOptions.Parser = parser
-
-	template, err := templates.Parse(templatePath, nil, executerOptions)
-	require.NoError(t, err)
-
-	return template
-}
-
 // inPlacePreprocessor rewrites a marker inside the same backing array, which a
 // custom Preprocessor is free to do.
 type inPlacePreprocessor struct{}
@@ -97,7 +46,7 @@ func TestCompiledCacheDigestDescribesTheSourceAsRead(t *testing.T) {
 
 	dir := t.TempDir()
 	templatePath := filepath.Join(dir, "in-place.yaml")
-	source := compiledCacheTemplate("/aaaa")
+	source := templateWithPath("/aaaa")
 	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
 
 	parser := templates.NewParser()
@@ -127,15 +76,15 @@ func TestParseDoesNotReuseACompiledTemplateForAChangedFile(t *testing.T) {
 
 	dir := t.TempDir()
 	templatePath := filepath.Join(dir, "compiled-cache.yaml")
-	require.NoError(t, os.WriteFile(templatePath, []byte(compiledCacheTemplate("/aaaa")), 0o600))
+	require.NoError(t, os.WriteFile(templatePath, []byte(templateWithPath("/aaaa")), 0o600))
 
 	// One parser, as an engine that owns its parser has.
 	parser := templates.NewParser()
-	require.Equal(t, "/aaaa", parseWith(t, options, templatePath, dir, parser).RequestsHTTP[0].Path[0])
+	require.Equal(t, "/aaaa", parseWithParser(t, options, templatePath, dir, parser).RequestsHTTP[0].Path[0])
 
-	rewriteKeepingModTime(t, templatePath, compiledCacheTemplate("/bbbb"))
+	rewriteKeepingStamp(t, templatePath, templateWithPath("/bbbb"))
 
-	second := parseWith(t, options, templatePath, dir, parser)
+	second := parseWithParser(t, options, templatePath, dir, parser)
 	require.Equal(t, "/bbbb", second.RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
 }
 
@@ -152,7 +101,7 @@ func TestParseIgnoresACompiledEntryThatCarriesNoTemplate(t *testing.T) {
 
 	dir := t.TempDir()
 	templatePath := filepath.Join(dir, "no-template.yaml")
-	require.NoError(t, os.WriteFile(templatePath, []byte(compiledCacheTemplate("/aaaa")), 0o600))
+	require.NoError(t, os.WriteFile(templatePath, []byte(templateWithPath("/aaaa")), 0o600))
 
 	parser := templates.NewParser()
 	parser.CompiledCache().StoreWithoutRaw(templatePath, nil, errors.New("stored by a caller"))
@@ -182,7 +131,7 @@ func BenchmarkCompiledCacheHit(b *testing.B) {
 	paths := make([]string, 0, count)
 	for i := 0; i < count; i++ {
 		path := filepath.Join(dir, fmt.Sprintf("t%03d.yaml", i))
-		if err := os.WriteFile(path, []byte(compiledCacheTemplate(fmt.Sprintf("/p%03d", i))), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(templateWithPath(fmt.Sprintf("/p%03d", i))), 0o600); err != nil {
 			b.Fatal(err)
 		}
 		paths = append(paths, path)
@@ -232,7 +181,7 @@ func TestCompiledCacheHitDoesNotFetchARemoteTemplate(t *testing.T) {
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		_, _ = w.Write([]byte(compiledCacheTemplate("/remote")))
+		_, _ = w.Write([]byte(templateWithPath("/remote")))
 	}))
 	t.Cleanup(server.Close)
 
