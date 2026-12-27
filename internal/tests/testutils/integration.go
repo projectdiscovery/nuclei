@@ -218,7 +218,18 @@ func (r *Runner) parseResults(output []byte, err error) ([]string, error) {
 	}
 
 	if (data == "" || len(parts) == 0) && err != nil {
-		return nil, fmt.Errorf("%w: %v", err, data)
+		detail := data
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if stderr := strings.TrimSpace(conversion.String(exitErr.Stderr)); stderr != "" {
+				if detail == "" {
+					detail = stderr
+				} else {
+					detail += "\n" + stderr
+				}
+			}
+		}
+		return nil, fmt.Errorf("%w: %v", err, detail)
 	}
 
 	return parts, nil
