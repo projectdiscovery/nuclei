@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/nuclei/v3/pkg/installer"
@@ -104,6 +105,27 @@ func TestValidateOptionsIPVersionPreference(t *testing.T) {
 		require.NoError(t, ValidateOptions(&types.Options{IPVersion: versions}))
 	}
 	require.ErrorContains(t, ValidateOptions(&types.Options{IPVersion: goflags.StringSlice{"7"}}), "unsupported ip version")
+}
+
+// TestValidateOptionsRateLimit checks the rate limit values. 0 means unlimited
+// and stays accepted; a negative count or window cannot mean anything and is
+// refused here, because the limiter turns a negative count into a huge unsigned
+// limit and panics on a negative window.
+func TestValidateOptionsRateLimit(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 150, RateLimitDuration: time.Second}))
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 0, RateLimitDuration: 0}))
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimit: -1}), "-rate-limit cannot be negative")
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimitDuration: -time.Second}), "-rate-limit-duration cannot be negative")
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimitMinute: -1}), "-rate-limit-minute cannot be negative")
+}
+
+// TestValidateOptionsTimeout checks the request timeout: a negative value reaches
+// the HTTP client as no timeout at all, so it is refused. 0 stays accepted: it is
+// not "no timeout", it is the value that leaves each protocol to its own bound.
+func TestValidateOptionsTimeout(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{Timeout: 10}))
+	require.NoError(t, ValidateOptions(&types.Options{Timeout: 0}))
+	require.ErrorContains(t, ValidateOptions(&types.Options{Timeout: -1}), "-timeout cannot be negative")
 }
 
 func TestValidateOptionsAutoTech(t *testing.T) {
