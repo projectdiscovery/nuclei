@@ -20,8 +20,10 @@ const (
 )
 
 type gojaRunResult struct {
-	result goja.Value
-	err    error
+	result   goja.Value
+	exported any
+	success  bool
+	err      error
 }
 
 // sessionConfig defines the configuration for a session, including the runtime,
@@ -136,16 +138,12 @@ func (s *session) run() (goja.Value, error) {
 	}
 
 	s.cleanupCommon()
-	if s.config.finalizeResult != nil {
-		value, err := s.config.finalizeResult(s.config.runtime, result.result)
-		if err != nil {
-			s.state = sessionFailed
-			return nil, err
-		}
-		s.state = sessionCompleted
-		return value, nil
+	// the result was exported in the goroutine that ran the script, which is
+	// the only place both the recover and the execution timeout cover it
+	if s.config.opts != nil {
+		s.config.opts.exportedResult = result.exported
+		s.config.opts.resultSuccess = result.success
 	}
-
 	s.state = sessionCompleted
 	return result.result, nil
 }
@@ -249,11 +247,7 @@ func (s *session) start() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				if interrupted, ok := r.(*goja.InterruptedError); ok {
-					s.resultChan <- gojaRunResult{err: interrupted}
-					return
-				}
-				s.resultChan <- gojaRunResult{err: fmt.Errorf("panic: %s", r)}
+				s.resultChan <- gojaRunResult{err: protocolstate.ScriptError(r)}
 			}
 		}()
 
@@ -266,7 +260,24 @@ func (s *session) start() {
 			// rejection no handler observed.
 			result, err = s.settleResult(result)
 		}
-		s.resultChan <- gojaRunResult{result: result, err: err}
+		if err == nil && s.config.finalizeResult != nil {
+			result, err = s.config.finalizeResult(s.config.runtime, result)
+		}
+		if err != nil {
+			s.resultChan <- gojaRunResult{result: result, err: err}
+			return
+		}
+		// The value the script returned is read here, before the run is
+		// reported as finished: exporting it runs the script's getters, which
+		// is script code that can throw, recurse without end or loop forever,
+		// and this goroutine is the only place the recover above and the
+		// interrupt wait raises both cover.
+		var exported any
+		var success bool
+		if result != nil {
+			exported, success = result.Export(), result.ToBoolean()
+		}
+		s.resultChan <- gojaRunResult{result: result, exported: exported, success: success}
 	}()
 }
 
