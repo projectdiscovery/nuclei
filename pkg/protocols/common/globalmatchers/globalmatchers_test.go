@@ -44,6 +44,9 @@ func TestStorageKeepsEveryConcurrentlyAddedMatcher(t *testing.T) {
 			_ = storage.HasMatchers()
 			_ = storage.Reads("body")
 			_ = storage.NeedsResponse()
+			// the scan path walks the list too, and it runs while the loader is
+			// still adding: this is the read the lock is there for
+			storage.Match(output.InternalEvent{}, nil, nil, false, func(output.InternalEvent, *operators.Result) {})
 		}(i)
 	}
 	wg.Wait()
