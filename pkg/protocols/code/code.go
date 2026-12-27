@@ -354,6 +354,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			Stderr: buff,
 		}
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// the scan stopped, or the script ran past the deadline: the output of a
+		// run that never finished is not a response, and matching it would report
+		// a result the script did not produce
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errkit.Wrap(ctxErr, "code execution stopped before the script finished")
+	}
 	if err != nil {
 		gologger.Warning().Msgf("[%s] Could not execute code: %s", request.options.TemplateID, err)
 	}
