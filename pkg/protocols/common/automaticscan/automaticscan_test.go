@@ -186,3 +186,17 @@ func TestTagNamesTemplate(t *testing.T) {
 		}
 	}
 }
+
+// A detection that did not succeed reports a result of its own when
+// -matcher-status is on, and that result must not select templates.
+func TestCollectTagsIgnoresAResultOfAFailedDetection(t *testing.T) {
+	template := &templates.Template{ID: "wp-scan", Info: model.Info{Name: "wp scan"}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{MatcherName: "wordpress", Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: false, Matches: map[string][]string{"wordpress": {"wordpress"}}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Empty(t, tags, "a failed detection selects nothing, whatever its result carries")
+}

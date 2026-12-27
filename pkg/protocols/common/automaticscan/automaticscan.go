@@ -366,13 +366,14 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		return
 	}
 	// A partial operator result keeps the names of the matchers that matched
-	// before another one failed, so only a detection that succeeded selects
-	// templates.
-	if event.OperatorsResult.Matched {
-		for name := range event.OperatorsResult.Matches {
-			if name != "" {
-				tags[name] = struct{}{}
-			}
+	// before another one failed, and a synthetic failure event carries a result
+	// of its own, so only a detection that succeeded selects templates.
+	if !event.OperatorsResult.Matched {
+		return
+	}
+	for name := range event.OperatorsResult.Matches {
+		if name != "" {
+			tags[name] = struct{}{}
 		}
 	}
 	if template == nil {
