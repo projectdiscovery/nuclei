@@ -603,3 +603,53 @@ func TestLoadResumeCfgReportsAnEmptyCheckpointAsEmpty(t *testing.T) {
 		require.NotContains(t, err.Error(), "not a checkpoint this version wrote", name)
 	}
 }
+
+// TestSaveResumeFileInPlaceDoesNotReportAFailedSyncAsAFailedSave guards the answer
+// a caller gets when the checkpoint is on the disk but the directory holding its
+// name could not be opened or synced. The save worked, so it is not reported as a
+// failure: a CLI or SDK user told that the progress could not be saved stops a run
+// that could have resumed from it.
+func TestSaveResumeFileInPlaceDoesNotReportAFailedSyncAsAFailedSave(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Chmod only clears the read-only attribute on Windows, so the mode it reports is not the one set here")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a directory whose mode forbids it")
+	}
+	useTemporaryCache(t)
+
+	// a directory that can be written to and entered but not read: a file inside
+	// it can be created and replaced, and os.Open on the directory itself fails,
+	// which is what syncDirectory does
+	unreadable := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		require.NoError(t, os.Chmod(dir, 0o300))
+		return dir
+	}
+
+	t.Run("an existing checkpoint needs no directory sync", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		path := filepath.Join(dir, "checkpoint.cfg")
+		require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+		require.NoError(t, os.Chmod(dir, 0o300))
+
+		require.NoError(t, writeResumeFileInPlace(path, []byte(`{"resumeFrom":{"position":3}}`)))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"resumeFrom":{"position":3}}`, string(content))
+	})
+
+	t.Run("a new checkpoint is still saved when its entry cannot be synced", func(t *testing.T) {
+		dir := unreadable(t)
+		path := filepath.Join(dir, "checkpoint.cfg")
+
+		require.NoError(t, writeResumeFileInPlace(path, []byte(`{"resumeFrom":{"position":3}}`)))
+		require.NoError(t, os.Chmod(dir, 0o700))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"resumeFrom":{"position":3}}`, string(content))
+	})
+}

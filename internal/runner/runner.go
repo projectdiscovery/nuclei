@@ -1597,13 +1597,23 @@ func writeResumeFileInPlace(path string, data []byte) error {
 	if copyErr != nil {
 		return fmt.Errorf("write resume configuration in place: %w: %w", errNoRecoveryCopy, copyErr)
 	}
+	// a checkpoint created where none was before is a new entry in its directory,
+	// and that entry is what the directory sync makes survive a power loss. An
+	// existing checkpoint is already named there: the write syncs the file's own
+	// bytes and metadata, so its directory has nothing left to flush.
+	_, statErr := os.Stat(path)
+	newEntry := errors.Is(statErr, fs.ErrNotExist)
 	if err := writeFileInPlace(path, data, permissionutil.ConfigFilePermission); err != nil {
 		return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
 	}
-	// a checkpoint created where none was before is a new entry in its directory:
-	// the copy stays until that entry is on the disk
-	if err := syncDirectory(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
+	if newEntry {
+		if err := syncDirectory(filepath.Dir(path)); err != nil {
+			// the bytes are on the disk and readable under the checkpoint's own
+			// name, so the save did not fail: what a failed sync puts at risk is
+			// that name surviving a power loss, and the copy is kept for exactly
+			// that case rather than reported as a write that did not happen
+			return nil
+		}
 	}
 	_ = os.Remove(copyPath)
 	return nil
