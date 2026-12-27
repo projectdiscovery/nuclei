@@ -569,3 +569,20 @@ func TestPreProcessLeavesADirectiveInABareListItemScalarAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, string(out), "the raw request body was rewritten")
 }
+
+// TestPreProcessIncludesAnUpperCaseExtension guards the extension match: the
+// loader reads a template extension without regard to case, so an include that
+// names Child.YML has to expand like Child.yml. It used to be left in place as a
+// comment, and the template loaded without the content it asked for.
+func TestPreProcessIncludesAnUpperCaseExtension(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "Child.YML")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte("# !include:"+childPath+"\nid: root\n"), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "# !include:")
+	require.Contains(t, string(out), "- value")
+}

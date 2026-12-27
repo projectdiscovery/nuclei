@@ -298,8 +298,11 @@ func trailingCommentIndex(line string) int {
 // of the extension that ends it.
 func templateNameEndingAt(line string) (string, bool) {
 	end := -1
+	// The loader reads a template extension without regard to case, so an
+	// include naming Child.YML has to expand the same way Child.yml does.
+	lower := strings.ToLower(line)
 	for _, extension := range includeFileExtensions {
-		index := strings.LastIndex(line, extension)
+		index := strings.LastIndex(lower, extension)
 		if index < 0 {
 			continue
 		}
