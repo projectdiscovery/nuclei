@@ -280,3 +280,15 @@ func TestExclusionsCoverAPinnedTargetAddedLater(t *testing.T) {
 	require.EqualValues(t, 1, input.skippedCount, "the pinned target falls under the exclusion")
 	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
 }
+
+// A regex value matches the Host as written. The entry is stored under the
+// collapsed form, which lowercases the host and drops a default port, so
+// reading the host from the stored key made `example\.com:443` never match
+// https://example.com:443/path and left the target in the scan.
+func TestRegexExclusionMatchesHostAsWritten(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://example.com:443/path", "https://kept.test/")
+
+	input.excludeTargets([]string{`example\.com:443`})
+
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
+}

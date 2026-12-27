@@ -774,7 +774,7 @@ func (i *ListInputProvider) excludeTargets(values []string) {
 	}
 
 	var keysToDelete []string
-	i.hostMap.Scan(func(k, _ []byte) error {
+	i.hostMap.Scan(func(k, v []byte) error {
 		var tmpMetaInput contextargs.MetaInput
 		if err := tmpMetaInput.Unmarshal(string(k)); err != nil {
 			return nil
@@ -783,9 +783,15 @@ func (i *ListInputProvider) excludeTargets(values []string) {
 		if err != nil {
 			return nil
 		}
+		// The key is the collapsed form and the value the input as supplied, so
+		// a regex value reads the Host as written from the value.
+		var original contextargs.MetaInput
+		if err := original.Unmarshal(string(v)); err != nil {
+			original = tmpMetaInput
+		}
 		// The index reads the input the same way for a stored entry and for one
 		// added later, so the two cannot drift apart.
-		if index.matchInput(&tmpMetaInput) {
+		if index.matchStored(&tmpMetaInput, &original) {
 			keysToDelete = append(keysToDelete, tmpKey)
 		}
 		return nil

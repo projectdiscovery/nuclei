@@ -123,10 +123,21 @@ func (x *excludeIndex) empty() bool {
 // the same host, port and pinned-address reading the stored entries are matched
 // with.
 func (x *excludeIndex) matchInput(metaInput *contextargs.MetaInput) bool {
-	if x == nil || x.empty() || metaInput == nil {
+	return x.matchStored(metaInput, metaInput)
+}
+
+// matchStored is matchInput for an entry held in the map. collapsed is the form
+// the entry is keyed by and original the input as it was supplied, which the
+// entry carries as its value. The key collapses a target: it lowercases the
+// host and drops a default port, so a regex value such as example\.com:443 has
+// to read the original Host, or it never matches https://example.com:443/path.
+// The host, the port and the pinned address keep the reading the collapsed form
+// gives them.
+func (x *excludeIndex) matchStored(collapsed, original *contextargs.MetaInput) bool {
+	if x == nil || x.empty() || collapsed == nil {
 		return false
 	}
-	parsed, err := urlutil.ParseURL(metaInput.Input, true)
+	parsed, err := urlutil.ParseURL(collapsed.Input, true)
 	if err != nil {
 		return false
 	}
@@ -134,8 +145,14 @@ func (x *excludeIndex) matchInput(metaInput *contextargs.MetaInput) bool {
 	if host == "" {
 		host = strings.ToLower(parsed.Host)
 	}
+	regexHost := parsed.Host
+	if original != nil && original.Input != "" && original.Input != collapsed.Input {
+		if originalURL, err := urlutil.ParseURL(original.Input, true); err == nil {
+			regexHost = originalURL.Host
+		}
+	}
 
-	return x.matches(host, effectivePort(parsed), parsed.Host, metaInput.CustomIP)
+	return x.matches(host, effectivePort(parsed), regexHost, collapsed.CustomIP)
 }
 
 // matches reports whether a stored input falls under the exclusions. host is
