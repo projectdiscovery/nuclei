@@ -3,6 +3,7 @@ package nuclei
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -16,6 +17,9 @@ import (
 // the runner's writer now, so the checkpoint is replaced by a rename and no
 // temporary file is left behind.
 func TestSaveResumeCfgReplacesTheCheckpointThroughARename(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a renamed file can keep the identity the previous one had on Windows")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "resume.cfg")
 	require.NoError(t, os.WriteFile(path, []byte(`{"Current":{}}`), 0o600))
@@ -42,6 +46,15 @@ func TestSaveResumeCfgReplacesTheCheckpointThroughARename(t *testing.T) {
 // read-only directory refuses the temporary file the writer needs, so the write
 // cannot reach the checkpoint.
 func TestSaveResumeCfgKeepsTheCheckpointWhenTheWriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a directory whose mode forbids it")
+	}
+	// the writer keeps a recovery copy under the cache directory, which has to be
+	// temporary too, or the test leaves one in the developer's own cache
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "resume.cfg")
 	previous := []byte(`{"Current":{"template-id":{"DoAbove":3}}}`)
