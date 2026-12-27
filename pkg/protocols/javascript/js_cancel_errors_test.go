@@ -16,7 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 )
 
-func runErrorMatcherScript(t *testing.T, code, errorKind string, cancelAfter time.Duration) (int, error, *countingProgress) {
+func runErrorMatcherScript(t *testing.T, code, errorKind string, cancelAfter time.Duration) (int, *countingProgress, error) {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
@@ -52,7 +52,7 @@ func runErrorMatcherScript(t *testing.T, code, errorKind string, cancelAfter tim
 				matched++
 			}
 		})
-	return matched, err, progress
+	return matched, progress, err
 }
 
 // A script still running when its scan is cancelled is not a request error: an
@@ -60,7 +60,7 @@ func runErrorMatcherScript(t *testing.T, code, errorKind string, cancelAfter tim
 func TestErrorMatcherIgnoresCancelledScript(t *testing.T) {
 	for _, errorKind := range []string{"any", "connection"} {
 		t.Run(errorKind, func(t *testing.T) {
-			matched, err, progress := runErrorMatcherScript(t, `while (true) {}`, errorKind, 300*time.Millisecond)
+			matched, progress, err := runErrorMatcherScript(t, `while (true) {}`, errorKind, 300*time.Millisecond)
 
 			require.Error(t, err)
 			require.ErrorIs(t, err, context.Canceled)
