@@ -393,9 +393,9 @@ func TestFindExpressionSpansBoundsTheSearchForAPlainMarker(t *testing.T) {
 }
 
 // TestFindExpressionSpansReachesAnExpressionAfterRejectedCandidates guards the
-// cost of a run of rejected candidates: each one costs a bounded look, and the
-// budget is not spent on them, so the expression after them is still found and
-// rendered.
+// cost of a run of rejected candidates: each one costs a bounded look, and those
+// looks are charged to the scan's budget, so a run of two thousand of them is
+// cheap and the expression after them is still found and rendered.
 func TestFindExpressionSpansReachesAnExpressionAfterRejectedCandidates(t *testing.T) {
 	text := strings.Repeat("{{ ", 2000) + "}}" + "{{to_upper('a')}}"
 
@@ -417,7 +417,8 @@ func TestFindExpressionsWithBracketMarkers(t *testing.T) {
 
 // TestFindExpressionSpansReadsALongExpression guards the length the scan reads
 // between markers: an expression longer than the cache threshold is still an
-// expression, and only a candidate longer than the scan's own limit is skipped.
+// expression, because nothing here caps a candidate's length. What ends the scan
+// is the budget for looks that found nothing, not the size of one look.
 func TestFindExpressionSpansReadsALongExpression(t *testing.T) {
 	// a single argument longer than the cache threshold, still well inside the
 	// scan's limit
@@ -465,4 +466,15 @@ func TestEvaluateEndsABracketedNameAtItsFirstBracket(t *testing.T) {
 	rendered, err := Evaluate("{{concat([a[b], '}}')}}", map[string]interface{}{"a[b": "x"})
 	require.NoError(t, err)
 	require.Equal(t, "x}}", rendered)
+}
+
+// TestFindExpressionSpansStopsWhenTheBudgetIsSpent pins what happens when the
+// budget runs out: the scan ends and an expression after that point is not
+// found. The budget is charged for looks that found nothing, so a text full of
+// unclosed quotes spends it, and this is the limit a later expression runs into.
+func TestFindExpressionSpansStopsWhenTheBudgetIsSpent(t *testing.T) {
+	text := strings.Repeat("{{'", 200000) + "}}" + "{{to_upper('a')}}"
+
+	spans := findExpressionSpans(text, marker.ParenthesisOpen, marker.ParenthesisClose, nil)
+	require.Empty(t, spans, "the scan kept going after its budget was spent")
 }
