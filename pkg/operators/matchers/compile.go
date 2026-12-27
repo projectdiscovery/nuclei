@@ -82,6 +82,7 @@ func (matcher *Matcher) CompileMatchers() error {
 	matcher.offsetRegexCompiled = nil
 	matcher.binaryDecoded = nil
 	matcher.dslCompiled = nil
+	matcher.dslMarkers = nil
 
 	// Compile the regexes (with shared cache)
 	for _, regex := range matcher.Regex {

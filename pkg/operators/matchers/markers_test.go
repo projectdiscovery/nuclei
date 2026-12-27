@@ -23,6 +23,25 @@ func TestCompileRecordsExpressionMarkers(t *testing.T) {
 	require.Equal(t, []bool{false, true}, several.dslMarkers)
 }
 
+// TestCompileResetsExpressionMarkersOnRecompile covers a matcher compiled after
+// a failed compile: the marker answer recorded for the new expression must not
+// be read from the flag left behind by the failed one.
+func TestCompileResetsExpressionMarkersOnRecompile(t *testing.T) {
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`(`},
+	}
+	require.Error(t, matcher.CompileMatchers())
+
+	matcher.DSL = []string{`contains(body, "{{needle}}")`}
+	require.NoError(t, matcher.CompileMatchers())
+	require.Equal(t, []bool{true}, matcher.dslMarkers)
+	require.True(t, matcher.MatchDSL(map[string]interface{}{
+		"body":   "a needle in the body",
+		"needle": "needle",
+	}))
+}
+
 // TestHasExpressionMarkersWithoutCompile covers a matcher that was not built by
 // CompileMatchers: the answer comes from the expression itself.
 func TestHasExpressionMarkersWithoutCompile(t *testing.T) {
