@@ -276,6 +276,10 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	writeErr := writeFailure
 	writeFailureMu.Unlock()
 	if writeErr != nil {
+		// The failure says a record was lost, not that the template failed: a
+		// caller deciding whether to run it again for another target has to be
+		// able to tell the two apart.
+		writeErr = &writer.WriteFailure{Err: writeErr}
 		if errx == nil {
 			errx = writeErr
 		} else {

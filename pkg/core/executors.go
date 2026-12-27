@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"slices"
 	"strings"
 	"sync"
@@ -551,7 +552,10 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	// and it is released as unsuccessful: a claim that ran nothing must not settle
 	// the origin, or a later scan that reuses this engine would skip it.
 	started := false
-	defer func() { finish(started && err == nil && ctx.Err() == nil) }()
+	// A record the sink refused is not a failed execution: the template ran and
+	// matched, and settling the origin on it would run the same template again
+	// for every URL on the host, repeating the finding that was already lost.
+	defer func() { finish(started && ctx.Err() == nil && (err == nil || writer.OnlyWriteFailures(err))) }()
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
 	if ctx.Err() != nil {

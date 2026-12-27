@@ -10,6 +10,36 @@ import (
 	"go.uber.org/multierr"
 )
 
+// WriteFailure is an error that says a record could not be persisted. It is not
+// a failure of the template: the template ran, matched, and the result existed,
+// and only the sink refused it. A caller that decides whether to run a template
+// again for another target must not read it as one, or a full disk makes the
+// same template run once per URL on the host.
+type WriteFailure struct{ Err error }
+
+func (e *WriteFailure) Error() string { return e.Err.Error() }
+
+func (e *WriteFailure) Unwrap() error { return e.Err }
+
+// OnlyWriteFailures reports whether err says a record was lost and nothing else,
+// so a caller can tell a refused record from a failed execution.
+func OnlyWriteFailures(err error) bool {
+	var failure *WriteFailure
+	if err == nil || !stderrors.As(err, &failure) {
+		return false
+	}
+	// A joined error that also carries an execution failure is not write-only.
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, one := range joined.Unwrap() {
+			if !OnlyWriteFailures(one) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
 // WriteResult is a helper for writing results to the output.
 //
 // The bool reports whether the event held a result, which is what it always
