@@ -21,23 +21,44 @@ func (e *WriteFailure) Error() string { return e.Err.Error() }
 
 func (e *WriteFailure) Unwrap() error { return e.Err }
 
+// maxErrorWalkDepth bounds the walk below, so an error that unwraps to itself
+// cannot spin forever.
+const maxErrorWalkDepth = 32
+
 // OnlyWriteFailures reports whether err says a record was lost and nothing else,
-// so a caller can tell a refused record from a failed execution.
+// so a caller can tell a refused record from a failed execution. Every branch of
+// a joined error has to say the same thing, and a wrapper is walked through: a
+// context wrapper around errors.Join(timeout, writeFailure) still carries the
+// timeout, so it is a failure of the execution, not a write-only error.
 func OnlyWriteFailures(err error) bool {
-	var failure *WriteFailure
-	if err == nil || !stderrors.As(err, &failure) {
+	return onlyWriteFailures(err, 0)
+}
+
+func onlyWriteFailures(err error, depth int) bool {
+	if err == nil || depth > maxErrorWalkDepth {
 		return false
 	}
-	// A joined error that also carries an execution failure is not write-only.
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, one := range joined.Unwrap() {
-			if !OnlyWriteFailures(one) {
+	if _, ok := err.(*WriteFailure); ok {
+		return true
+	}
+	switch typed := err.(type) {
+	case interface{ Unwrap() []error }:
+		branches := typed.Unwrap()
+		if len(branches) == 0 {
+			return false
+		}
+		for _, one := range branches {
+			if !onlyWriteFailures(one, depth+1) {
 				return false
 			}
 		}
+
+		return true
+	case interface{ Unwrap() error }:
+		return onlyWriteFailures(typed.Unwrap(), depth+1)
 	}
 
-	return true
+	return false
 }
 
 // WriteResult is a helper for writing results to the output.

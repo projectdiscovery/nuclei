@@ -283,7 +283,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		if errx == nil {
 			errx = writeErr
 		} else {
-			errx = errkit.Append(errx, writeErr)
+			errx = joinExecutionAndWriteFailure(errx, writeErr)
 		}
 	}
 	ctx.LogError(errx)
@@ -447,4 +447,14 @@ func CheckDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
 		}
 	}
 	return nil
+}
+
+// joinExecutionAndWriteFailure keeps both errors. errkit.Append parses an error
+// into its parts, and a *WriteFailure is parsed as a wrapper and reduced to the
+// sink error it holds, so the marker would not survive the join; its depth limit
+// can also drop the sink error entirely once the execution error fills it. Both
+// are kept here, and the mixed error is still an execution failure because a
+// branch of it is one.
+func joinExecutionAndWriteFailure(execErr, writeErr error) error {
+	return errors.Join(execErr, writeErr)
 }
