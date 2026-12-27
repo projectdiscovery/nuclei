@@ -191,6 +191,21 @@ func TestWithHostRateLimitOverridesRateLimitMinute(t *testing.T) {
 	require.Equal(t, 2*time.Second, ne.opts.RateLimitDuration)
 }
 
+func TestGlobalRateLimitAfterWithOptionsPerHost(t *testing.T) {
+	ctx := context.Background()
+	opts := pkgtypes.DefaultOptions().Copy()
+	opts.PerHostRateLimit = true
+	ne := &NucleiEngine{opts: pkgtypes.DefaultOptions()}
+	require.NoError(t, WithHostRateLimit(ctx, 7, 2*time.Second)(ne))
+	// WithOptions replaces the options, so the host budget no longer owns them
+	require.NoError(t, WithOptions(opts)(ne))
+	require.NoError(t, WithGlobalRateLimitCtx(ctx, 5, time.Second)(ne))
+	require.Equal(t, 5, ne.opts.RateLimit)
+	require.Equal(t, time.Second, ne.opts.RateLimitDuration)
+	// the global limiter stays unlimited in per-host mode: init builds it
+	require.Nil(t, ne.rateLimiter)
+}
+
 func TestWithHostRateLimitZeroDurationStaysUnlimited(t *testing.T) {
 	ne := &NucleiEngine{opts: pkgtypes.DefaultOptions()}
 	require.NoError(t, WithHostRateLimit(context.Background(), 5, 0)(ne))

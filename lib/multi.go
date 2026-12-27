@@ -196,7 +196,7 @@ func (e *ThreadSafeNucleiEngine) GlobalResultCallback(callback func(event *outpu
 func (e *ThreadSafeNucleiEngine) ExecuteNucleiWithOptsCtx(ctx context.Context, targets []string, opts ...NucleiSDKOptions) error {
 	baseOpts := e.eng.opts.Copy()
 	// options may log (WithNetworkConfig does), so give them the engine's logger
-	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe, Logger: e.eng.Logger}
+	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe, Logger: e.eng.Logger, hostBudgetSet: e.eng.hostBudgetSet}
 	for _, option := range opts {
 		if err := option(tmpEngine); err != nil {
 			return err

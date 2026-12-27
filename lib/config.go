@@ -201,12 +201,18 @@ func WithGlobalRateLimit(maxTokens int, duration time.Duration) NucleiSDKOptions
 // WithGlobalRateLimitCtx allows setting a global rate limit for the entire engine
 func WithGlobalRateLimitCtx(ctx context.Context, maxTokens int, duration time.Duration) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
-		if e.opts.PerHostRateLimit {
+		// WithHostRateLimit owns the budget: the global option must not overwrite it.
+		if e.hostBudgetSet {
 			e.resetRateLimiter()
 			return nil
 		}
 		e.opts.RateLimit = maxTokens
 		e.opts.RateLimitDuration = duration
+		// In per-host mode the global limiter stays unlimited, so let init build it.
+		if e.opts.PerHostRateLimit {
+			e.resetRateLimiter()
+			return nil
+		}
 		e.rateLimiter = utils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
 		return nil
 	}
@@ -230,6 +236,7 @@ func WithHostRateLimit(_ context.Context, maxTokens int, duration time.Duration)
 			maxTokens = 0
 		}
 		e.opts.PerHostRateLimit = true
+		e.hostBudgetSet = true
 		e.opts.RateLimit = maxTokens
 		e.opts.RateLimitDuration = duration
 		// The explicit host budget wins over an earlier per-minute value.
@@ -652,6 +659,8 @@ func WithLogger(logger *gologger.Logger) NucleiSDKOptions {
 func WithOptions(opts *pkgtypes.Options) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts = opts
+		// the options replace whatever WithHostRateLimit set
+		e.hostBudgetSet = false
 		return nil
 	}
 }
