@@ -1901,11 +1901,11 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	var maximum atomic.Int32
 	var total atomic.Int32
 	var matched atomic.Int32
-	// wanted is the number of requests the running phase holds open at once: two
-	// for the guarded phase, so a guard applied twice shows up as a peak of one,
-	// and limit+1 for the released phase, so the peak there is the limit being
-	// lifted. Handlers wait for that count rather than for a fixed hold, so the
-	// overlap does not depend on how the runner schedules them.
+	// wanted is the peak the running phase waits for before its handlers finish:
+	// limit+1 in both phases. A correct guard holds the guarded phase at the
+	// limit until the phase deadline, while a skipped guard, or the released
+	// phase, goes past it. Handlers wait for that count rather than for a fixed
+	// hold, so the overlap does not depend on how the runner schedules them.
 	var wanted atomic.Int32
 	var phaseDeadline atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
