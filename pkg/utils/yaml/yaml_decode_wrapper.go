@@ -153,7 +153,20 @@ func (m *MapSlice) UnmarshalYAML(node *Node) error {
 
 // DecodeAndValidate is a wrapper for yaml Decode adding struct validation
 func DecodeAndValidate(r io.Reader, v interface{}) error {
-	if err := NewDecoder(r).Decode(v); err != nil {
+	return decodeAndValidate(NewDecoder(r), v)
+}
+
+// DecodeAndValidateStrict is DecodeAndValidate for a file the user writes by
+// hand: a key the struct does not know is reported instead of being dropped, so
+// a misspelled option cannot leave the file silently half applied.
+func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
+	decoder := NewDecoder(r)
+	decoder.SetStrict(true)
+	return decodeAndValidate(decoder, v)
+}
+
+func decodeAndValidate(decoder *Decoder, v interface{}) error {
+	if err := decoder.Decode(v); err != nil {
 		return err
 	}
 	if validate == nil {
