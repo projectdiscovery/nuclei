@@ -220,7 +220,7 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 		request.options.Progress.IncrementRequests()
 	}
 	if response == nil {
-		if err != nil && request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
+		if err != nil && !requesterr.Cancelled(err) && request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
 			outputEvent := output.InternalEvent{
 				"host":          domain,
 				"matched":       question,

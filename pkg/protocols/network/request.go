@@ -919,7 +919,7 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 // emitErrorEvent creates a matcher event for a failed network I/O operation when
 // the template has error/timeout matchers.
 func (request *Request) emitErrorEvent(callback protocols.OutputEventCallback, err error, address, actualAddress string, payloads map[string]interface{}, previous output.InternalEvent, hostname string, interactshURLs []string) {
-	hasErrorMatchers := request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers()
+	hasErrorMatchers := request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() && !requesterr.Cancelled(err)
 	if !hasErrorMatchers && len(interactshURLs) == 0 {
 		return
 	}

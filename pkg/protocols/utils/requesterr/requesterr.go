@@ -59,9 +59,27 @@ func Classify(err error) (Kind, bool) {
 	return KindUnknown, false
 }
 
+// Cancelled reports whether err means the request was abandoned because its
+// scan or worker context was cancelled. That is not a request failure: it must
+// never reach an error matcher. A deadline is not a cancellation.
+func Cancelled(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "context canceled") && !strings.Contains(msg, "deadline exceeded")
+}
+
 // Annotate adds error, error_type, timeout, and optional duration fields to an event map.
+// A cancelled request is left unannotated, so no error matcher can match it.
 func Annotate(event map[string]interface{}, err error, duration time.Duration) {
-	if event == nil || err == nil {
+	if event == nil || err == nil || Cancelled(err) {
 		return
 	}
 	kind, isTimeout := Classify(err)

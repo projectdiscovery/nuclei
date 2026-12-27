@@ -379,7 +379,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
-		if request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
+		if !requesterr.Cancelled(err) && request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
 			data := make(map[string]interface{})
 			data["type"] = request.Type().String()
 			data["host"] = input

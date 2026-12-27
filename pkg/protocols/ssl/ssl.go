@@ -521,7 +521,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		request.options.HostBackoffObserveDial(addressToDial, err)
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
-		if request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
+		if !requesterr.Cancelled(err) && request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
 			data := make(map[string]interface{})
 			maps.Copy(data, payloadValues)
 			data["type"] = request.Type().String()

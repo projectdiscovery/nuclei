@@ -194,7 +194,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if err != nil {
 		request.options.Output.Request(request.options.TemplateID, query, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
-		if request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
+		if !requesterr.Cancelled(err) && request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
 			data := make(map[string]interface{})
 			data["type"] = request.Type().String()
 			data["host"] = query

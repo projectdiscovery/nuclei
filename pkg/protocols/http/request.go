@@ -2740,7 +2740,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// mark after the indexed copy so the provenance token gets no "_N" twin
 		requesterr.Mark(outputEvent)
 
-		hasErrorMatchers := request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers()
+		hasErrorMatchers := request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() && !requesterr.Cancelled(err)
 		if hasErrorMatchers || len(generatedRequest.interactshURLs) > 0 {
 			var event *output.InternalWrappedEvent
 			if hasErrorMatchers {
