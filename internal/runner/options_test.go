@@ -3,6 +3,7 @@ package runner
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/nuclei/v3/pkg/installer"
@@ -108,4 +109,15 @@ func TestValidateOptionsAutoTech(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{AutoTech: true}))
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, AutomaticScan: true}), "-automatic-scan")
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, Resume: "resume.cfg"}), "-resume")
+}
+
+// A negative rate or window is refused by name. The count is converted to an
+// unsigned one by the limiter, so a negative rate would run unlimited, and a
+// negative window panics its ticker.
+func TestValidateOptionsRateLimit(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{}), "no rate limit is valid")
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 5, RateLimitDuration: time.Second}))
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 0, RateLimitDuration: time.Second}), "0 keeps meaning unlimited")
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimit: -5}), "-rate-limit")
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimit: 5, RateLimitDuration: -time.Second}), "-rate-limit-duration")
 }

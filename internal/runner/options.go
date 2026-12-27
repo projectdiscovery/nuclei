@@ -190,6 +190,15 @@ func ValidateOptions(options *types.Options) error {
 	if options.ShouldFollowHTTPRedirects() && options.DisableRedirects {
 		return errors.New("both follow redirects and disable redirects specified")
 	}
+	// A negative count or window has no meaning. The count reaches the limiter
+	// as an unsigned one, so -5 becomes a rate of billions per second, and a
+	// negative window panics the limiter's ticker before the scan starts.
+	if options.RateLimit < 0 {
+		return fmt.Errorf("-rate-limit must be 0 (unlimited) or greater, got %d", options.RateLimit)
+	}
+	if options.RateLimitDuration < 0 {
+		return fmt.Errorf("-rate-limit-duration must not be negative, got %s", options.RateLimitDuration)
+	}
 	switch options.UpdateTemplatesChannel {
 	case "", installer.TemplatesChannelStable, installer.TemplatesChannelLatest:
 	default:
