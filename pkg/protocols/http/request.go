@@ -2590,9 +2590,22 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				// The reverted attempt is the answer the template gets, so it is
 				// what `duration` measures: timing only the refused https attempt
 				// would report a fraction of the time the host actually took.
+				//
+				// The context is set before the send deadline is started, as in
+				// sendNormal, so the deadline is built on it and not dropped.
+				// The reverted send keeps a redirect the client cannot parse the same
+				// way the sends above do.
+				revertContext := httpclientpool.WithRedirectFallback(baseContext)
+				generatedRequest.request.WithContext(revertContext)
 				startSendTimeout()
 				revertStart := time.Now()
 				resp, err = executingClient.Do(generatedRequest.request)
+				if err != nil {
+					if kept := httpclientpool.TakeRedirectFallback(revertContext); kept != nil {
+						resp, err = kept, nil
+					}
+				}
+				generatedRequest.request.WithContext(baseContext)
 				exchangeDuration = time.Since(revertStart)
 			}
 			request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
