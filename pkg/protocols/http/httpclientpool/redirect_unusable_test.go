@@ -1,6 +1,8 @@
 package httpclientpool
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -130,4 +132,46 @@ func TestAResolvableRedirectIsNotKept(t *testing.T) {
 	t.Cleanup(func() { _ = resp.Body.Close() })
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	require.Nil(t, TakeRedirectFallback(ctx))
+}
+
+// The fallback is opt-in: a request that carries no fallback context keeps
+// net/http's behaviour, so an exchange whose Location does not parse fails with
+// no response rather than being reported as the 3xx.
+func TestARedirectFallbackIsOptIn(t *testing.T) {
+	server := newRedirectServer(t, `\\127.0.0.1:1/x`)
+
+	client := &http.Client{Transport: &connTrackingTransport{base: http.DefaultTransport}}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := client.Do(req)
+	if resp != nil {
+		t.Cleanup(func() { _ = resp.Body.Close() })
+	}
+	require.ErrorContains(t, err, "failed to parse Location header")
+	require.Nil(t, resp, "a request without the fallback context kept the 3xx")
+}
+
+// A resend cannot change a Location that does not parse, so a request whose 3xx
+// is already held is not retried: the payload does not go out again and the
+// backoff before it is not charged to the exchange the matchers read.
+func TestARetryStopsOnceARedirectIsHeld(t *testing.T) {
+	always := func(context.Context, *http.Response, error) (bool, error) { return true, nil }
+	policy := stopRetryOnHeldRedirect(always)
+
+	ctx := WithRedirectFallback(t.Context())
+	require.False(t, HasRedirectFallback(ctx), "a fresh context holds no redirect")
+
+	fallback, ok := ctx.Value(redirectFallbackKey{}).(*RedirectFallback)
+	require.True(t, ok)
+	fallback.resp = &http.Response{StatusCode: http.StatusFound} //nolint:bodyclose // no body to close
+
+	require.True(t, HasRedirectFallback(ctx))
+	retry, err := policy(ctx, nil, errors.New("failed to parse Location header"))
+	require.NoError(t, err)
+	require.False(t, retry, "a request whose redirect is already held was retried")
+
+	retry, err = policy(t.Context(), nil, errors.New("connection reset"))
+	require.NoError(t, err)
+	require.True(t, retry, "a request with no held redirect keeps the client's retry policy")
 }

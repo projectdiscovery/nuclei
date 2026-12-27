@@ -680,7 +680,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 				return nil
 			}
 		}
-		client.CheckRetry = retryablehttp.HostSprayRetryPolicy()
+		client.CheckRetry = stopRetryOnHeldRedirect(retryablehttp.HostSprayRetryPolicy())
 		return client, nil
 	}
 
@@ -881,6 +881,20 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 			return err
 		}
 		return waitRedirectRateLimit(req)
+	}
+}
+
+// stopRetryOnHeldRedirect keeps a resend from being made for a request whose
+// redirect the client could not resolve. That response is already held for the
+// caller, so the resend cannot change the outcome: without this the payload goes
+// out again, the backoff before it is spent, and a duration matcher reads the
+// time the retries took rather than the exchange that produced the response.
+func stopRetryOnHeldRedirect(policy retryablehttp.CheckRetry) retryablehttp.CheckRetry {
+	return func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		if HasRedirectFallback(ctx) {
+			return false, nil
+		}
+		return policy(ctx, resp, err)
 	}
 }
 

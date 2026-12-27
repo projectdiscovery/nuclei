@@ -34,6 +34,21 @@ func WithRedirectFallback(ctx context.Context) context.Context {
 	return context.WithValue(ctx, redirectFallbackKey{}, &RedirectFallback{})
 }
 
+// HasRedirectFallback reports whether a redirect the client could not resolve is
+// held for this request. A retry cannot change that: the Location will not parse
+// on the next attempt either, and the wait before it would be charged to the
+// exchange whose response the caller already has.
+func HasRedirectFallback(ctx context.Context) bool {
+	fallback, ok := ctx.Value(redirectFallbackKey{}).(*RedirectFallback)
+	if !ok {
+		return false
+	}
+	fallback.mu.Lock()
+	defer fallback.mu.Unlock()
+
+	return fallback.resp != nil
+}
+
 // TakeRedirectFallback returns the collected response and clears it, so a resend
 // of the same request does not report the previous attempt's redirect.
 func TakeRedirectFallback(ctx context.Context) *http.Response {
