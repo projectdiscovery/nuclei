@@ -55,16 +55,18 @@ func TestSaveResumeConfigReplacesTheCheckpoint(t *testing.T) {
 
 // TestSaveResumeConfigKeepsThePreviousCheckpointWhenTheWriteFails guards what a
 // failed write leaves behind: with -resume the checkpoint is also the progress
-// being resumed from, so the previous one has to survive.
+// being resumed from, so the previous one has to survive. The failure is injected
+// into the write itself, so the real writer runs up to it and what it does with
+// the temporary file afterwards is part of what the test checks.
 func TestSaveResumeConfigKeepsThePreviousCheckpointWhenTheWriteFails(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "resume.cfg")
 	previous := []byte("{\"Current\":{\"template-id\":{\"DoAbove\":3}}}")
 	require.NoError(t, os.WriteFile(path, previous, 0o600))
 
-	original := writeResumeFile
-	writeResumeFile = func(string, []byte) error { return errors.New("no space left on device") }
-	t.Cleanup(func() { writeResumeFile = original })
+	original := writeResumeTemp
+	writeResumeTemp = func(*os.File, []byte) error { return errors.New("no space left on device") }
+	t.Cleanup(func() { writeResumeTemp = original })
 
 	runner := &Runner{resumeCfg: types.NewResumeCfg()}
 	require.ErrorContains(t, runner.SaveResumeConfig(path), "no space left on device")
@@ -72,6 +74,11 @@ func TestSaveResumeConfigKeepsThePreviousCheckpointWhenTheWriteFails(t *testing.
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, previous, got, "the previous checkpoint was lost")
+
+	// the temporary file the failed write created is not left behind
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }
 
 // TestLoadResumeCfgNamesTheFileItCouldNotUse guards the message a bad checkpoint

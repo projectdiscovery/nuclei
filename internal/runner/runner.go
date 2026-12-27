@@ -1343,7 +1343,7 @@ var writeResumeFile = func(path string, data []byte) error {
 		resumeTempFileHook(tempName)
 	}
 
-	if _, err := temp.Write(data); err != nil {
+	if err := writeResumeTemp(temp, data); err != nil {
 		_ = temp.Close()
 		return err
 	}
@@ -1386,8 +1386,13 @@ var writeResumeFile = func(path string, data []byte) error {
 		if inPlaceErr := writeResumeFileInPlace(path, data); inPlaceErr != nil {
 			if errors.Is(inPlaceErr, errNoRecoveryCopy) {
 				// the synced temporary file holds the newest progress, so it is kept
-				// and named rather than removed with the only copy in it
+				// and named rather than removed with the only copy in it. Its bytes
+				// are on the disk, but the entry naming it is not, so the directory
+				// holding that entry is synced before the file is offered as the copy.
 				keepTemp = true
+				if syncErr := syncDirectory(filepath.Dir(tempName)); syncErr != nil {
+					return fmt.Errorf("%w (the progress is in %s, whose directory could not be synced: %v)", inPlaceErr, tempName, syncErr)
+				}
 				return fmt.Errorf("%w (the progress is in %s)", inPlaceErr, tempName)
 			}
 			return inPlaceErr
@@ -1401,6 +1406,15 @@ var writeResumeFile = func(path string, data []byte) error {
 // created, so a test can replace it the way another user who owns the directory
 // could. It is nil outside tests.
 var resumeTempFileHook func(name string)
+
+// writeResumeTemp writes the checkpoint bytes into the temporary file. It is a
+// variable so a test can fail the write itself, which is the failure the rename
+// and the in-place fallback both exist for: a test that replaces the writer whole
+// would pass whatever the writer does with a half-written file.
+var writeResumeTemp = func(file *os.File, data []byte) error {
+	_, err := file.Write(data)
+	return err
+}
 
 // renameResumeFile replaces the checkpoint with the file written beside it. It is
 // a variable so a test can fail that last step while the rest of the writer runs,
@@ -1593,18 +1607,6 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		return "", err
 	}
 	dir = filepath.Join(dir, "nuclei", "resume")
-	// the ancestors this call creates are new entries too: a power loss can drop
-	// them after the copy is written, so they are recorded here and synced below
-	var created []string
-	for candidate := dir; ; candidate = filepath.Dir(candidate) {
-		if _, err := os.Stat(candidate); err == nil {
-			break
-		}
-		created = append(created, candidate)
-		if parent := filepath.Dir(candidate); parent == candidate {
-			break
-		}
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -1635,21 +1637,21 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 		return "", err
 	}
 	// the copy's own bytes are on the disk, but the entries naming it are not: the
-	// checkpoint is truncated right after this returns, so the directory that holds
-	// the copy, the ancestors created for it and the entries naming those ancestors
-	// all have to survive a power loss too
-	dirs := map[string]struct{}{dir: {}}
-	for _, created := range created {
-		dirs[created] = struct{}{}
-		dirs[filepath.Dir(created)] = struct{}{}
-	}
-	ordered := make([]string, 0, len(dirs))
-	for d := range dirs {
-		ordered = append(ordered, d)
+	// checkpoint is truncated right after this returns, so every directory whose
+	// entry names the copy, up to the root of the filesystem, has to survive a power
+	// loss too. The chain is built from the path and not from what this call
+	// created: an earlier attempt can leave the directory in place without ever
+	// syncing the entry that names it, and a later save would find it there.
+	var chain []string
+	for candidate := dir; ; candidate = filepath.Dir(candidate) {
+		chain = append(chain, candidate)
+		if parent := filepath.Dir(candidate); parent == candidate {
+			break
+		}
 	}
 	// deepest first, so a parent's entry is written after the child it names exists
-	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
-	for _, d := range ordered {
+	sort.Slice(chain, func(i, j int) bool { return len(chain[i]) > len(chain[j]) })
+	for _, d := range chain {
 		if err := syncDirectory(d); err != nil {
 			_ = os.Remove(copyPath)
 			return "", err
@@ -1684,6 +1686,22 @@ func (r *Runner) SaveResumeConfig(path string) error {
 	data, err := json.MarshalIndent(snapshot, "", "\t")
 	if err != nil {
 		return fmt.Errorf("encode resume configuration: %w", err)
+	}
+
+	return WriteResumeCheckpoint(path, data)
+}
+
+// WriteResumeCheckpoint writes an encoded resume configuration at path with the
+// guarantees the CLI's own checkpoint gets: the bytes go to a temporary file in
+// the same directory, are synced, and replace the checkpoint with a rename, so a
+// write that fails or is interrupted leaves the previous checkpoint in place. The
+// SDK writes its checkpoint through it, so both entry points share one guarantee.
+func WriteResumeCheckpoint(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if !fileutil.FolderExists(dir) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create resume directory %q: %w", dir, err)
+		}
 	}
 
 	if err := writeResumeFile(path, data); err != nil {

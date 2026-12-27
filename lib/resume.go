@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/pkg/errors"                                       //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/internal/runner"       //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"             //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	fileutil "github.com/projectdiscovery/utils/file"             //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	permissionutil "github.com/projectdiscovery/utils/permission" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
@@ -69,8 +70,11 @@ func (e *NucleiEngine) saveResumeCfg() error {
 		return errors.Wrap(err, "could not encode resume configuration")
 	}
 
-	err = os.WriteFile(path, data, permissionutil.ConfigFilePermission)
-	if err != nil {
+	// the checkpoint is written by the runner's writer, which puts the bytes in a
+	// synced temporary file and replaces the checkpoint with a rename: an
+	// interrupted write leaves the previous checkpoint in place instead of
+	// truncating the only copy of the progress.
+	if err := runner.WriteResumeCheckpoint(path, data); err != nil {
 		return errors.Wrapf(err, "could not write resume file %q", path)
 	}
 
