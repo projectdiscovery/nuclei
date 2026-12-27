@@ -488,8 +488,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 // dropInheritedOutput removes the response and stderr an earlier run of this
 // request left in the template context of a multi protocol or flow template,
-// from the context and from data, under both the request id prefix and the
-// code_ prefix. data inherits them from the context, and AddTemplateVars writes
+// from the context and from data, under the prefix this request writes: its id
+// when it has one, code_ otherwise. data inherits them from the context, and AddTemplateVars writes
 // its keys in map order, so an inherited code_response could win over the
 // response of the run that just finished. A run that did not finish also drops
 // the unprefixed response and stderr, so nothing stands in for its answer.
