@@ -119,9 +119,9 @@ func TestValidateOptionsRateLimit(t *testing.T) {
 	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimitMinute: -1}), "-rate-limit-minute cannot be negative")
 }
 
-// TestValidateOptionsTimeout checks the request timeout: a negative value
-// reaches the HTTP client as no timeout at all, so it is refused, while 0 keeps
-// meaning no timeout.
+// TestValidateOptionsTimeout checks the request timeout: a negative value reaches
+// the HTTP client as no timeout at all, so it is refused. 0 stays accepted: it is
+// not "no timeout", it is the value that leaves each protocol to its own bound.
 func TestValidateOptionsTimeout(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{Timeout: 10}))
 	require.NoError(t, ValidateOptions(&types.Options{Timeout: 0}))

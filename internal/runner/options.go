@@ -214,9 +214,11 @@ func ValidateOptions(options *types.Options) error {
 	}
 	// A negative timeout reaches the HTTP client as a negative duration, which it
 	// reads as no timeout at all: a user who asked for a shorter wait gets an
-	// unbounded one. 0 already means no timeout.
+	// unbounded one. The message says nothing about what 0 does, because 0 is not
+	// "no timeout": HTTP requests keep their own bounds and a network template
+	// gets a deadline that has already passed.
 	if options.Timeout < 0 {
-		return fmt.Errorf("-timeout cannot be negative, got %d (0 means no timeout)", options.Timeout)
+		return fmt.Errorf("-timeout cannot be negative, got %d", options.Timeout)
 	}
 
 	// loading the proxy server list from file or cli and test the connectivity

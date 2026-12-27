@@ -104,6 +104,10 @@ func TestReaderFromPathOrURLValidatesRedirects(t *testing.T) {
 // turns a negative count into a huge unsigned limit, so neither reaches it. 0 is
 // the documented way to ask for no limit and a negative value means the same.
 func TestGetRateLimiterTreatsANonPositiveRateAsUnlimited(t *testing.T) {
+	// a negative count is not distinguishable from 0 through the limiter's API
+	// (both report math.MaxUint32 as their limit), so the count half of the guard
+	// is defensive: the value is refused at the command line, which
+	// TestValidateOptionsRateLimit covers
 	rates := []struct {
 		maxTokens int
 		duration  time.Duration
