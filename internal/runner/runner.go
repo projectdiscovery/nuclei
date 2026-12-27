@@ -1280,6 +1280,38 @@ func templateVersionInfo(cfg *config.Config, colorizer *aurora.Aurora) string {
 	return versionInfo(cfg, colorizer, cfg.TemplateVersion, cfg.LatestNucleiTemplatesVersion, "nuclei-templates")
 }
 
+// writeResumeFile writes the checkpoint at path. It is a variable so a test can
+// make the write fail, and it writes beside the target and renames it into
+// place: the file is written while a scan is being interrupted, and with -resume
+// the target is also the only copy of the progress being resumed from, so a write
+// that is cut short must not leave a truncated checkpoint behind.
+var writeResumeFile = func(path string, data []byte) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+	if err != nil {
+		return err
+	}
+	tempName := temp.Name()
+	defer func() { _ = os.Remove(tempName) }()
+
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	// the bytes have to reach the disk before the rename, or a power loss leaves
+	// an empty file under the checkpoint's name
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tempName, permissionutil.ConfigFilePermission); err != nil {
+		return err
+	}
+	return os.Rename(tempName, path)
+}
+
 // SaveResumeConfig to file
 func (r *Runner) SaveResumeConfig(path string) error {
 	dir := filepath.Dir(path)
@@ -1308,7 +1340,7 @@ func (r *Runner) SaveResumeConfig(path string) error {
 		return fmt.Errorf("encode resume configuration: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, permissionutil.ConfigFilePermission); err != nil {
+	if err := writeResumeFile(path, data); err != nil {
 		return fmt.Errorf("write resume configuration %q: %w", path, err)
 	}
 
