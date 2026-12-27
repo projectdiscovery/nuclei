@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 )
 
@@ -160,4 +161,37 @@ func TestParsePicksUpAnIncludeCreatedLater(t *testing.T) {
 	second, err := templates.Parse(templatePath, nil, options)
 	require.NoError(t, err)
 	require.Contains(t, second.RequestsHTTP[0].Payloads, "users", "the include created after the first parse was not picked up")
+}
+
+// TestParseTemplateDoesNotCacheAnUnresolvedInclude guards the parser's own cache,
+// which the loader fills before it parses: the raw source of a template that
+// carries an include is not settled just because the parent's bytes are
+// unchanged, so the parse after the included file appears has to expand it rather
+// than serve the cached source.
+func TestParseTemplateDoesNotCacheAnUnresolvedInclude(t *testing.T) {
+	setup()
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+
+	templatePath := filepath.Join(dir, "parser-cache-include.yaml")
+	source := "id: parser-cache-include\ninfo:\n  name: parser cache include\n  author: test\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{users}}\"\n    payloads:\n      # !include:" + childPath + "\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
+
+	options := executerOpts.Copy()
+	options.Options = executerOpts.Options.Copy()
+	options.Options.NoStrictSyntax = true
+	options.TemplatePath = templatePath
+	options.Catalog = disk.NewCatalog(dir)
+
+	// the loader's order: the parser reads the source before the template is
+	// compiled, and the included file does not exist yet
+	_, err := options.Parser.ParseTemplate(templatePath, options.Catalog)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - admin\n"), 0o600))
+
+	parsed, err := templates.Parse(templatePath, nil, options)
+	require.NoError(t, err)
+	require.Contains(t, parsed.RequestsHTTP[0].Payloads, "users", "the raw source cached before the include existed was served")
 }
