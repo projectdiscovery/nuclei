@@ -441,7 +441,10 @@ func classifyExpression(data string, base map[string]interface{}) (isExpr, parse
 		}
 		return false, false
 	}
-	if !parsesWithoutFunctions(data) {
+	usesFunctions := slices.ContainsFunc(compiled.Tokens(), func(token govaluate.ExpressionToken) bool {
+		return token.Kind == govaluate.FUNCTION
+	})
+	if usesFunctions || !parsesWithoutFunctions(data) {
 		return true, true
 	}
 	for _, name := range compiled.Vars() {

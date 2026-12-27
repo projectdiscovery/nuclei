@@ -59,6 +59,22 @@ func TestParsesWithoutFunctions(t *testing.T) {
 	require.False(t, parsesWithoutFunctions(`to_upper('a')`), "cached answer must match")
 }
 
+// TestClassifySkipsPlainParseForHelperCall covers a helper call: the compiled
+// expression already shows its function token, so classification does not parse
+// it a second time with the plain parser.
+func TestClassifySkipsPlainParseForHelperCall(t *testing.T) {
+	const source = `to_upper('classify-skip-plain-parse')`
+	plainParseCache.entries.Delete(source)
+	t.Cleanup(func() { plainParseCache.entries.Delete(source) })
+
+	isExpr, parsed := classifyExpression(source, nil)
+	require.True(t, isExpr)
+	require.True(t, parsed)
+
+	_, ok := plainParseCache.load(source)
+	require.False(t, ok, "a helper call must not be parsed a second time by the plain parser")
+}
+
 func TestEvaluateConcurrentWithSharedParse(t *testing.T) {
 	var wg sync.WaitGroup
 	for worker := range 16 {
