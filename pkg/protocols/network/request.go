@@ -27,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
@@ -488,11 +489,34 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		return errors.Wrap(err, "could not take rate limit")
 	}
 
+	// One stream slot per connection, held until the connection closes. Only
+	// a failed dial counts as strain: a banner read that times out on a port
+	// running another service is expected, not overload.
+	ticket, admitErr := request.options.StreamLimit.Acquire(input.Context(), actualAddress)
+	if admitErr != nil {
+		return errors.Wrap(admitErr, "could not admit request")
+	}
+	var dialErr error
+	// dialed reports that the dial below actually ran: a request skipped before
+	// it never reached the endpoint, so it says nothing about the endpoint.
+	var dialed bool
+	defer func() {
+		ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr), Refused: hostlimit.IsRefused(dialErr), Answered: dialed && dialErr == nil})
+	}()
+	if request.isUnresponsiveAddress(updatedTarget) {
+		// A skip is a processed request, not an error.
+		request.options.Progress.IncrementRequests()
+
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+
+	dialed = true
 	if shouldUseTLS {
 		conn, err = request.dialer.DialTLS(input.Context(), "tcp", actualAddress)
 	} else {
 		conn, err = request.dialer.Dial(input.Context(), "tcp", actualAddress)
 	}
+	dialErr = err
 	// DialTLS fails the handshake after TCP has connected. Backoff follows the
 	// TCP result; the request still returns the handshake error.
 	request.options.HostBackoffObserveDial(actualAddress, tcpDialError(err))
@@ -565,7 +589,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		}
 
 		if input.Read > 0 {
-			buffer, err := ConnReadNWithTimeout(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
+			buffer, err := readExactly(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
@@ -754,6 +778,65 @@ func getAddress(toTest string) (string, error) {
 		}
 	}
 	return toTest, nil
+}
+
+// readSegmentIdleTimeout is how long a step waits for a further segment once the
+// prompt has started to arrive. A reply shorter than the read is an upper bound
+// reached, so the wait for more of it is short rather than the step's timeout.
+const readSegmentIdleTimeout = 250 * time.Millisecond
+
+// readExactly reads n bytes of a step's prompt, waiting for the segments it
+// arrives in. A step that asks for n bytes means n bytes: one Read returns only
+// what one segment carried, so a server that writes its prompt in two pieces
+// would otherwise leave the next step matching against the first half.
+func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
+	// Compile rejects a larger read; this guards direct callers.
+	if n > maxReadSize {
+		return nil, fmt.Errorf("invalid read %d: maximum is %d bytes", n, maxReadSize)
+	}
+
+	buffer := make([]byte, 0, n)
+	// The step's deadline is absolute: a later idle window may shorten a wait
+	// but must never push the step past the timeout the template set.
+	deadline := time.Now().Add(timeout)
+	_ = conn.SetDeadline(deadline)
+	defer func() {
+		_ = conn.SetDeadline(time.Time{})
+	}()
+
+	chunk := make([]byte, n)
+	for int64(len(buffer)) < n {
+		// The first read waits the step's whole timeout, because the peer may still
+		// be answering. A later one waits only a short idle window: a reply shorter
+		// than the step asked for has already arrived, and holding the step for the
+		// full timeout would make every such template wait for nothing.
+		if len(buffer) > 0 && timeout > readSegmentIdleTimeout {
+			idle := time.Now().Add(readSegmentIdleTimeout)
+			if idle.After(deadline) {
+				idle = deadline
+			}
+			_ = conn.SetReadDeadline(idle)
+		}
+
+		read, err := conn.Read(chunk[:n-int64(len(buffer))])
+		buffer = append(buffer, chunk[:read]...)
+		switch {
+		case err == nil:
+			if read == 0 {
+				return buffer, nil
+			}
+		case len(buffer) > 0:
+			// Any error with the prompt in hand returns the bytes: the peer said
+			// what it was going to say, and a reset or an idle window that closes
+			// after it ends the step's prompt. A failure with nothing read keeps
+			// its error.
+			return buffer, nil
+		default:
+			return nil, err
+		}
+	}
+
+	return buffer, nil
 }
 
 func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {

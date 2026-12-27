@@ -113,12 +113,14 @@ func (c *Cache) Close() {
 }
 
 // NormalizeCacheValue processes the input value and returns a normalized cache
-// value. It is the bucket one host's errors are counted in, so it is built by
-// the shared per-host normalizer: the cache then groups a host exactly like the
-// per-host rate limit pool and the host backoff governor do, instead of keeping
-// a bucket per spelling.
+// value. It is the bucket one host's errors are counted in, and a full bucket
+// drops that host for the rest of the scan, so it keeps the trailing dot the
+// shared per-host normalizer folds away: a fully qualified name is resolved
+// without the search domains, so with system-resolvers and a search domain the
+// two spellings can be different endpoints. A throttle can share a bucket with
+// the other spelling, a permanent skip cannot.
 func (c *Cache) NormalizeCacheValue(value string) string {
-	return hostratelimit.NormalizeHostPort(value)
+	return hostratelimit.NormalizeHostPortExact(value)
 }
 
 // ErrUnresponsiveHost reports that a request was not sent because the
