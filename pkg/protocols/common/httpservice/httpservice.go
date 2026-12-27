@@ -16,6 +16,7 @@ package httpservice
 import (
 	"bytes"
 	"context"
+	stderrors "errors"
 	"io"
 	"net"
 	"sync"
@@ -86,7 +87,9 @@ const errNoDialer = probeError("httpservice: no dialer for this execution")
 
 // SpeaksHTTP reports whether hostPort answered an HTTP request with an HTTP
 // status line. useTLS selects a TLS connection. The first call for a key
-// probes; concurrent and later calls share that result.
+// probes; concurrent and later calls share that result. A probe that ends
+// because its caller's context ended has no verdict and is not remembered: the
+// scan stopped waiting, which says nothing about the port.
 func (c *Cache) SpeaksHTTP(ctx context.Context, hostPort string, useTLS bool) bool {
 	if c == nil || hostPort == "" {
 		return false
@@ -102,13 +105,38 @@ func (c *Cache) SpeaksHTTP(ctx context.Context, hostPort string, useTLS bool) bo
 		return v
 	}
 	res, _, _ := c.group.Do(key, func() (any, error) {
-		got := c.probe(ctx, hostPort, useTLS)
+		got, verdict := c.probe(ctx, hostPort, useTLS)
+		if verdict {
+			c.mu.Lock()
+			c.seen[key] = got
+			c.mu.Unlock()
+		}
+		return probeResult{speaks: got, verdict: verdict}, nil
+	})
+	shared := res.(probeResult)
+	if shared.verdict {
+		return shared.speaks
+	}
+	// The shared probe belonged to a caller that stopped waiting. This caller
+	// is still live, so it probes for itself instead of taking that answer.
+	if ctx.Err() != nil {
+		return shared.speaks
+	}
+	got, verdict := c.probe(ctx, hostPort, useTLS)
+	if verdict {
 		c.mu.Lock()
 		c.seen[key] = got
 		c.mu.Unlock()
-		return got, nil
-	})
-	return res.(bool)
+	}
+	return got
+}
+
+// probeResult is one probe's answer. verdict is false when the probe never got
+// an answer of its own, which is not something to hand to another caller or to
+// remember.
+type probeResult struct {
+	speaks  bool
+	verdict bool
 }
 
 // Reset forgets every probe result, so the next scan probes again.
@@ -129,15 +157,19 @@ func (c *Cache) Probes() uint64 {
 	return c.probes.Load()
 }
 
-func (c *Cache) probe(ctx context.Context, hostPort string, useTLS bool) bool {
+// probe sends one HEAD request. The boolean verdict is false when the probe
+// never got an answer of its own, such as a dialer that is not attached yet or
+// a caller that stopped waiting: only a verdict is worth remembering.
+func (c *Cache) probe(ctx context.Context, hostPort string, useTLS bool) (speaks bool, verdict bool) {
 	host, _, err := net.SplitHostPort(hostPort)
 	if err != nil || host == "" {
-		return false
+		return false, true
 	}
 	if c.allowed != nil && !c.allowed(hostPort) {
-		return false
+		return false, true
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 
 	dial := c.dial
@@ -145,12 +177,14 @@ func (c *Cache) probe(ctx context.Context, hostPort string, useTLS bool) bool {
 		dial = c.dialTLS
 	}
 	if dial == nil {
-		return false
+		return false, false
 	}
 	c.probes.Add(1)
 	conn, err := dial(ctx, "tcp", hostPort)
 	if err != nil {
-		return false
+		// A dialer that is not attached to the execution yet says nothing about
+		// the port either.
+		return false, callerStillLive(parent) && !stderrors.Is(err, errNoDialer)
 	}
 	defer func() { _ = conn.Close() }()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -159,13 +193,28 @@ func (c *Cache) probe(ctx context.Context, hostPort string, useTLS bool) bool {
 
 	req := "HEAD / HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
 	if _, err := io.WriteString(conn, req); err != nil {
-		return false
+		return false, callerStillLive(parent)
 	}
 	buf := make([]byte, 8)
 	if _, err := io.ReadFull(conn, buf); err != nil {
+		return false, callerStillLive(parent)
+	}
+	return isHTTPStatusLine(buf), true
+}
+
+// callerStillLive reports whether a failed probe says something about the port
+// rather than about its caller. A probe bounded by the caller's deadline fails
+// at the same moment the context's timer fires, so the deadline is checked
+// against the clock as well as the context: a probe that ran out of its own
+// timeout still has a verdict, and one that ended with its caller has none.
+func callerStillLive(parent context.Context) bool {
+	if parent.Err() != nil {
 		return false
 	}
-	return isHTTPStatusLine(buf)
+	if deadline, ok := parent.Deadline(); ok && !time.Now().Before(deadline) {
+		return false
+	}
+	return true
 }
 
 // isHTTPStatusLine reports whether b starts like an HTTP/1.x status line.

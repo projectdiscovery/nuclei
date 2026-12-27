@@ -202,3 +202,136 @@ func serveOneSMTPSession(listener net.Listener) <-chan receivedMail {
 	}()
 	return received
 }
+
+func TestNewSMTPClientDeniesIPv6LoopbackUnderPolicy(t *testing.T) {
+	tests := []struct {
+		name string
+		opts func(execID string) *types.Options
+	}{
+		{
+			name: "restrict local network access",
+			opts: func(execID string) *types.Options {
+				return &types.Options{ExecutionId: execID, RestrictLocalNetworkAccess: true}
+			},
+		},
+		{
+			name: "exclude targets",
+			opts: func(execID string) *types.Options {
+				return &types.Options{ExecutionId: execID, ExcludeTargets: []string{"::1"}}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, host := range []string{"::1", "[::1]"} {
+			t.Run(tt.name+"/"+host, func(t *testing.T) {
+				execID := "smtp-policy-" + strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
+				if err := protocolstate.Init(tt.opts(execID)); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { protocolstate.Close(execID) })
+
+				runtime := goja.New()
+				runtime.SetContextValue("executionId", execID)
+				runtime.SetContextValue("ctx", context.Background())
+
+				_, err := runtime.New(runtime.ToValue(NewSMTPClient), runtime.ToValue(host), runtime.ToValue("25"))
+				if err == nil {
+					t.Fatalf("expected NewSMTPClient(%q, %q) to be denied by network policy, got nil error", host, "25")
+				}
+				if !strings.Contains(err.Error(), "dropped by network policy") {
+					t.Fatalf("unexpected error for NewSMTPClient(%q, %q): %v", host, "25", err)
+				}
+			})
+		}
+	}
+}
+
+func TestNewSMTPClientDeniesExcludedHostPortEndpoints(t *testing.T) {
+	tests := []struct {
+		name    string
+		exclude string
+		host    string
+		port    any
+	}{
+		{"ipv4 host:port", "127.0.0.1:25", "127.0.0.1", "25"},
+		{"ipv4 host:port numeric", "127.0.0.1:25", "127.0.0.1", 25},
+		{"ipv6 host:port unbracketed", "[::1]:25", "::1", "25"},
+		{"ipv6 host:port bracketed", "[::1]:25", "[::1]", 25},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			execID := "smtp-exclude-endpoint-" + strings.NewReplacer("/", "-", " ", "-", ":", "-").Replace(t.Name())
+			if err := protocolstate.Init(&types.Options{ExecutionId: execID, ExcludeTargets: []string{tt.exclude}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { protocolstate.Close(execID) })
+
+			runtime := goja.New()
+			runtime.SetContextValue("executionId", execID)
+			runtime.SetContextValue("ctx", context.Background())
+
+			_, err := runtime.New(runtime.ToValue(NewSMTPClient), runtime.ToValue(tt.host), runtime.ToValue(tt.port))
+			if err == nil {
+				t.Fatalf("expected NewSMTPClient(%q, %v) to be denied by ExcludeTargets %q", tt.host, tt.port, tt.exclude)
+			}
+			if !strings.Contains(err.Error(), "dropped by network policy") {
+				t.Fatalf("unexpected error for NewSMTPClient(%q, %v): %v", tt.host, tt.port, err)
+			}
+		})
+	}
+}
+
+func TestNewSMTPClientAcceptsNumericPortAndBracketedIPv6(t *testing.T) {
+	execID := "smtp-ctor-args"
+	if err := protocolstate.Init(&types.Options{ExecutionId: execID}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { protocolstate.Close(execID) })
+
+	runtime := goja.New()
+	runtime.SetContextValue("executionId", execID)
+	runtime.SetContextValue("ctx", context.Background())
+	if err := runtime.Set("Client", NewSMTPClient); err != nil {
+		t.Fatal(err)
+	}
+
+	val, err := runtime.RunString(`new Client("127.0.0.1", 25)`)
+	if err != nil {
+		t.Fatalf("new Client with numeric port failed: %v", err)
+	}
+	client, ok := val.Export().(*Client)
+	if !ok {
+		t.Fatalf("expected *Client, got %T", val.Export())
+	}
+	if client.host != "127.0.0.1" || client.port != "25" {
+		t.Fatalf("got host=%q port=%q, want 127.0.0.1:25", client.host, client.port)
+	}
+
+	val, err = runtime.RunString(`new Client("[::1]", 2525)`)
+	if err != nil {
+		t.Fatalf("new Client with bracketed IPv6 and numeric port failed: %v", err)
+	}
+	client, ok = val.Export().(*Client)
+	if !ok {
+		t.Fatalf("expected *Client, got %T", val.Export())
+	}
+	if client.host != "::1" || client.port != "2525" {
+		t.Fatalf("got host=%q port=%q, want ::1:2525", client.host, client.port)
+	}
+
+	for _, script := range []string{
+		`new Client("127.0.0.1", 0)`,
+		`new Client("127.0.0.1", 65536)`,
+		`new Client("127.0.0.1", 25.5)`,
+		`new Client("127.0.0.1", null)`,
+		`new Client("127.0.0.1", "")`,
+		`new Client("127.0.0.1", "abc")`,
+		`new Client("127.0.0.1", {})`,
+	} {
+		if _, err := runtime.RunString(script); err == nil {
+			t.Fatalf("expected %s to fail validation", script)
+		}
+	}
+}

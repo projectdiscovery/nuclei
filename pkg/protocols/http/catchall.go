@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -15,7 +16,7 @@ import (
 // serves for any missing path, or nil when calibration cannot judge this
 // request. Fuzzed and raced requests target real endpoints on purpose, and
 // only GET and HEAD are probed so that calibration never sends a body.
-func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *generatedRequest, resp catchall.Response, rateLimitKey string) func() bool {
+func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *generatedRequest, resp catchall.Response, rateLimitKey string, probeTimeout time.Duration) func() bool {
 	detector := request.options.CatchAll
 	sent := generated.request
 	if detector == nil || client == nil || sent == nil || sent.URL == nil || generated.fuzzGeneratedRequest.Request != nil || request.Race {
@@ -35,6 +36,13 @@ func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *g
 	probe := func(ctx context.Context, path string) (catchall.Response, error) {
 		if err := request.rateLimitTake(ctx, rateLimitKey); err != nil {
 			return catchall.Response{}, err
+		}
+		// The client a redirect-following request reuses carries no clock of
+		// its own, so the probe borrows the request's bound.
+		if probeTimeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
 		}
 		target := requestURL
 		target.Path, target.RawPath, target.RawQuery = path, "", ""
