@@ -19,7 +19,7 @@ import (
 
 func newFlowRequest(t *testing.T, id string, timeout time.Duration) (*Request, *protocols.ExecutorOptions) {
 	t.Helper()
-	request, info := newTestRequest(t, []string{"sh"}, `if [ "$i" = slow ]; then sleep 5; fi; echo "out-$i"; echo "err-$i" >&2`)
+	request, info := newTestRequest(t, []string{"sh"}, `if [ "$i" = slow ]; then sleep 30; fi; echo "out-$i"; echo "err-$i" >&2`)
 	request.ID = id
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
@@ -37,7 +37,7 @@ func newFlowRequest(t *testing.T, id string, timeout time.Duration) (*Request, *
 func TestCodeProtocolTimedOutRunLeavesNoEarlierOutput(t *testing.T) {
 	for _, id := range []string{"", "step"} {
 		t.Run("id="+id, func(t *testing.T) {
-			request, opts := newFlowRequest(t, id, 500*time.Millisecond)
+			request, opts := newFlowRequest(t, id, 3*time.Second)
 			prefix := "code"
 			if id != "" {
 				prefix = id
