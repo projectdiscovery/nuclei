@@ -186,6 +186,9 @@ func ValidateOptions(options *types.Options) error {
 	if err := validateInteractshFeedOptions(options); err != nil {
 		return err
 	}
+	if err := validateInteractshCacheOptions(options); err != nil {
+		return err
+	}
 
 	if (options.HeadlessOptionalArguments != nil || options.ShowBrowser || options.UseInstalledChrome) && !options.Headless {
 		return errors.New("headless mode (-headless) is required if -ho, -sb, -sc or -lha are set")
@@ -594,6 +597,24 @@ func readEnvInputVars(options *types.Options) {
 func getBoolEnvValue(key string) bool {
 	value := os.Getenv(key)
 	return strings.EqualFold(value, "true")
+}
+
+// validateInteractshCacheOptions refuses the cache values that cannot mean
+// anything, before the scan starts. interactsh.New already refuses them, but the
+// runner only stops on that error in feed mode, so on the command line the run
+// used to continue without an interactsh client and skip every out-of-band
+// template. Zero keeps its meaning: it selects the default.
+func validateInteractshCacheOptions(options *types.Options) error {
+	if options.InteractionsCacheSize < 0 {
+		return fmt.Errorf("-interactions-cache-size cannot be negative, got %d", options.InteractionsCacheSize)
+	}
+	if options.InteractionsEviction < 0 {
+		return fmt.Errorf("-interactions-eviction cannot be negative, got %d", options.InteractionsEviction)
+	}
+	if options.InteractionsPollDuration < 0 {
+		return fmt.Errorf("-interactions-poll-duration cannot be negative, got %d", options.InteractionsPollDuration)
+	}
+	return nil
 }
 
 // validateInteractshFeedOptions checks feed mode: all three of its flags,
