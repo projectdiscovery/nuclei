@@ -35,7 +35,6 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	contextutil "github.com/projectdiscovery/utils/context"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -312,8 +311,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	runMetaSrc := metaSrc
 	ctx, cancel := context.WithTimeoutCause(input.Context(), request.options.Options.GetTimeouts().CodeExecutionTimeout, ErrCodeExecutionDeadline)
 	defer cancel()
-	// Note: we use contextutil despite the fact that gozero accepts context as argument
-	gOutput, err := contextutil.ExecFuncWithTwoReturns(ctx, func() (*gozerotypes.Result, error) {
+	gOutput, err, completed := execFuncWithOutcome(ctx, func() (*gozerotypes.Result, error) {
 		// Cleanup runs in the worker so a timed-out run still owns its source
 		// until the engine returns. gozero closes this descriptor before it runs
 		// the source (EarlyCloseFileDescriptor), and its Cleanup stops at that
@@ -342,10 +340,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		}
 		return request.gozero.Eval(ctx, src, metaSrc)
 	})
-	// the outcome is read here, at the execution boundary: a run that finished
-	// before its deadline is a finished run, even if the deadline passes while
-	// its output is logged
-	unfinished := ctx.Err() != nil
+	// the outcome is read from execFuncWithOutcome rather than ctx.Err(), so a
+	// run that produced a result before the deadline is never misclassified
+	unfinished := !completed
 	if gOutput == nil {
 		// write error to stderr buff
 		var buff bytes.Buffer
@@ -747,4 +744,37 @@ func sanitizeEnvValue(value string) string {
 		return value
 	}
 	return strings.ReplaceAll(value, "\x00", "")
+}
+
+type execOutcome[T any] struct {
+	val T
+	err error
+}
+
+// execFuncWithOutcome runs fn in a goroutine and returns its result/error along
+// with completed=true when the worker finished before ctx was done, or
+// (zero, ctx.Err(), false) when ctx was done first.
+func execFuncWithOutcome[T any](ctx context.Context, fn func() (T, error)) (T, error, bool) {
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err, false
+	}
+	ch := make(chan execOutcome[T], 1)
+	go func() {
+		val, err := fn()
+		ch <- execOutcome[T]{val: val, err: err}
+	}()
+	select {
+	case res := <-ch:
+		return res.val, res.err, true
+	case <-ctx.Done():
+		// Prefer a ready worker result if both channels became ready together.
+		select {
+		case res := <-ch:
+			return res.val, res.err, true
+		default:
+			var zero T
+			return zero, ctx.Err(), false
+		}
+	}
 }
