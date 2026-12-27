@@ -38,7 +38,9 @@ type Options struct {
 	// of the poller.
 	CooldownPeriod time.Duration
 	// PollDuration is the time to wait before each poll to the server for interactions.
-	// Zero uses the default; a negative value is refused by New.
+	// Zero uses the default, except in feed mode, where the duration is required
+	// and must be positive before defaults are resolved. A negative value is
+	// refused by New either way.
 	PollDuration time.Duration
 	// Output is the output writer for nuclei
 	Output output.Writer
