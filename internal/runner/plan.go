@@ -52,6 +52,7 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	var summary planSummary
 	var headlessCost, longest int
 	var encodeErr error
+	var nonHeadlessCost int
 	engine.Plan(slices.Concat(store.Templates(), store.Workflows()), r.inputProvider, r.options.DisableClustering, func(entry core.PlanEntry) {
 		if encodeErr != nil {
 			return
@@ -61,12 +62,12 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 			summary.Alternatives++
 			return
 		}
-		addPlanEntry(&summary, &headlessCost, &longest, entry)
+		addPlanEntry(&summary, &headlessCost, &nonHeadlessCost, &longest, entry)
 	})
 	if encodeErr != nil {
 		return encodeErr
 	}
-	summary.EstimatedSeconds = r.estimateSeconds(summary.Requests, summary.Cost-headlessCost, headlessCost, longest)
+	summary.EstimatedSeconds = r.estimateSeconds(summary.Requests, nonHeadlessCost, headlessCost, longest)
 	if err := encoder.Encode(map[string]planSummary{"summary": summary}); err != nil {
 		return err
 	}
@@ -80,14 +81,19 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 // addPlanEntry folds one planned entry into the run's totals. The counts
 // saturate: an entry whose requests were clamped at math.MaxInt must not make
 // the plan total wrap negative, which reads as a plan with no work left.
-func addPlanEntry(summary *planSummary, headlessCost, longest *int, entry core.PlanEntry) {
+func addPlanEntry(summary *planSummary, headlessCost, nonHeadlessCost, longest *int, entry core.PlanEntry) {
 	summary.Entries++
 	summary.Requests = utils.SaturatingAddInt(summary.Requests, entry.Requests)
 	summary.Cost = utils.SaturatingAddInt(summary.Cost, entry.Cost)
 	*longest = max(*longest, entry.Cost)
+	// The two pools are accumulated apart rather than one subtracted from the
+	// total: a saturated total would make the subtraction report a cost the
+	// headless pool never had.
 	if entry.Protocol == types.HeadlessProtocol.String() {
 		*headlessCost = utils.SaturatingAddInt(*headlessCost, entry.Cost)
+		return
 	}
+	*nonHeadlessCost = utils.SaturatingAddInt(*nonHeadlessCost, entry.Cost)
 }
 
 // estimateSeconds estimates the scan duration. Headless templates run in
