@@ -549,6 +549,10 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	var (
 		cancelErr    error
 		inFlightRead bool
+		// cutStep is the step whose read the cancel ended before its first byte.
+		// The answer the final read collects still belongs to it, so the step's
+		// name and extractors are applied to those bytes.
+		cutStep = -1
 	)
 	for step, input := range request.Inputs {
 		// A cancelled scan stops between the steps of the request. The step in
@@ -643,6 +647,9 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 					// a cut read that got nothing leaves the answer to the final
 					// read, which is the one that can still collect it
 					inFlightRead = len(buffer) > 0
+					if len(buffer) == 0 {
+						cutStep = step
+					}
 					break
 				}
 				request.options.Progress.IncrementFailedRequestsBy(1)
@@ -717,6 +724,33 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		}
 	}
 	responseBuilder.Write(final)
+
+	// The answer the final read collected belongs to the step the cancel cut
+	// before its first byte, so it reaches that step's name and extractors
+	// instead of only raw and data.
+	if cancelErr != nil && cutStep >= 0 && len(final) > 0 {
+		cut := request.Inputs[cutStep]
+		reply := final
+		if cut.Read > 0 && cut.Read < len(reply) {
+			reply = reply[:cut.Read]
+		}
+		replyStr := string(reply)
+		if cut.Name != "" {
+			inputEvents[cut.Name] = replyStr
+			interimValues[cut.Name] = replyStr
+		}
+		if request.CompiledOperators != nil {
+			values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{cut.Name: replyStr}, request.Extract)
+			maps.Copy(payloads, values)
+		}
+	}
+	// A scan cancelled before a single byte arrived has no reply to match. An
+	// event built on an empty response matches a negative or length-based
+	// matcher for a host that never answered, so the cancellation is reported
+	// instead, as it was before the step read was cut short.
+	if cancelErr != nil && responseBuilder.Len() == 0 {
+		return cancelErr
+	}
 
 	response := responseBuilder.String()
 	outputEvent := request.responseToDSLMap(reqBuilder.String(), string(final), response, input.MetaInput.Input, actualAddress)
