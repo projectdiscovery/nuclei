@@ -252,7 +252,10 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
 	variablesMap := evaluation.Values
-	interactshURLs := evaluation.InteractURLsFor(request.requestTexts()...)
+	interactshURLs := evaluation.InteractURLs
+	if request.options.Flow != "" || request.options.IsMultiProtocol {
+		interactshURLs = evaluation.InteractURLsFor(request.requestTexts()...)
+	}
 
 	// add template ctx variables to varMap
 	if request.options.HasTemplateCtx(input.MetaInput) {

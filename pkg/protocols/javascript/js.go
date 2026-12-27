@@ -502,7 +502,8 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
 	variablesMap := evaluation.Values
 	interactshURLs = evaluation.InteractURLs
-	if len(evaluation.InteractURLs) > 0 {
+	if len(evaluation.InteractURLs) > 0 && (request.options.Flow != "" || request.options.IsMultiProtocol) &&
+		!javascriptTemplateUsedOtherwise(request.Code, request.PreCondition) {
 		texts := request.argumentTexts()
 		for _, name := range javascriptTemplateReferences(request.Code, request.PreCondition) {
 			texts = append(texts, "{{"+name+"}}")
@@ -1082,9 +1083,26 @@ func (request *Request) argumentTexts() []string {
 }
 
 var (
-	javascriptTemplateProperty = regexp.MustCompile(`\btemplate\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
-	javascriptTemplateIndex    = regexp.MustCompile(`\btemplate\s*\[\s*(?:'([^']+)'|"([^"]+)")\s*\]`)
+	javascriptTemplateProperty   = regexp.MustCompile(`\btemplate\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
+	javascriptTemplateIdentifier = regexp.MustCompile(`\btemplate\b`)
+	javascriptTemplateIndex      = regexp.MustCompile(`\btemplate\s*\[\s*(?:'([^']+)'|"([^"]+)")\s*\]`)
 )
+
+// javascriptTemplateUsedOtherwise reports whether the sources use the template
+// object in any way other than template.name or template['name'], such as
+// passing it to a function or destructuring it.
+func javascriptTemplateUsedOtherwise(sources ...string) bool {
+	for _, source := range sources {
+		uses := len(javascriptTemplateIdentifier.FindAllStringIndex(source, -1))
+		named := len(javascriptTemplateProperty.FindAllStringIndex(source, -1)) +
+			len(javascriptTemplateIndex.FindAllStringIndex(source, -1))
+		if uses > named {
+			return true
+		}
+	}
+
+	return false
+}
 
 // javascriptTemplateReferences returns the template variable names read as
 // literal properties of the JavaScript template object.

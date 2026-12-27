@@ -118,3 +118,68 @@ func TestFlowNetworkUnusedInteractshVariableReachesHTTP(t *testing.T) {
 	require.Len(t, recorder.urls, 1)
 	require.Equal(t, recorder.urls[0], seenOast)
 }
+
+const networkPlainUnusedOastTemplate = `id: plain-network-unused-oast
+info:
+  name: plain network unused oast
+  author: test
+  severity: info
+
+variables:
+  oast: "{{interactsh-url}}"
+
+tcp:
+  - host:
+      - "{{Hostname}}"
+    inputs:
+      - data: "GET /tcp HTTP/1.1\r\nHost: {{Hostname}}\r\nConnection: close\r\n\r\n"
+    read-size: 1024
+    matchers:
+      - type: word
+        words:
+          - "200 OK"
+`
+
+// A plain template with one protocol and no flow keeps every URL a template
+// variable allocated, as on dev, since a use may not show in the text.
+func TestPlainNetworkUnusedInteractshVariableStillRegistered(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	t.Cleanup(server.Close)
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "plain-network-unused-oast"})
+	executerOpts.Parser = templates.NewParser()
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	recorder := &flowRecordingInteractsh{IClient: client}
+	executerOpts.Interactsh = recorder
+
+	tmpl, err := templates.ParseTemplateFromReader(strings.NewReader(networkPlainUnusedOastTemplate), nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	_, err = tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	require.Len(t, recorder.urls, 1, "a plain template registers the allocated URL as on dev")
+}
