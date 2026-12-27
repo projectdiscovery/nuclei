@@ -124,6 +124,13 @@ func (v *Value) Escape(key, value string) string {
 	if !attribute {
 		return escaped
 	}
+	// an apostrophe only ends an attribute the document put in single quotes.
+	// Escaping it in a double-quoted attribute hid the payload from the
+	// analyzer, which looks for the value the target reflects as it was sent.
+	path := strings.ReplaceAll(key, flatOpts.Delimiter, dataformat.XMLPathSeparator)
+	if quote, ok := dataformat.XMLAttributeQuote(v.parsed, path); ok && quote != '\'' {
+		return escaped
+	}
 	return strings.ReplaceAll(escaped, "'", "&#39;")
 }
 

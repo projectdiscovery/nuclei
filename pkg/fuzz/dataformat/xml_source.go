@@ -90,6 +90,25 @@ func (s *xmlSource) record() (string, error) {
 	return string(encoded), nil
 }
 
+// XMLPathSeparator is the separator between the segments of a path into an XML
+// document, the way the ranges of the source document are keyed.
+const XMLPathSeparator = xmlPathSeparator
+
+// XMLAttributeQuote returns the delimiter the document used for the attribute a
+// span path names, so a value written back into that attribute can be escaped
+// for the delimiter it sits between.
+func XMLAttributeQuote(data KV, path string) (byte, bool) {
+	source := loadXMLSource(data)
+	if source == nil {
+		return 0, false
+	}
+	span, ok := source.spans[path]
+	if !ok || span.quote == 0 || span.quote == xmlSelfClosing {
+		return 0, false
+	}
+	return span.quote, true
+}
+
 func loadXMLSource(data KV) *xmlSource {
 	value, ok := data.Lookup(xmlSourceKey)
 	if !ok {
