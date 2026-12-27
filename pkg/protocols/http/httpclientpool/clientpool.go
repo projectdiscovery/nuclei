@@ -990,7 +990,7 @@ func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int)
 		// The parser reads a single-label host such as "intranet" as a scheme,
 		// so the rebuilt URL has no host and the hop could not be requested.
 		// Keeping the original URL is what lets that redirect be followed.
-		if parsed.URL.Host != "" || req.URL.Host == "" {
+		if parsed.Host != "" || req.URL.Host == "" {
 			req.URL = parsed.URL
 		}
 	}
