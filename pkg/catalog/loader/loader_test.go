@@ -2013,3 +2013,34 @@ func TestCacheValidatedMetadataSkipsATemplateWithIncludes(t *testing.T) {
 	_, found = metadataIndex.Get(templatePath)
 	require.True(t, found, "a template without includes is still stored")
 }
+
+// TestValidateTemplatesResolvesStepAgainstItsWorkflow covers a step that names
+// its template relative to the workflow file: the scan loads it from the
+// workflow's directory, so validation accepts it too, and still rejects a
+// relative step that exists nowhere.
+func TestValidateTemplatesResolvesStepAgainstItsWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "tpl"), 0o700))
+	writeValidateFile(t, filepath.Join(dir, "tpl", "leaf.yaml"), validateWorkflowBaseTemplate)
+	workflow := func(step string) string {
+		return `id: relative-step-workflow
+
+info:
+  name: Relative Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: ` + step + `
+`
+	}
+	valid := writeValidateFile(t, filepath.Join(dir, "valid.yaml"), workflow("tpl/leaf.yaml"))
+	invalid := writeValidateFile(t, filepath.Join(dir, "invalid.yaml"), workflow("tpl/missing.yaml"))
+
+	store, _ := newWorkflowValidateStore(t, "loader-validate-relative-step", []string{valid})
+	require.NoError(t, store.ValidateTemplates())
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-relative-step-missing", []string{invalid})
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "tpl/missing.yaml")
+}

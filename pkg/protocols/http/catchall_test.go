@@ -150,3 +150,48 @@ func TestCatchAllProbeIsBoundedByTheRequestTimeout(t *testing.T) {
 	require.Less(t, time.Since(started), 3*time.Second,
 		"the catchall probe held the worker past the request timeout, so the probe had no clock")
 }
+
+// matchesStatus runs a template that matches on status alone and reports whether
+// it produced a result.
+func matchesStatus(t *testing.T, target string, detector *catchall.Detector, status int) bool {
+	t.Helper()
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "redirect-status",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.High}, Name: "redirect-status"},
+	})
+	executerOpts.CatchAll = detector
+	request := &Request{
+		Path:   []string{"{{BaseURL}}/admin"},
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{
+			{Type: matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher}, Status: []int{status}},
+		}},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), target), output.InternalEvent{}, output.InternalEvent{}, func(event *output.InternalWrappedEvent) {
+		matched = matched || event.HasResults()
+	})
+	require.NoError(t, err)
+	return matched
+}
+
+// A host that answers every path with the same unparsable Location is a
+// catch-all host like any other: the probes keep the 3xx they are sent, so the
+// baseline is recorded and the template's own 302 is not reported as a finding.
+func TestUnparsableRedirectCatchAllIsDropped(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", `\\127.0.0.1:1/x`)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+
+	require.True(t, matchesStatus(t, server.URL, nil, http.StatusFound), "without calibration the redirect passes for /admin")
+	require.False(t, matchesStatus(t, server.URL, catchall.New(0), http.StatusFound), "the host answers every path the same way, so the match is a catch-all page")
+}
