@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -154,4 +155,53 @@ func TestSaveResumeConfigCreatesTheTargetOfADanglingCheckpointLink(t *testing.T)
 	require.NotZero(t, info.Mode()&os.ModeSymlink, "the checkpoint link was replaced by a regular file")
 	_, err = os.Stat(target)
 	require.NoError(t, err, "the checkpoint was not created where the link points")
+}
+
+// TestSaveResumeConfigResolvesALinkTargetThroughAnotherLink guards a checkpoint
+// link whose target walks through a second link: the target is a path, so
+// "pivot/../actual.cfg" names the file above the directory "pivot" points at.
+// Collapsing the ".." against the link's own name instead picks a file in the
+// link's directory, and the rename overwrites it.
+func TestSaveResumeConfigResolvesALinkTargetThroughAnotherLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	local := filepath.Join(dir, "local")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "remote", "sub"), 0o700))
+	require.NoError(t, os.MkdirAll(local, 0o700))
+	require.NoError(t, os.Symlink(filepath.Join("..", "remote", "sub"), filepath.Join(local, "pivot")))
+
+	// the unrelated file the lexical join would have picked
+	unrelated := filepath.Join(local, "actual.cfg")
+	require.NoError(t, os.WriteFile(unrelated, []byte("do not touch"), 0o600))
+	link := filepath.Join(local, "resume.cfg")
+	// the target is written out by hand: filepath.Join would collapse the ".."
+	require.NoError(t, os.Symlink("pivot/../actual.cfg", link))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(link))
+
+	kept, err := os.ReadFile(unrelated)
+	require.NoError(t, err)
+	require.Equal(t, "do not touch", string(kept), "the save overwrote a file the link does not name")
+	written, err := os.ReadFile(filepath.Join(dir, "remote", "actual.cfg"))
+	require.NoError(t, err, "the checkpoint was not written where the link chain points")
+	require.Contains(t, string(written), "resumeFrom")
+}
+
+// TestSaveResumeConfigWritesACheckpointWithALongName guards the temporary file's
+// name: it is built from a short fixed pattern, so a checkpoint whose own name is
+// near the filesystem's limit still gets its progress saved.
+func TestSaveResumeConfigWritesACheckpointWithALongName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), strings.Repeat("c", 246)+".cfg")
+	// an existing checkpoint is the case that matters: the write has to replace it
+	// without truncating it, so it cannot fall back to writing in place
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(written), "resumeFrom")
 }

@@ -1311,13 +1311,12 @@ var writeResumeFile = func(path string, data []byte) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	} else if target, linkErr := os.Readlink(path); linkErr == nil {
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
-		}
-		path = target
+		path = resolveLinkTarget(path, target)
 	}
 
-	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+	// the temporary file gets a short fixed name: a checkpoint whose own name is
+	// near the filesystem's limit would not leave room for a prefix built from it.
+	temp, err := os.CreateTemp(filepath.Dir(path), ".nuclei-resume-*.tmp")
 	if err != nil {
 		// A directory that allows writing a file it holds but not creating one in
 		// it cannot hold the temporary file. With no checkpoint to preserve the
@@ -1348,6 +1347,40 @@ var writeResumeFile = func(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tempName, path)
+}
+
+// resolveLinkTarget resolves a symlink's target the way the kernel reads it:
+// component by component, where ".." steps up from the directory the previous
+// component actually resolved to. A target such as "pivot/../checkpoint.cfg",
+// where "pivot" is itself a link to "../remote/sub", names
+// "remote/checkpoint.cfg"; collapsing the ".." against the link's own name
+// instead picks an unrelated file in the link's directory, and the rename would
+// overwrite it. filepath.EvalSymlinks cannot be used for this, because it cleans
+// the path before it walks it.
+func resolveLinkTarget(linkPath, target string) string {
+	base, err := filepath.EvalSymlinks(filepath.Dir(linkPath))
+	if err != nil {
+		base = filepath.Dir(linkPath)
+	}
+	current := base
+	if filepath.IsAbs(target) {
+		current = string(filepath.Separator)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(target), "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			current = filepath.Dir(current)
+		default:
+			next := filepath.Join(current, part)
+			if resolved, err := filepath.EvalSymlinks(next); err == nil {
+				current = resolved
+			} else {
+				current = next
+			}
+		}
+	}
+	return current
 }
 
 // SaveResumeConfig to file
