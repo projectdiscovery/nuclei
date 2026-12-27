@@ -250,17 +250,19 @@ func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []by
 	if err != nil {
 		return data, err
 	}
-	if tmpl.Verified {
-		// already signed
-		return data, nil
-	}
 	if len(tmpl.Workflows) > 0 {
 		return data, templates.ErrNotATemplate
 	}
 	// the same refusal the file signer applies: a template that carries an
-	// include directive cannot be signed into something the loader accepts
+	// include directive cannot be signed into something the loader accepts. It is
+	// asked before the signed check, or an already signed template that carries a
+	// directive is reported as signed here and then refused when it is loaded.
 	if err := templates.RefuseIncludeForSigning(data); err != nil {
 		return data, err
+	}
+	if tmpl.Verified {
+		// already signed
+		return data, nil
 	}
 	signatureData, err := tmplSigner.Sign(data, tmpl)
 	if err != nil {

@@ -77,6 +77,14 @@ func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) er
 
 	template, bin, err := getTemplate(templatePath)
 	if err != nil {
+		// A template whose requests all come from an include does not parse here:
+		// the parse reads the file as written, and the directive is a comment to
+		// it, so the failure reads "no requests defined" and says nothing about
+		// the reason the file cannot be signed. The bytes are read even when the
+		// parse fails, so the refusal is asked of them first.
+		if refuseErr := RefuseIncludeForSigning(bin); refuseErr != nil {
+			return errkit.Wrap(refuseErr, "template "+templatePath)
+		}
 		return errkit.Wrap(err, "failed to get template from disk")
 	}
 	if len(template.Workflows) > 0 {
