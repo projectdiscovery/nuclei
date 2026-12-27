@@ -78,6 +78,40 @@ func TestDisplayExecutionInfoNamesTemplatesThatFailedToLoad(t *testing.T) {
 	require.Contains(t, output, "1 failed to load", "the summary has to state how many templates failed")
 }
 
+// TestDisplayExecutionInfoReportsFailuresWhenNothingLoads covers the directory
+// that is nothing but broken templates: no template loads, so the summary that
+// counts them has nothing to say, and the failure count has to stand on its own.
+func TestDisplayExecutionInfoReportsFailuresWhenNothingLoads(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.yaml")
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	store := newRunnerScanStore(t, "runner-load-failures-empty", dir)
+	require.NoError(t, store.Load())
+	require.Empty(t, store.Templates())
+
+	var printed bytes.Buffer
+	gologger.DefaultLogger.SetWriter(&utils.CaptureWriter{Buffer: &printed})
+	t.Cleanup(func() {
+		gologger.DefaultLogger.SetWriter(writer.NewCLI())
+	})
+
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &printed})
+	logger.SetMaxLevel(levels.LevelInfo)
+
+	r := &Runner{options: testutils.DefaultOptions.Copy(), Logger: logger}
+	r.colorizer = aurora.New(aurora.WithColors(false))
+	r.inputProvider = &inputsProvider{inputs: []string{"127.0.0.1"}}
+
+	r.displayExecutionInfo(store)
+
+	output := printed.String()
+	require.Contains(t, output, "0 (1 failed to load)")
+	require.Contains(t, output, broken)
+}
+
 // TestDisplayExecutionInfoStaysQuietWhenEveryTemplateLoads keeps the new line
 // out of a clean run.
 func TestDisplayExecutionInfoStaysQuietWhenEveryTemplateLoads(t *testing.T) {

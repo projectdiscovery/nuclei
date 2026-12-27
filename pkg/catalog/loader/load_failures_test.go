@@ -2,6 +2,7 @@ package loader
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,20 +59,34 @@ func TestScanReportsTemplatesThatFailedToLoad(t *testing.T) {
 	require.Contains(t, failures[0].Cause.Error(), "Could not load template")
 }
 
-// TestScanReportsEachFailingTemplateOnce keeps the report readable: a parse
-// failure reaches the recording twice, where the template is parsed and where
-// the load returns, and the user should read the file once.
-func TestScanReportsEachFailingTemplateOnce(t *testing.T) {
-	dir := t.TempDir()
-	broken := filepath.Join(dir, "broken.yaml")
-	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+// TestRecordLoadFailureKeepsOneEntryPerPathAndCause covers the guard directly:
+// the load path can reach the recording from more than one place for the same
+// file, and the user should read it once.
+func TestRecordLoadFailureKeepsOneEntryPerPathAndCause(t *testing.T) {
+	store := &Store{}
+	cause := fmt.Errorf("Could not load template broken.yaml: yaml: line 8: found unexpected end of stream")
 
-	store := newScanStore(t, "loader-load-failures-once", dir)
-	require.NoError(t, store.Load())
+	store.recordLoadFailure("broken.yaml", cause)
+	store.recordLoadFailure("broken.yaml", cause)
+	store.recordLoadFailure("broken.yaml", fmt.Errorf("a different cause"))
 
 	failures := store.LoadFailures()
-	require.Len(t, failures, 1)
-	require.Equal(t, broken, failures[0].Path)
+	require.Len(t, failures, 2)
+	require.Equal(t, "broken.yaml", failures[0].Path)
+	require.Equal(t, cause.Error(), failures[0].Cause.Error())
+}
+
+// TestScanKeepsAPassiveSkipOutOfTheFailures keeps -passive quiet: a template
+// the passive mode leaves out on purpose did not fail, it was not asked for.
+func TestScanKeepsAPassiveSkipOutOfTheFailures(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(loadFailureGoodTemplate), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-passive", dir)
+	store.config.ExecutorOptions.Options.OfflineHTTP = true
+	require.NoError(t, store.Load())
+
+	require.Empty(t, store.LoadFailures(), "a passive skip is not a load failure")
 }
 
 // TestScanWithoutFailuresReportsNone is the other half: a directory whose

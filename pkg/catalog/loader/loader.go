@@ -1123,8 +1123,10 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					// exclude templates not compatible with offline matching from total runtime warning stats
 					if !errors.Is(err, templates.ErrIncompatibleWithOfflineMatching) {
 						stats.Increment(templates.TemplateRuntimeWarningStats)
+						// A template the passive mode leaves out on purpose is not
+						// a failure: the scan is doing what it was asked to do.
+						store.recordLoadFailure(templatePath, err)
 					}
-					store.recordLoadFailure(templatePath, err)
 					store.logger.Warning().Msgf("Could not parse template %s: %s\n", templatePath, err)
 				} else if parsed != nil {
 					if !parsed.Verified && typesOpts.DisableUnsignedTemplates {
@@ -1183,7 +1185,12 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					}
 					return
 				}
-				store.recordLoadFailure(templatePath, err)
+				// Record only a template that did not load: LoadTemplate returns
+				// (true, warning) for a template it loaded with an optional field
+				// missing, and that one runs.
+				if !loaded {
+					store.recordLoadFailure(templatePath, err)
+				}
 				store.logger.Warning().Msg(err.Error())
 			}
 		}(templatePath)

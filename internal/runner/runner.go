@@ -1213,7 +1213,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	// has to be readable without -v.
 	loadFailures := store.LoadFailures()
 	for _, failure := range loadFailures {
-		gologger.Print().Msgf("[%v] Template not loaded: %v", aurora.BrightYellow("WRN"), failure)
+		gologger.Print().Msgf("[%v] Template not loaded: %v", r.colorizer.BrightYellow("WRN"), failure)
 	}
 
 	tmplCount := len(store.Templates())
@@ -1259,9 +1259,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	if tmplCount > 0 || workflowCount > 0 {
 		if len(store.Templates()) > 0 {
 			r.Logger.Info().Msgf("New templates added in latest release: %d", len(config.DefaultConfig.GetNewAdditions()))
-			if len(loadFailures) > 0 {
-				r.Logger.Info().Msgf("Templates loaded for current scan: %d (%d failed to load)", len(store.Templates()), len(loadFailures))
-			} else {
+			if len(loadFailures) == 0 {
 				r.Logger.Info().Msgf("Templates loaded for current scan: %d", len(store.Templates()))
 			}
 		}
@@ -1277,6 +1275,13 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 				}
 			}
 		}
+	}
+
+	// The count of what failed to load stands on its own: a directory of
+	// nothing but broken templates loads none, and the summary above then has
+	// nothing to say.
+	if len(loadFailures) > 0 {
+		gologger.Print().Msgf("[%v] Templates loaded for current scan: %d (%d failed to load)", r.colorizer.BrightYellow("WRN"), len(store.Templates()), len(loadFailures))
 	}
 
 	if r.inputProvider.Count() > 0 {

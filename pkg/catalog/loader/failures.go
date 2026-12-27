@@ -33,9 +33,8 @@ func (f TemplateLoadFailure) Unwrap() error {
 
 // LoadFailures returns the templates that could not be loaded, in path order so
 // a run reports them the same way every time. The loader records one entry per
-// path and cause: a parse error reaches the recording twice, once where the
-// template is parsed and once where the load returns, and the user should read
-// it once.
+// path and cause, so a path that reaches the recording from both the parse and
+// the load is still reported once.
 func (store *Store) LoadFailures() []TemplateLoadFailure {
 	if store == nil {
 		return nil
