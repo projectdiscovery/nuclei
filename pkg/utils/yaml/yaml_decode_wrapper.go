@@ -187,7 +187,7 @@ func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
 	direct := NewDecoder(bytes.NewReader(raw))
 	direct.SetStrict(true)
 	if err := direct.Decode(v); err == nil {
-		return nil
+		return validateStruct(v)
 	} else if !isRepeatedKeyError(err) {
 		return err
 	}
@@ -219,6 +219,12 @@ func decodeAndValidate(decoder *Decoder, v interface{}) error {
 	if err := decoder.Decode(v); err != nil {
 		return err
 	}
+	return validateStruct(v)
+}
+
+// validateStruct runs the struct validation a strict decode applies once the
+// document has been read, whichever path read it.
+func validateStruct(v interface{}) error {
 	if validate == nil {
 		validate = validator.New()
 	}

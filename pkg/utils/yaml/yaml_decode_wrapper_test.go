@@ -122,3 +122,18 @@ func TestDecodeAndValidateStrictKeepsTheOriginalDocument(t *testing.T) {
 	require.Equal(t, []string{"high"}, decoded.AllowList.Severity)
 	require.Equal(t, []string{"high"}, decoded.DenyList.Severity, "the alias keeps the target it names")
 }
+
+// TestDecodeAndValidateStrictValidatesTheStruct guards the validation step on the
+// path that reads the document as written: it returned success without running
+// the struct validation, so a document that decoded but failed its validate tags
+// was accepted.
+func TestDecodeAndValidateStrictValidatesTheStruct(t *testing.T) {
+	type config struct {
+		Name  string `yaml:"name" validate:"required"`
+		Extra string `yaml:"extra"`
+	}
+
+	// it decodes cleanly, and only the validate tag can refuse it
+	require.ErrorContains(t, DecodeAndValidateStrict(strings.NewReader("extra: set\n"), &config{}), "validation failed")
+	require.NoError(t, DecodeAndValidateStrict(strings.NewReader("name: value\n"), &config{}))
+}
