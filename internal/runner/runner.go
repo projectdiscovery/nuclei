@@ -1476,29 +1476,45 @@ func resolveCheckpointPath(path string) (string, error) {
 }
 
 // writeResumeFileInPlace writes the checkpoint where it lives, which is what a
-// plain os.WriteFile does. The copy is saved before the write and not after it:
-// an in-place write truncates the only checkpoint, so a process that dies inside
-// os.WriteFile leaves nothing behind unless the bytes are already somewhere else.
-// The copy is removed once the checkpoint holds them, and named in the error when
-// the write fails.
+// plain os.WriteFile does, with the sync os.WriteFile leaves out. The copy is
+// saved before the write and not after it: an in-place write truncates the only
+// checkpoint, so a process that dies inside the write leaves nothing behind
+// unless the bytes are already somewhere else. Without a copy the write does not
+// start at all, since a failure would leave neither the old progress nor the new
+// one. The copy is removed only once the checkpoint is on the disk, and it is
+// named in the error when the write fails.
 func writeResumeFileInPlace(path string, data []byte) error {
 	copyPath, copyErr := saveResumeCopy(path, data)
+	if copyErr != nil {
+		return fmt.Errorf("write resume configuration in place: no recovery copy could be saved: %w", copyErr)
+	}
 	if err := writeFileInPlace(path, data, permissionutil.ConfigFilePermission); err != nil {
-		if copyErr == nil {
-			return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
-		}
-		return fmt.Errorf("write resume configuration in place: %w", err)
+		return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
 	}
-	if copyErr == nil {
-		_ = os.Remove(copyPath)
-	}
+	_ = os.Remove(copyPath)
 	return nil
 }
 
 // writeFileInPlace is the truncating write of the fallback, a variable so a test
 // can fail it at the moment the checkpoint has lost its bytes and prove the copy
-// was already on the disk.
-var writeFileInPlace = os.WriteFile
+// was already on the disk. It syncs the file, which os.WriteFile does not: the
+// recovery copy is removed after it returns, and a checkpoint that is not on the
+// disk would leave nothing behind.
+var writeFileInPlace = func(path string, data []byte, perm fs.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
 
 // saveResumeCopy writes the checkpoint bytes somewhere that can hold them and
 // returns the path, so a checkpoint that cannot be written where it lives is not
@@ -1512,11 +1528,13 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	copyPath := filepath.Join(dir, fmt.Sprintf("%s-%d.cfg", filepath.Base(path), time.Now().UnixNano()))
-	file, err := os.OpenFile(copyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, permissionutil.ConfigFilePermission)
+	// a fixed short pattern, not one built from the checkpoint's own name: a name
+	// near the filesystem's limit has no room for a suffix
+	file, err := os.CreateTemp(dir, "resume-*.cfg")
 	if err != nil {
 		return "", err
 	}
+	copyPath := file.Name()
 	if _, err := file.Write(data); err != nil {
 		_ = file.Close()
 		return "", err

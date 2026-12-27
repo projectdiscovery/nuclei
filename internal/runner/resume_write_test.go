@@ -378,21 +378,28 @@ func TestSaveResumeFileInPlaceSavesTheCopyBeforeTheWrite(t *testing.T) {
 
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
+	// os.UserCacheDir reads LocalAppData on Windows and HOME/Library/Caches on
+	// macOS, and XDG_CACHE_HOME only elsewhere
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+	cacheRoot, err := os.UserCacheDir()
+	require.NoError(t, err)
+	resumeDir := filepath.Join(cacheRoot, "nuclei", "resume")
 
 	copyPresent := false
 	original := writeFileInPlace
 	writeFileInPlace = func(string, []byte, fs.FileMode) error {
-		copies, err := filepath.Glob(filepath.Join(cache, "nuclei", "resume", "*.cfg"))
+		copies, err := filepath.Glob(filepath.Join(resumeDir, "*.cfg"))
 		require.NoError(t, err)
 		copyPresent = len(copies) == 1
 		return errors.New("interrupted")
 	}
 	t.Cleanup(func() { writeFileInPlace = original })
 
-	err := writeResumeFileInPlace(path, []byte(`{"resumeFrom":{"position":3}}`))
+	err = writeResumeFileInPlace(path, []byte(`{"resumeFrom":{"position":3}}`))
 	require.Error(t, err)
 	require.True(t, copyPresent, "the copy was not on the disk when the in-place write started")
-	require.Contains(t, err.Error(), filepath.Join(cache, "nuclei", "resume"), "the error does not name the copy")
+	require.Contains(t, err.Error(), resumeDir, "the error does not name the copy")
 }
 
 // TestSaveResumeConfigDoesNotFollowAReplacedTempFile guards a directory another
@@ -430,4 +437,69 @@ func TestSaveResumeConfigDoesNotFollowAReplacedTempFile(t *testing.T) {
 	kept, readErr := os.ReadFile(victim)
 	require.NoError(t, readErr)
 	require.Equal(t, "do not touch", string(kept))
+}
+
+// The copy is what makes an in-place write survivable, so a write that cannot
+// save one does not start: truncating the checkpoint without it would leave
+// neither the old progress nor the new one.
+func TestSaveResumeConfigKeepsTheCheckpointWhenNoCopyCanBeSaved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "checkpoint.cfg")
+	previous := []byte(`{"resumeFrom":{"position":1}}`)
+	require.NoError(t, os.WriteFile(path, previous, 0o600))
+
+	// a cache directory that cannot be created
+	cache := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(cache, []byte("x"), 0o600))
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+
+	// force the in-place fallback
+	original := renameResumeFile
+	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
+	t.Cleanup(func() { renameResumeFile = original })
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	err := runner.SaveResumeConfig(path)
+	require.Error(t, err, "the save truncated the checkpoint with no copy to fall back on")
+
+	got, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	require.Equal(t, previous, got, "the checkpoint was truncated without a copy")
+}
+
+// A checkpoint whose own name is near the filesystem's limit still gets a
+// recovery copy: the copy's name comes from a fixed short pattern, not from the
+// checkpoint's name, which has no room for a suffix.
+func TestSaveResumeConfigCopiesALongNamedCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, strings.Repeat("c", 246)+".cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{"position":1}}`), 0o600))
+
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+
+	// the rename fails and the in-place write is interrupted, so the copy is what
+	// is left and the error has to name it
+	originalRename := renameResumeFile
+	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
+	t.Cleanup(func() { renameResumeFile = originalRename })
+	originalWrite := writeFileInPlace
+	writeFileInPlace = func(string, []byte, fs.FileMode) error { return errors.New("interrupted") }
+	t.Cleanup(func() { writeFileInPlace = originalWrite })
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	err := runner.SaveResumeConfig(path)
+	require.Error(t, err)
+
+	// the copy path is the last word of the error
+	fields := strings.Fields(err.Error())
+	copyPath := fields[len(fields)-1]
+	copyPath = strings.TrimSuffix(strings.TrimPrefix(copyPath, "("), ")")
+	saved, readErr := os.ReadFile(copyPath)
+	require.NoError(t, readErr, "the error does not name a copy that exists: %v", err)
+	require.Contains(t, string(saved), "resumeFrom")
 }
