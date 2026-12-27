@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -89,7 +90,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	workflow.Matchers = keptMatchers
 
-	if err := parseWorkflowTemplate(workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
+	if err := parseWorkflowTemplate(path, workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
 		return err
 	}
 	// warnings show only with -v, so the count is shown after loading
@@ -110,7 +111,7 @@ func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 }
 
 // parseWorkflowTemplate parses a workflow template creating an executer
-func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
+func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
 	var paths []string
 
 	subTemplateTags := workflow.Tags
@@ -118,6 +119,11 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 		paths = loader.GetTemplatePathsByTags(subTemplateTags.ToSlice(), noValidate)
 	} else {
 		paths = loader.GetTemplatePaths([]string{workflow.Template}, noValidate)
+		if len(paths) == 0 && workflowPath != "" && !filepath.IsAbs(workflow.Template) && !utils.IsURL(workflowPath) && !utils.IsURL(workflow.Template) {
+			if candidate := filepath.Join(filepath.Dir(workflowPath), workflow.Template); candidate != workflow.Template {
+				paths = loader.GetTemplatePaths([]string{candidate}, noValidate)
+			}
+		}
 	}
 	if len(paths) == 0 {
 		return nil
