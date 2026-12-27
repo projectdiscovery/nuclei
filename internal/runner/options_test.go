@@ -174,14 +174,14 @@ func TestValidateOptionsInteractshFeed(t *testing.T) {
 // on that error in feed mode, so without this check the run continued with no
 // interactsh client and skipped every out-of-band template, exit code 0.
 func TestValidateInteractshCacheOptionsRefusesNegatives(t *testing.T) {
-	require.NoError(t, validateInteractshCacheOptions(&types.Options{}))
+	require.NoError(t, ValidateOptions(&types.Options{}))
 
-	err := validateInteractshCacheOptions(&types.Options{InteractionsCacheSize: -1})
+	err := ValidateOptions(&types.Options{InteractionsCacheSize: -1})
 	require.ErrorContains(t, err, "-interactions-cache-size cannot be negative")
 
-	err = validateInteractshCacheOptions(&types.Options{InteractionsEviction: -1})
+	err = ValidateOptions(&types.Options{InteractionsEviction: -1})
 	require.ErrorContains(t, err, "-interactions-eviction cannot be negative")
 
-	err = validateInteractshCacheOptions(&types.Options{InteractionsPollDuration: -1})
+	err = ValidateOptions(&types.Options{InteractionsPollDuration: -1})
 	require.ErrorContains(t, err, "-interactions-poll-duration cannot be negative")
 }
