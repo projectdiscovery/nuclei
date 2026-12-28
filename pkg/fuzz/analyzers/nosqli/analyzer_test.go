@@ -84,6 +84,12 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
+			name:   "mongo parse error",
+			body:   `MongoParseError: Invalid JSON`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
 			name:   "mongo java query exception",
 			body:   `com.mongodb.MongoQueryException: Query failed with error code 2`,
 			engine: "MongoDB",
@@ -144,6 +150,16 @@ func TestMatchEngineError(t *testing.T) {
 		{
 			name: "a java write exception that names a duplicate key",
 			body: `com.mongodb.MongoWriteException: E11000 duplicate key error collection: app.users`,
+			hit:  false,
+		},
+		{
+			name: "a server error that rejects a write on validation",
+			body: `MongoServerError: Document failed validation`,
+			hit:  false,
+		},
+		{
+			name: "a legacy driver timeout",
+			body: `MongoError: connection timed out`,
 			hit:  false,
 		},
 		{

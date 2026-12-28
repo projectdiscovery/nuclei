@@ -76,7 +76,7 @@ type engineError struct {
 var duplicateKey = regexp.MustCompile(`(?i)E11000`)
 
 var engineErrors = []engineError{
-	{"MongoDB", regexp.MustCompile(`(?i)\bMongo(Error|ServerError|ParseError)\b`)},
+	{"MongoDB", regexp.MustCompile(`(?i)\bMongoParseError\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)\bBSON(Type|Object)?Error\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Cast to ObjectId failed for value`)},
 	{"MongoDB", regexp.MustCompile(`(?i)unknown (top level )?operator: \$`)},
