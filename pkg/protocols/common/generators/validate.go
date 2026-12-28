@@ -64,7 +64,7 @@ func (g *PayloadGenerator) validate(payloads map[string]interface{}, templatePat
 		case interface{}:
 			loadedPayloads := types.ToStringSlice(payloadType)
 			if len(loadedPayloads) == 0 {
-				return fmt.Errorf("the payload %s does not contain enough elements", name)
+				return emptyPayloadError(name)
 			}
 		default:
 			return fmt.Errorf("the payload %s has invalid type", name)

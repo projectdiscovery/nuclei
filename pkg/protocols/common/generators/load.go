@@ -26,31 +26,47 @@ func (generator *PayloadGenerator) loadPayloads(payloads map[string]interface{},
 					return nil, err
 				}
 				if len(filePayloads) == 0 {
-					return nil, fmt.Errorf("the payload %s does not contain enough elements", name)
+					return nil, emptyPayloadError(name)
 				}
 				loadedPayloads[name] = filePayloads
 				break
 			}
-			// Multiline inline payloads
-			elements := strings.Split(pt, "\n")
-			//golint:gomnd // this is not a magic number
-			if len(elements) >= 2 {
-				loadedPayloads[name] = elements
-			} else {
-				filePayloads, err := generator.loadPayloadsFromFile(pt, templatePath)
-				if err != nil {
-					return nil, err
-				}
-				if len(filePayloads) == 0 {
-					return nil, fmt.Errorf("the payload %s does not contain enough elements", name)
-				}
-				loadedPayloads[name] = filePayloads
+			// Multiline inline payloads. A block scalar keeps the newline that
+			// ends it and can hold blank lines; a payload file contributes its
+			// non-empty lines only, so the inline text does too. An empty element
+			// would be a request sent with an empty payload value.
+			elements := inlinePayloadLines(pt)
+			if len(elements) == 0 {
+				return nil, emptyPayloadError(name)
 			}
+			loadedPayloads[name] = elements
 		case interface{}:
 			loadedPayloads[name] = cast.ToStringSlice(pt)
 		}
 	}
 	return loadedPayloads, nil
+}
+
+// emptyPayloadError is what every load path reports for a payload that
+// contributes no value: a template that names it can run no request, so the
+// scan would otherwise finish with nothing sent and nothing said.
+func emptyPayloadError(name string) error {
+	return fmt.Errorf("the payload %s does not contain enough elements", name)
+}
+
+// inlinePayloadLines returns the lines of an inline payload, without the empty
+// ones a block scalar's trailing newline and blank lines produce. A payload
+// file is read the same way, so both spellings of a list give the same values.
+func inlinePayloadLines(text string) []string {
+	lines := strings.Split(text, "\n")
+	elements := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		elements = append(elements, line)
+	}
+	return elements
 }
 
 // loadPayloadsFromFile reads the lines of a payload file.
