@@ -411,12 +411,12 @@ func New(options *types.Options) (*Runner, error) {
 		runner.Logger.Info().Msg("Resuming from save checkpoint")
 		file, err := os.ReadFile(runner.options.Resume)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("could not read resume file %q: %w", runner.options.Resume, err)
 		}
 
 		err = json.Unmarshal(file, &resumeCfg)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("could not parse resume file %q: %w", runner.options.Resume, err)
 		}
 
 		// The positions in the file are indexes into the list it was written

@@ -94,6 +94,23 @@ func TestWithResumeFileRejectsInvalidFile(t *testing.T) { //nolint:paralleltest 
 	require.Error(t, err)
 }
 
+func TestWithResumeFileInvalidFileErrorNamesPath(t *testing.T) { //nolint:paralleltest // shared DefaultConfig
+	resumeFile := filepath.Join(t.TempDir(), "invalid-named.cfg")
+	require.NoError(t, os.WriteFile(resumeFile, []byte("{"), 0o600))
+
+	engine, err := nuclei.NewNucleiEngineCtx(context.Background(),
+		nuclei.WithResumeFile(resumeFile),
+		nuclei.DisableUpdateCheck(),
+	)
+	if engine != nil {
+		engine.Close()
+	}
+
+	require.Error(t, err)
+	require.ErrorContains(t, err, resumeFile)
+	require.ErrorContains(t, err, "could not parse resume file")
+}
+
 // startHoldingServer serves a target that holds its hold-th request open until
 // the client gives up and answers every other request with 200. It signals
 // arrived when the held request comes in.

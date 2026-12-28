@@ -23,7 +23,7 @@ func (e *NucleiEngine) loadResumeCfg() (*types.ResumeCfg, error) {
 
 	data, err := os.ReadFile(e.opts.Resume)
 	if err != nil {
-		return nil, errors.Wrap(err, "could not read resume file")
+		return nil, errors.Wrapf(err, "could not read resume file %q", e.opts.Resume)
 	}
 
 	err = json.Unmarshal(data, resumeCfg)
