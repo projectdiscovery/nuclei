@@ -371,7 +371,11 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 		}
 		if len(typed) == 0 {
 			// an element with nothing in it still has to be named by the map,
-			// or the document cannot be written back
+			// or the document cannot be written back. It is not a container: what
+			// it holds is a comment, whitespace, or nothing at all. Recording a
+			// content range for it would let an unchanged empty value be written
+			// over that content, so fuzzing a sibling dropped the comment.
+			delete(source.content, path)
 			source.values[path] = ""
 			if span, ok := node.textSpan(source.raw); ok {
 				source.spans[path] = span
