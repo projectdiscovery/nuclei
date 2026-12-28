@@ -274,9 +274,8 @@ func listingStoreWithTags(t *testing.T, root string, index *metadataindex.Index,
 }
 
 // A template whose parse expanded an include takes part of its info from a file
-// the index does not describe, so its entry is not recorded as validated: a
-// listing parses it rather than answering from an entry that cannot see the
-// included file.
+// the index does not describe, so no entry is recorded for it: a listing parses
+// it rather than answering from an entry that cannot see the included file.
 //
 //nolint:paralleltest // the templates directory of the default config is shared
 func TestIncludeExpansionIsNotCachedAsValidated(t *testing.T) {
@@ -312,10 +311,9 @@ func TestIncludeExpansionIsNotCachedAsValidated(t *testing.T) {
 	require.NoError(t, store.LoadTemplatesOnlyMetadata())
 	require.ElementsMatch(t, []string{"listing-parent"}, listedIDs(store))
 
-	entry, found := index.Get(parent)
-	require.True(t, found, "the listing records an entry for the template")
-	require.Equal(t, metadataindex.ValidationUnknown, entry.Validation,
-		"an entry from a parse that expanded an include is not reusable: it does not describe the included file")
+	_, found := index.Get(parent)
+	require.False(t, found,
+		"the listing records no entry for a template whose parse expanded an include: the entry describes neither the included file nor the text that was parsed")
 }
 
 // An entry that does not describe the file the parser reads now must not decide
