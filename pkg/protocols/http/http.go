@@ -44,6 +44,18 @@ import (
 )
 
 // Request contains a http request to be made from a template
+// FuzzNoMatchReport records whether a template has already said that none of
+// its fuzzing rules matched a target. It is shared by the HTTP blocks of one
+// template and by nothing else.
+type FuzzNoMatchReport struct {
+	reported atomic.Bool
+}
+
+// SetFuzzNoMatchReport shares a report between the HTTP blocks of one template.
+func (request *Request) SetFuzzNoMatchReport(report *FuzzNoMatchReport) {
+	request.fuzzNoMatch = report
+}
+
 type Request struct {
 	// Operators for the current request go here.
 	operators.Operators `yaml:",inline" json:",inline"`
@@ -146,11 +158,12 @@ type Request struct {
 
 	// Fuzzing describes schema to fuzz http requests
 	Fuzzing []*fuzz.Rule `yaml:"fuzzing,omitempty" json:"fuzzing,omitempty" jsonschema:"title=fuzzin rules for http fuzzing,description=Fuzzing describes rule schema to fuzz http requests"`
-	// fuzzNoMatchLogged makes the warning that no fuzzing rule matched a target
-	// print once per template: the same template sends nothing for every target
-	// whose request holds none of its parts, and a line per target would bury the
-	// scan it is meant to explain.
-	fuzzNoMatchLogged atomic.Bool
+	// fuzzNoMatch is shared by every HTTP block of one template, so a template
+	// whose fuzzing rules match nothing says so once: it sends nothing for every
+	// target whose request holds none of its parts, and a line per target or per
+	// block would bury the scan it is meant to explain. A pointer, so copying a
+	// Request stays valid.
+	fuzzNoMatch *FuzzNoMatchReport
 	// description: |
 	//   Analyzer is an analyzer to use for matching the response.
 	Analyzer *analyzers.AnalyzerTemplate `yaml:"analyzer,omitempty" json:"analyzer,omitempty" jsonschema:"title=analyzer for http request,description=Analyzer for HTTP Request"`

@@ -26,12 +26,21 @@ func (w *fuzzLogRecorder) Write(data []byte, level levels.Level) {
 	w.records = append(w.records, fuzzLogRecord{message: string(data), level: level})
 }
 
-// A fuzzing rule whose part the target's request does not hold sends nothing,
-// and the run used to report that as "No results found" like any other scan: a
-// DAST template that could not apply to the target looked like a clean scan of
-// it. The template now says so once, at the default verbosity, naming the
-// target; further targets of the same template stay verbose.
-func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
+func (w *fuzzLogRecorder) reportedNoMatch() []fuzzLogRecord {
+	var lines []fuzzLogRecord
+	for _, record := range w.records {
+		if strings.Contains(record.message, "no fuzzing rule matched") {
+			lines = append(lines, record)
+		}
+	}
+	return lines
+}
+
+// newUnmatchedFuzzRequest compiles a request whose only fuzzing rule names a
+// query key the targets do not carry, so the rule cannot apply to any of them.
+func newUnmatchedFuzzRequest(t *testing.T, recorder *fuzzLogRecorder) *Request {
+	t.Helper()
+
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
 	options.DAST = true
@@ -41,35 +50,57 @@ func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
 	executorOptions := testutils.NewMockExecuterOptions(options, nil)
 	t.Cleanup(executorOptions.RateLimiter.Stop)
 
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(true))
+	logger.SetWriter(recorder)
+	logger.SetMaxLevel(levels.LevelInfo)
+	executorOptions.Logger = logger
+
 	request := &Request{
 		Fuzzing: []*fuzz.Rule{
 			{Part: "query", Type: "replace", Mode: "single", Keys: []string{"absent"}, Fuzz: fuzz.SliceOrMapSlice{Value: []string{"payload"}}},
 		},
 	}
 	require.NoError(t, request.Compile(executorOptions))
+	return request
+}
 
+// A fuzzing rule whose part the target's request does not hold sends nothing,
+// and the run used to report that as "No results found" like any other scan: a
+// DAST template that could not apply to the target looked like a clean scan of
+// it. The template now says so once, through the execution's logger, naming the
+// target; further targets of the same template stay verbose.
+func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
 	recorder := &fuzzLogRecorder{}
-	previous := gologger.DefaultLogger
-	logger := &gologger.Logger{}
-	logger.SetFormatter(formatter.NewCLI(true))
-	logger.SetWriter(recorder)
-	logger.SetMaxLevel(levels.LevelInfo)
-	gologger.DefaultLogger = logger
-	t.Cleanup(func() { gologger.DefaultLogger = previous })
+	request := newUnmatchedFuzzRequest(t, recorder)
 
-	targets := []string{"http://127.0.0.1:1/one?q=seed", "http://127.0.0.1:1/two?q=seed"}
-	for _, target := range targets {
+	for _, target := range []string{"http://127.0.0.1:1/one?q=seed", "http://127.0.0.1:1/two?q=seed"} {
 		input := contextargs.NewWithInput(context.Background(), target)
-		err := request.executeFuzzingRule(input, nil, func(*output.InternalWrappedEvent) {})
-		require.NoError(t, err, "a target the template cannot fuzz is not a scan failure")
+		require.NoError(t, request.executeFuzzingRule(input, nil, func(*output.InternalWrappedEvent) {}),
+			"a target the template cannot fuzz is not a scan failure")
 	}
 
-	reported := 0
-	for _, record := range recorder.records {
-		if strings.Contains(record.message, "no fuzzing rule matched") {
-			reported++
-			require.Contains(t, record.message, targets[0], "the line names the target it could not fuzz")
-		}
+	lines := recorder.reportedNoMatch()
+	require.Len(t, lines, 1, "the template says it sent nothing once, not once per target")
+	require.Contains(t, lines[0].message, "http://127.0.0.1:1/one?q=seed", "the line names the target it could not fuzz")
+	require.Equal(t, levels.LevelInfo, lines[0].level, "the line shows at the default verbosity and drops under -silent")
+}
+
+// Every HTTP block of one template shares the report, so two blocks that both
+// match nothing say it once between them rather than once each.
+func TestFuzzingNoMatchIsReportedOncePerTemplate(t *testing.T) {
+	recorder := &fuzzLogRecorder{}
+	first := newUnmatchedFuzzRequest(t, recorder)
+
+	shared := &FuzzNoMatchReport{}
+	first.SetFuzzNoMatchReport(shared)
+	second := *first
+	second.SetFuzzNoMatchReport(shared)
+
+	for _, request := range []*Request{first, &second} {
+		input := contextargs.NewWithInput(context.Background(), "http://127.0.0.1:1/one?q=seed")
+		require.NoError(t, request.executeFuzzingRule(input, nil, func(*output.InternalWrappedEvent) {}))
 	}
-	require.Equal(t, 1, reported, "the template says it sent nothing once, not once per target")
+
+	require.Len(t, recorder.reportedNoMatch(), 1, "one line for the template, not one per HTTP block")
 }

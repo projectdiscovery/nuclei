@@ -102,12 +102,16 @@ func updateRequestOptions(template *Template) {
 		template.RequestsDNS[i] = rCopy
 		requests[r] = rCopy
 	}
+	// one report for every HTTP block of this template: a template whose
+	// fuzzing rules match nothing says so once, not once per block
+	fuzzNoMatch := &http.FuzzNoMatchReport{}
 	for i, r := range template.RequestsHTTP {
 		if i == 0 {
 			template.RequestsHTTP = append(template.RequestsHTTP[:0:0], template.RequestsHTTP...)
 		}
 		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
+		rCopy.SetFuzzNoMatchReport(fuzzNoMatch)
 		template.RequestsHTTP[i] = rCopy
 		requests[r] = rCopy
 	}
