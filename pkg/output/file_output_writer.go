@@ -19,7 +19,9 @@ type fileWriter struct {
 	closed bool
 }
 
-// newFileOutputWriter creates a new buffered writer for a file
+// newFileOutputWriter opens the file a scan writes its results to. The sink
+// holds no buffer of its own: Write goes straight to the file, and Flush syncs
+// what the operating system holds.
 func newFileOutputWriter(file string, resume bool) (*fileWriter, error) {
 	var output *os.File
 	var err error
