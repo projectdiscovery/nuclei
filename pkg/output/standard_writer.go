@@ -58,6 +58,13 @@ func WithAurora(aurora *aurora.Aurora) WriterOptions {
 func WithWriter(outputFile io.WriteCloser) WriterOptions {
 	return func(s *StandardWriter) error {
 		s.outputFile = outputFile
+		// A fileWriter terminates every write it is handed, so a JSON record
+		// written through it would be terminated twice: once by the sink and
+		// once by writeResult, which leaves a blank line between JSONL records.
+		// The sink owns the terminator here, so the writer stops adding one.
+		if _, terminatesItself := outputFile.(*fileWriter); terminatesItself {
+			s.AddNewLinesOutputFile = false
+		}
 		return nil
 	}
 }
