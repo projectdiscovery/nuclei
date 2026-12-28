@@ -52,6 +52,9 @@ func TestPooledFalsyReturnPreservesSuccessAndValue(t *testing.T) {
 		nonPooled string
 		wantTag   string
 		checkResp func(t *testing.T, got any)
+		// pooledResp, when set, is the response the pooled script must give:
+		// output written with Export stays in it
+		pooledResp any
 	}{
 		{
 			name:      "false with ExportAs",
@@ -115,34 +118,39 @@ func TestPooledFalsyReturnPreservesSuccessAndValue(t *testing.T) {
 			checkResp: func(t *testing.T, got any) { require.Equal(t, false, got) },
 		},
 		{
-			name:      "false after Export",
-			pooled:    `Export("diag"); return false;`,
-			nonPooled: `false;`,
-			checkResp: func(t *testing.T, got any) { require.Equal(t, false, got) },
+			name:       "false after Export",
+			pooled:     `Export("diag"); return false;`,
+			nonPooled:  `false;`,
+			checkResp:  func(t *testing.T, got any) { require.Equal(t, false, got) },
+			pooledResp: "diagfalse",
 		},
 		{
-			name:      "zero after Export",
-			pooled:    `Export("diag"); return 0;`,
-			nonPooled: `0;`,
-			checkResp: func(t *testing.T, got any) { require.Equal(t, int64(0), got) },
+			name:       "zero after Export",
+			pooled:     `Export("diag"); return 0;`,
+			nonPooled:  `0;`,
+			checkResp:  func(t *testing.T, got any) { require.Equal(t, int64(0), got) },
+			pooledResp: "diag0",
 		},
 		{
-			name:      "NaN after Export",
-			pooled:    `Export("diag"); return NaN;`,
-			nonPooled: `NaN;`,
-			checkResp: assertNaN,
+			name:       "NaN after Export",
+			pooled:     `Export("diag"); return NaN;`,
+			nonPooled:  `NaN;`,
+			checkResp:  assertNaN,
+			pooledResp: "diagNaN",
 		},
 		{
-			name:      "0n after Export",
-			pooled:    `Export("diag"); return 0n;`,
-			nonPooled: `0n;`,
-			checkResp: assertBigIntZero,
+			name:       "0n after Export",
+			pooled:     `Export("diag"); return 0n;`,
+			nonPooled:  `0n;`,
+			checkResp:  assertBigIntZero,
+			pooledResp: `diag"0"`,
 		},
 		{
-			name:      "empty string after Export",
-			pooled:    `Export("diag"); return "";`,
-			nonPooled: `"";`,
-			checkResp: func(t *testing.T, got any) { require.Equal(t, "", got) },
+			name:       "empty string after Export",
+			pooled:     `Export("diag"); return "";`,
+			nonPooled:  `"";`,
+			checkResp:  func(t *testing.T, got any) { require.Equal(t, "", got) },
+			pooledResp: "diag",
 		},
 	}
 
@@ -154,7 +162,11 @@ func TestPooledFalsyReturnPreservesSuccessAndValue(t *testing.T) {
 
 			pooledRes := run(t, tc.pooled)
 			require.False(t, pooledRes.GetSuccess(), "pooled falsy return must not flip success to true")
-			tc.checkResp(t, pooledRes["response"])
+			if tc.pooledResp != nil {
+				require.Equal(t, tc.pooledResp, pooledRes["response"], "exported output must stay in response")
+			} else {
+				tc.checkResp(t, pooledRes["response"])
+			}
 			if tc.wantTag != "" {
 				require.Equal(t, tc.wantTag, pooledRes["tag"])
 			}
