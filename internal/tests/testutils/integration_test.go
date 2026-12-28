@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,18 @@ func TestFailedCommandKeepsChildStderr(t *testing.T) {
 	_, got := runner.parseResults(output, err)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "the child says why")
+}
+
+// A combined-output failure carries what the child wrote once. runCommand
+// attaches it, and LoadedTemplates used to append the same bytes again, so a CI
+// log showed every diagnostic twice.
+func TestLoadedTemplatesReportsTheChildsOutputOnce(t *testing.T) {
+	runner := NewRunner()
+	runner.BaseEnv = []string{"GO_WANT_HELPER_PROCESS=1"}
+
+	_, err := runner.LoadedTemplates(os.Args[0], false, []string{"-test.run=TestHelperProcess", "--"})
+	require.Error(t, err)
+	require.Equal(t, 1, strings.Count(err.Error(), "the child says why"), "the child's output is reported once: %v", err)
 }
 
 // TestHelperProcess is not a test: it stands in for nuclei when the test above

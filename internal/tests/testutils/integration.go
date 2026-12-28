@@ -366,8 +366,10 @@ func (r *Runner) LoadedTemplates(binaryPath string, debug bool, args []string) (
 	}
 
 	if err != nil {
+		// runCommand attaches a combined-output failure's own output, so it is
+		// added here only for an error that does not already carry it.
 		out := strings.TrimSpace(string(data))
-		if out != "" {
+		if out != "" && !strings.Contains(err.Error(), out) {
 			return "", fmt.Errorf("%w: %s", err, out)
 		}
 		return "", err
