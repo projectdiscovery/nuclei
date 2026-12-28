@@ -163,6 +163,10 @@ func NewThreadSafeNucleiEngineCtx(ctx context.Context, opts ...NucleiSDKOptions)
 		}
 	}
 	if err := e.init(ctx); err != nil {
+		// init can fail after an option created state this engine owns, such as
+		// a temporary directory: the caller gets no engine to close, so the
+		// engine closes what it built before it reports the failure
+		e.Close()
 		return nil, err
 	}
 	return &ThreadSafeNucleiEngine{eng: e}, nil
