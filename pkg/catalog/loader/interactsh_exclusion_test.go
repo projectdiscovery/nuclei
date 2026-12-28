@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/stretchr/testify/require"
 )
@@ -93,6 +94,7 @@ func TestLoadSkipsEveryShapeOfInteractshDependency(t *testing.T) {
 		name     string
 		content  string
 		excluded bool
+		enable   func(*types.Options)
 	}{
 		{
 			name: "body.yaml",
@@ -191,6 +193,64 @@ tcp:
 			excluded: true,
 		},
 		{
+			name: "fuzz-rule.yaml",
+			content: `id: fuzz-marker
+info:
+  name: Marker in a fuzzing rule
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    fuzzing:
+      - part: query
+        type: replace
+        mode: single
+        fuzz:
+          - "{{interactsh-url}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: true,
+			enable:   func(options *types.Options) { options.DAST = true },
+		},
+		{
+			name: "network-payload.yaml",
+			content: `id: net-payload
+info:
+  name: Marker reached through a payload
+  author: pdteam
+  severity: info
+tcp:
+  - inputs:
+      - data: "{{callback}}\r\n"
+    host:
+      - "{{Hostname}}"
+    payloads:
+      callback:
+        - "{{interactsh-url}}"
+`,
+			excluded: true,
+		},
+		{
+			name: "headless-marker.yaml",
+			content: `id: headless-marker
+info:
+  name: Marker in a headless step
+  author: pdteam
+  severity: info
+headless:
+  - steps:
+      - action: navigate
+        args:
+          url: "{{interactsh-url}}"
+`,
+			excluded: true,
+			enable:   func(options *types.Options) { options.Headless = true },
+		},
+		{
 			name: "body-annotation-text.yaml",
 			content: `id: body-annotation
 info:
@@ -252,6 +312,9 @@ http:
 
 			store, _ := newValidateStore(t, "loader-interactsh-"+fixture.name, path)
 			store.config.ExecutorOptions.Options.NoInteractsh = true
+			if fixture.enable != nil {
+				fixture.enable(store.config.ExecutorOptions.Options)
+			}
 			before := stats.GetValue(templates.ExcludedInteractshTemplateStats)
 			require.NoError(t, store.Load())
 

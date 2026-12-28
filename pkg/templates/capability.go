@@ -319,6 +319,26 @@ func (template *Template) requiresInteractsh() bool {
 				return true
 			}
 		}
+		for _, rule := range request.Fuzzing {
+			if rule == nil {
+				continue
+			}
+			for _, value := range rule.Fuzz.Value {
+				if interactshMarkers(value) {
+					return true
+				}
+			}
+			if rule.Fuzz.KV != nil {
+				var marked bool
+				rule.Fuzz.KV.Iterate(func(_ string, value string) bool {
+					marked = interactshMarkers(value)
+					return !marked
+				})
+				if marked {
+					return true
+				}
+			}
+		}
 		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
 			return true
 		}
@@ -333,6 +353,30 @@ func (template *Template) requiresInteractsh() bool {
 				return true
 			}
 		}
+		for _, payload := range request.Payloads {
+			if interactshPayload(payload) {
+				return true
+			}
+		}
+		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
+			return true
+		}
+	}
+
+	for _, request := range template.RequestsHeadless {
+		if request == nil {
+			continue
+		}
+		for _, step := range request.Steps {
+			if step == nil {
+				continue
+			}
+			for _, argument := range step.Data {
+				if interactshMarkers(argument) {
+					return true
+				}
+			}
+		}
 		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
 			return true
 		}
@@ -341,6 +385,11 @@ func (template *Template) requiresInteractsh() bool {
 	for _, request := range template.RequestsJavascript {
 		if request == nil {
 			continue
+		}
+		for _, payload := range request.Payloads {
+			if interactshPayload(payload) {
+				return true
+			}
 		}
 		for _, argument := range request.Args {
 			// the runtime renders an argument only when it carries a brace, so an
