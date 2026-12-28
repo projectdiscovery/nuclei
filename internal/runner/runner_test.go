@@ -317,3 +317,18 @@ func TestProjectFileStripsTheFeedDomain(t *testing.T) {
 
 	require.Equal(t, "https://my-oob.example.net", projectInteractshDomains(&types.Options{InteractshURL: "https://my-oob.example.net"}))
 }
+
+// The scan builds its project file through the same normalization, so feed mode
+// strips the interaction domain for a real run and not only for a caller that
+// asks the helper directly.
+func TestProjectFileOptionsUseTheFeedDomain(t *testing.T) {
+	feed := projectFileOptions(&types.Options{
+		ProjectPath:      t.TempDir(),
+		InteractshDomain: "OOB.example.",
+		InteractshFeed:   "feed.jsonl",
+	})
+	require.Equal(t, "OOB.example.", feed.InteractshURL, "feed mode strips the interaction domain")
+
+	server := projectFileOptions(&types.Options{InteractshURL: "https://my-oob.example.net"})
+	require.Equal(t, "https://my-oob.example.net", server.InteractshURL, "-iserver is stripped as it is given")
+}

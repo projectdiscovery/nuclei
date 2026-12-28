@@ -339,3 +339,21 @@ func TestReplaceWritesToADeviceWithoutReplacingIt(t *testing.T) {
 	require.False(t, after.Mode().IsRegular(), "the device was replaced by a regular file")
 	require.Equal(t, before.Mode(), after.Mode())
 }
+
+// A released sink never publishes what it wrote, so in Replace mode the temp
+// file is all that is left of it: a killed checkpoint write or a file closed
+// without a commit must not leave that temp file behind in the directory.
+func TestReleaseRemovesTheUnpublishedTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "report.jsonl")
+
+	writer, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("a finding")))
+	require.NoError(t, writer.Release())
+
+	require.NoFileExists(t, path, "a released sink does not publish")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "a released sink leaves no temp file behind")
+}

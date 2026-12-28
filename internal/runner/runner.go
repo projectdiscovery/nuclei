@@ -448,7 +448,7 @@ func New(options *types.Options) (*Runner, error) {
 	// create project file if requested or load the existing one
 	if options.Project {
 		var projectFileErr error
-		runner.projectFile, projectFileErr = projectfile.New(&projectfile.Options{Path: options.ProjectPath, Cleanup: utils.IsBlank(options.ProjectPath), InteractshURL: options.InteractshURL})
+		runner.projectFile, projectFileErr = projectfile.New(projectFileOptions(options))
 		if projectFileErr != nil {
 			return nil, projectFileErr
 		}
@@ -704,8 +704,12 @@ func (r *Runner) close() error {
 		}
 	}
 
-	//this is no-op unless nuclei is built with stats build tag
-	events.Close()
+	// this is no-op unless nuclei is built with stats build tag. A scan whose
+	// events file stopped taking writes says so: the stats are a diagnostic, so
+	// the scan's result does not change, but the loss is not silent.
+	if statsErr := events.Close(); statsErr != nil {
+		r.Logger.Warning().Msgf("Could not record scan events: %s", statsErr)
+	}
 
 	// A corpus that was not published is a lost artifact like a report that was
 	// not written, so its failure belongs in the close result too.
@@ -1573,6 +1577,16 @@ func newInteractshHTTPClient(options *types.Options) *retryablehttp.Client {
 	}
 	// in testing it was found most of times when interactsh failed, it was due to failure in registering /polling requests
 	return retryablehttp.NewClient(httpOpts)
+}
+
+// projectFileOptions returns the options the scan's project file is opened
+// with, so the domain it strips is normalized in one place.
+func projectFileOptions(options *types.Options) *projectfile.Options {
+	return &projectfile.Options{
+		Path:          options.ProjectPath,
+		Cleanup:       utils.IsBlank(options.ProjectPath),
+		InteractshURL: projectInteractshDomains(options),
+	}
 }
 
 // projectInteractshDomains returns the interactsh domains the project file

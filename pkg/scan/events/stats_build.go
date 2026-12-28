@@ -95,21 +95,29 @@ func AddScanEvent(event ScanEvent) {
 	defaultWorker.AddScanEvent(event)
 }
 
-// Close closes the file associated with the worker
-func (s *ScanStatsWorker) Close() {
+// Close closes the events file and reports the first write error. The stats
+// are a diagnostic, so a scan that cannot write them keeps scanning; the error
+// still comes back here so the scan can say its events file stopped taking
+// writes instead of dropping them silently.
+func (s *ScanStatsWorker) Close() error {
 	s.m.Lock()
 	defer s.m.Unlock()
 
 	if s.file != nil {
-		_ = s.file.Close()
+		if err := s.file.Close(); err != nil && s.err == nil {
+			s.err = fmt.Errorf("close stats events file: %w", err)
+		}
 		s.file = nil
 	}
+
+	return s.err
 }
 
-// Close closes the file associated with the worker
-func Close() {
+// Close closes the worker's file and reports the first write error.
+func Close() error {
 	if defaultWorker == nil {
-		return
+		return nil
 	}
-	defaultWorker.Close()
+
+	return defaultWorker.Close()
 }

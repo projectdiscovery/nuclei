@@ -428,6 +428,10 @@ func (s *Sink) Release() error {
 	if err := s.file.Close(); err != nil && s.err == nil {
 		s.err = fmt.Errorf("close output file: %w", err)
 	}
+	// A released sink never publishes: in Replace mode what was written sits in
+	// the temp file, and nothing will rename it, so it is removed here instead
+	// of being left in the directory for the next run to find.
+	s.removeTemp()
 
 	return s.err
 }

@@ -47,5 +47,18 @@ func TestFailedInitializationLeavesNoWorker(t *testing.T) {
 
 	require.Error(t, InitWithConfig(&ScanConfig{Name: "test"}, blocked))
 	require.NotPanics(t, func() { AddScanEvent(ScanEvent{}) })
-	require.NotPanics(t, Close)
+	require.NotPanics(t, func() { _ = Close() })
+}
+
+// A failed event write is kept and reported when the worker closes: the scan
+// carries on, but it says the events file stopped taking writes rather than
+// losing the rest of them silently.
+func TestFailedEventWriteIsReportedAtClose(t *testing.T) {
+	require.NoError(t, InitWithConfig(&ScanConfig{Name: "test"}, t.TempDir()))
+	// a file closed underneath the encoder is what a disk that stopped taking
+	// writes looks like to the worker
+	require.NoError(t, defaultWorker.file.Close())
+
+	AddScanEvent(ScanEvent{Target: "example.com", EventType: ScanStarted})
+	require.Error(t, Close(), "the failed write is reported at close")
 }
