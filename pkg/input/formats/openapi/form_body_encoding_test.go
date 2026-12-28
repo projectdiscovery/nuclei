@@ -14,7 +14,14 @@ import (
 // property schema and encoding block, and returns the body of the request.
 func generateEncodedFormRequest(t *testing.T, mediaType, properties, encoding string) string {
 	t.Helper()
-	spec := `openapi: 3.0.0
+	return generateEncodedFormRequestVersion(t, "3.0.0", mediaType, properties, encoding)
+}
+
+// generateEncodedFormRequestVersion is generateEncodedFormRequest for a document
+// that declares the given OpenAPI version.
+func generateEncodedFormRequestVersion(t *testing.T, version, mediaType, properties, encoding string) string {
+	t.Helper()
+	spec := `openapi: ` + version + `
 info: {title: t, version: "1"}
 servers: [{url: "http://example.com"}]
 paths:
@@ -88,4 +95,28 @@ func TestMultipartBinaryArrayIsSentPerItem(t *testing.T) {
 `)
 	require.Equal(t, 2, strings.Count(body, "Content-Disposition: form-data; name=\"files\""), "one file part per item, got %q", body)
 	require.NotContains(t, body, "[alpha beta]")
+}
+
+// OAS 3.0.3 ignores a multipart property's style and explode, so the part is
+// written once per item even when the encoding sets explode false.
+func TestMultipartArrayIgnoresExplodeIn30(t *testing.T) {
+	body := generateEncodedFormRequest(t, "multipart/form-data",
+		`                tags: {type: array, items: {type: string}, example: [alpha, beta]}
+`,
+		`                tags: {explode: false}
+`)
+	require.Equal(t, 2, strings.Count(body, "Content-Disposition: form-data; name=\"tags\""), "one part per item, got %q", body)
+	require.NotContains(t, body, "alpha,beta")
+}
+
+// OAS 3.1 allows the same fields for multipart, so the document's explode false
+// joins the items into one part.
+func TestMultipartArrayHonorsExplodeIn31(t *testing.T) {
+	body := generateEncodedFormRequestVersion(t, "3.1.0", "multipart/form-data",
+		`                tags: {type: array, items: {type: string}, example: [alpha, beta]}
+`,
+		`                tags: {explode: false}
+`)
+	require.Equal(t, 1, strings.Count(body, "Content-Disposition: form-data; name=\"tags\""), "one part, got %q", body)
+	require.Contains(t, body, "alpha,beta")
 }

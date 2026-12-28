@@ -583,7 +583,15 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 								}
 							}
 						} else {
-							for _, item := range formFieldValuesForEncoding(v, mediaEncoding(value, k)) {
+							// OAS 3.0.3 ignores style and explode when the media type is not
+							// application/x-www-form-urlencoded, so a part is written per item
+							// there; 3.1 lets a document set them for multipart, and then they
+							// are honored.
+							items := formFieldValues(v)
+							if openapi31(opts.schema) {
+								items = formFieldValuesForEncoding(v, mediaEncoding(value, k))
+							}
+							for _, item := range items {
 								_ = multipartWriter.WriteField(k, item)
 							}
 						}
@@ -674,11 +682,6 @@ func formFieldValues(value interface{}) []string {
 			return []string{""}
 		}
 		return values
-	case []string:
-		if len(items) == 0 {
-			return []string{""}
-		}
-		return items
 	default:
 		return []string{types.ToString(value)}
 	}
@@ -702,14 +705,15 @@ func formFieldValuesForEncoding(value interface{}, encoding *openapi3.Encoding) 
 	if explode {
 		return items
 	}
-	separator := ","
-	switch encoding.Style {
-	case "spaceDelimited":
-		separator = " "
-	case "pipeDelimited":
-		separator = "|"
-	}
+	separator := arraySeparator(encoding.Style)
 	return []string{strings.Join(items, separator)}
+}
+
+// openapi31 reports whether the document declares OpenAPI 3.1, where a
+// multipart encoding may set style and explode. OAS 3.0.3 ignores both when the
+// media type is not application/x-www-form-urlencoded.
+func openapi31(schema *openapi3.T) bool {
+	return schema != nil && strings.HasPrefix(schema.OpenAPI, "3.1")
 }
 
 // mediaEncoding returns the encoding a media type declares for a property, or
