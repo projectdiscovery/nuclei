@@ -689,6 +689,9 @@ func (r *Runner) RunEnumeration() error {
 	// reflects only this run, not totals accumulated across multiple
 	// in-process executions (e.g. SDK / embedded usage).
 	httpclientpool.ResetConnectionStats()
+	// The count of writes that could not be made belongs to this scan too: an
+	// SDK process runs several, and each reports its own.
+	output.ResetWriteFailures()
 
 	// If the user has asked for DAST server mode, run the live
 	// DAST fuzzing server. -plan never reaches this with those flags set:
@@ -1092,6 +1095,13 @@ func (r *Runner) RunEnumeration() error {
 	} else {
 		matchCount := r.output.ResultCount()
 		r.Logger.Info().Msgf("Scan completed in %s. %d matches found.", shortDur(timeTaken), matchCount)
+	}
+
+	// A write the scan could not make is reported with the completion line, for
+	// the same reason: a run whose output file stopped taking data must not end
+	// as a clean run.
+	if count := output.WriteFailureCount(); count > 0 {
+		gologger.Error().Label("WRN").Msgf("%d write[s] could not be made, so the scan's own output is incomplete: %s", count, output.WriteFailureCause())
 	}
 
 	// check if a passive scan was requested but no target was provided
