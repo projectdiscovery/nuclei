@@ -90,6 +90,17 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
+			name:   "an elasticsearch parse error that echoes E11000 from the input",
+			body:   `{"error":{"type":"parsing_exception","reason":"E11000'"}}`,
+			engine: "Elasticsearch",
+			hit:    true,
+		},
+		{
+			name: "a mongo parse error that echoes E11000 from the input",
+			body: `MongoServerError: unknown operator: $ne in E11000`,
+			hit:  false,
+		},
+		{
 			name:   "mongo java query exception",
 			body:   `com.mongodb.MongoQueryException: Query failed with error code 2`,
 			engine: "MongoDB",

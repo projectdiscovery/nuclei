@@ -112,11 +112,14 @@ func MatchEngineError(body string) (string, bool) {
 		return "", false
 	}
 	// A unique-index conflict is a write that collided with a stored row, not a
-	// query the engine could not parse, so no driver prefix makes it evidence.
-	if duplicateKey.MatchString(body) {
-		return "", false
-	}
+	// query the engine could not parse, so no MongoDB driver prefix makes it
+	// evidence. The check is scoped to MongoDB: another engine's parse error may
+	// echo the input, and the input may contain the same token.
+	mongoConflict := duplicateKey.MatchString(body)
 	for _, signature := range engineErrors {
+		if mongoConflict && signature.Engine == "MongoDB" {
+			continue
+		}
 		if signature.Regex.MatchString(body) {
 			return signature.Engine, true
 		}
