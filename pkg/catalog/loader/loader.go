@@ -648,7 +648,9 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		return errors.New("invalid parser")
 	}
 
-	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, struct{}]()
+	// The value is the path the id was first loaded from, so a duplicate can
+	// say what it lost to.
+	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, string]()
 	caps := templates.CapabilitiesFromOptions(store.config.ExecutorOptions.Options)
 	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
 		store.config.ExecutorOptions.Options.TemplateDisplay
@@ -668,12 +670,13 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			}
 		}
 
-		if loadedTemplateIDs.Has(template.ID) {
+		if keptPath, ok := loadedTemplateIDs.Get(template.ID); ok {
 			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", template.ID, templatePath)
+			store.recordDuplicateTemplateID(templatePath, template.ID, keptPath)
 			continue
 		}
 
-		_ = loadedTemplateIDs.Set(template.ID, struct{}{})
+		_ = loadedTemplateIDs.Set(template.ID, templatePath)
 		template.Path = templatePath
 		store.templates = append(store.templates, template)
 	}
@@ -1207,13 +1210,14 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	// finished first, and two runs could load different files with the same ID.
 	// The first path in the sorted order above is the one kept.
 	finalTemplates := make([]*templates.Template, 0, len(loadedTemplates.Slice))
-	loadedTemplateIDs := make(map[string]struct{}, len(loadedTemplates.Slice))
+	loadedTemplateIDs := make(map[string]string, len(loadedTemplates.Slice))
 	for _, tmpl := range loadedTemplates.Slice {
-		if _, ok := loadedTemplateIDs[tmpl.ID]; ok {
+		if keptPath, ok := loadedTemplateIDs[tmpl.ID]; ok {
 			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", tmpl.ID, tmpl.Path)
+			store.recordDuplicateTemplateID(tmpl.Path, tmpl.ID, keptPath)
 			continue
 		}
-		loadedTemplateIDs[tmpl.ID] = struct{}{}
+		loadedTemplateIDs[tmpl.ID] = tmpl.Path
 		finalTemplates = append(finalTemplates, tmpl)
 
 		// increment signed/unsigned counters. RecordSignature creates the

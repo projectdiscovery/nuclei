@@ -48,6 +48,14 @@ func (store *Store) LoadFailures() []TemplateLoadFailure {
 	return failures
 }
 
+// recordDuplicateTemplateID keeps a template that was loaded and then dropped
+// because another file already carries its id. The scan runs one of the two, so
+// the user has to know which file it did not run: the alternative is a local
+// template silently shadowed by a community one that sorts first.
+func (store *Store) recordDuplicateTemplateID(path, id, keptPath string) {
+	store.recordLoadFailure(path, fmt.Errorf("duplicate template id %q, already loaded from %s", id, keptPath))
+}
+
 // recordLoadFailure keeps a template the loader could not load so the scan can
 // name it. It is safe to call from the goroutines the loader parses templates
 // on.

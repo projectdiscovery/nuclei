@@ -140,3 +140,43 @@ func newScanStore(t *testing.T, executionID, templatePath string) *Store {
 	require.NoError(t, err)
 	return store
 }
+
+// TestScanReportsATemplateShadowedByADuplicateID covers the other way a scan
+// runs less than it was given: two files with one id, one of them dropped. The
+// message names the file that did not run and the one it lost to, because the
+// usual case is a local template shadowed by a community one that sorts first.
+func TestScanReportsATemplateShadowedByADuplicateID(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "a-first.yaml")
+	second := filepath.Join(dir, "b-second.yaml")
+	template := func(path string) string {
+		return `id: duplicate-id
+
+info:
+  name: duplicate
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "` + path + `"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+	}
+	require.NoError(t, os.WriteFile(first, []byte(template("/first")), 0o600))
+	require.NoError(t, os.WriteFile(second, []byte(template("/second")), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-duplicate", dir)
+	require.NoError(t, store.Load())
+
+	require.Len(t, store.Templates(), 1, "only one of the two runs")
+	failures := store.LoadFailures()
+	require.Len(t, failures, 1, "the file that did not run has to be reported")
+	require.Equal(t, second, failures[0].Path)
+	require.Contains(t, failures[0].Cause.Error(), "duplicate template id")
+	require.Contains(t, failures[0].Cause.Error(), first)
+}
