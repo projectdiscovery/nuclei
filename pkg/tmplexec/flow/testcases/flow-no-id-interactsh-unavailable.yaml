@@ -1,0 +1,18 @@
+id: flow-no-id-interactsh-unavailable
+
+info:
+  name: Flow without an id that needs an interaction URL
+  author: pdteam
+  severity: info
+
+flow: http()
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?q={{interactsh-url}}"
+
+    matchers:
+      - type: word
+        words:
+          - "none"
