@@ -138,6 +138,19 @@ func TestCodeProtocolRegistersInteractshForATimedOutRun(t *testing.T) {
 	require.False(t, matched, "an or matcher fired although the readable expression is false")
 	matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, unreadable, "len(response) == 0"))
 	require.False(t, matched, "an or matcher fired with nothing it can read")
+
+	// an expression that cannot be evaluated, such as a comparison between a
+	// string and a number, has nothing to read either, and a negation must not
+	// turn that into a match
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL(`interactsh_protocol > 0`, true))
+	require.False(t, matched, "a negative matcher matched an expression that cannot be evaluated")
+
+	// the evaluator's short circuit decides: the first operand answers without
+	// the key the run does not have, so the expression is readable
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL(`interactsh_protocol == "dns" || stderr == "x"`, false))
+	require.True(t, matched, "an expression whose short circuit decides was discarded for a key the run does not have")
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL(`interactsh_protocol == "http" && stderr == "x"`, true))
+	require.True(t, matched, "a negative matcher did not match an expression that evaluates to false")
 }
 
 // a run the scan itself stopped registers nothing: there is no interaction to

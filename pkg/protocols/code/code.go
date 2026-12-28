@@ -555,7 +555,7 @@ func (request *Request) matchWithoutResponse(data map[string]interface{}, matche
 	}
 	var readable []string
 	for _, expression := range matcher.DSL {
-		if dslReadsMissingKey(data, expression) {
+		if !dslEvaluates(data, expression) {
 			continue
 		}
 		readable = append(readable, expression)
@@ -574,23 +574,24 @@ func (request *Request) matchWithoutResponse(data map[string]interface{}, matche
 	return request.Match(data, &narrowed)
 }
 
-// dslReadsMissingKey reports whether a dsl expression reads a variable the
-// event does not carry, or the response, which a stopped run never has.
-func dslReadsMissingKey(data map[string]interface{}, expression string) bool {
+// dslEvaluates reports whether a dsl expression can be read from the event at
+// all. An expression that reads the response, which a stopped run never has,
+// cannot be; neither can one whose evaluation fails, such as a comparison
+// between a string and a number, which would otherwise answer false and let a
+// negation turn it into a match. The evaluator's own short circuit decides the
+// rest: "interactsh_protocol == \"dns\" || stderr == \"x\"" evaluates when the
+// protocol is there, whether or not stderr is.
+func dslEvaluates(data map[string]interface{}, expression string) bool {
 	if matchers.DSLMentionsResponse([]string{expression}) {
-		return true
+		return false
 	}
 	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
 	if err != nil {
 		// the matcher reports its own compile problems
 		return false
 	}
-	for _, name := range compiled.Vars() {
-		if _, ok := data[name]; !ok {
-			return true
-		}
-	}
-	return false
+	_, err = dsl.EvalWithContext(compiled, data, nil)
+	return err == nil
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their
