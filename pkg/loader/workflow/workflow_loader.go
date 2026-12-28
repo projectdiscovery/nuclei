@@ -70,8 +70,11 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 	}, options.Catalog)
 	if pathErrs != nil {
 		// an SDK caller builds the options without a logger, so report through
-		// the package logger rather than dereferencing a nil one
-		gologger.Warning().Msgf("Could not resolve a template path option for workflows: %s", pathErrs)
+		// the package logger rather than dereferencing a nil one. Debug level,
+		// like the index filter: the options can come from a config file that
+		// outlived a templates update, and one stale entry would then print on
+		// every scan.
+		gologger.Debug().Msgf("Could not resolve a template path option for workflows: %s", pathErrs)
 	}
 
 	var configuredDomains []string
