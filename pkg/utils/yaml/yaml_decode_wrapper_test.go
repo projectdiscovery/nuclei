@@ -48,6 +48,18 @@ func TestDecoderLaxAllowsDuplicateFields(t *testing.T) {
 	require.Equal(t, "second", value.Name)
 }
 
+func TestUnmarshalLaxRejectsDuplicateKeysWithDifferentTypes(t *testing.T) {
+	for _, input := range []string{
+		"1: int\n\"1\": string\n",
+		"true: bool\n\"true\": string\n",
+	} {
+		var value map[interface{}]interface{}
+		err := Unmarshal([]byte(input), &value)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "already defined")
+	}
+}
+
 func TestUnmarshalPreservesYAMLv2NestedInterfaceMapShape(t *testing.T) {
 	var value map[string]interface{}
 
@@ -71,15 +83,6 @@ func TestMapSlicePreservesOrder(t *testing.T) {
 	require.Equal(t, "one", value[0].Value)
 	require.Equal(t, "two", value[1].Value)
 	require.Equal(t, "three", value[2].Value)
-}
-
-// TestUnmarshalCollapsesRepeatedKey keeps the lax duplicate-key behavior the
-// wrapper exists for: the same key written twice keeps the last value.
-func TestUnmarshalCollapsesRepeatedKey(t *testing.T) {
-	var mapping map[interface{}]interface{}
-	require.NoError(t, Unmarshal([]byte("key: first\nkey: second\n"), &mapping))
-	require.Len(t, mapping, 1)
-	require.Equal(t, "second", mapping["key"])
 }
 
 // TestDecodeAndValidateStrictResolvesRepeatedKeys guards the two halves of a

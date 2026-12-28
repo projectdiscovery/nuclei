@@ -281,11 +281,12 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, cache
 			return nil, err
 		}
 
-		// A directive whose file was missing is left in place by preprocessing, so
-		// the bytes match while the parse still depends on a file that may appear
-		// later. Those bytes cannot answer for the parse: the entry is read again
-		// instead. A source that carries a directive is never cached, and the next
-		// parse expands it again.
+		// A source that carries a directive is never cached: the parse describes
+		// content the file does not hold, and an included file can change without
+		// the template changing, so those bytes cannot answer for the parse and the
+		// entry is read again instead. A directive that names a file which is not
+		// there is reported by preprocessing above, so a parse never goes ahead
+		// with the directive still in the document.
 		carriesDirective = yamlutil.HasIncludes(sourceData)
 		cacheSource = bytes.Equal(data, sourceData) && !carriesDirective
 	} else if config.GetTemplateFormatFromExt(templatePath) == config.YAML && yamlutil.HasIncludes(data) {

@@ -97,9 +97,15 @@ func paddedSize(content, pad []byte) int {
 	return len(content) + padded
 }
 
-// PreProcess all include directives. templatePath is the path of the template
-// currently being processed and is used to resolve relative include paths and
-// to validate them.
+// PreProcess expands the include directives of a template, and returns the
+// template as it is when it carries none. templatePath is the path of the
+// template currently being processed and is used to resolve relative include
+// paths and to validate them.
+//
+// A directive that names a template file which is not there is reported as an
+// error, so the bytes this returns never carry a directive that named a
+// template: a caller cannot end up with a template that is missing the payloads
+// or matchers it asked for and nothing saying so.
 func PreProcess(data []byte, templatePath string) ([]byte, error) {
 	expansions := 0
 	return preProcess(data, templatePath, make(map[string]struct{}), 0, &expansions)
