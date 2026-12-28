@@ -157,6 +157,7 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 	runtime := gojapool.Get().(*goja.Runtime)
 
 	var buff bytes.Buffer
+	var falsyReturn bool
 	opts.exports = make(map[string]interface{})
 
 	session := newSession(sessionConfig{
@@ -174,6 +175,20 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			_ = runtime.GlobalObject().Delete(exportToken)
 		},
 		finalizeResult: func(runtime *goja.Runtime, val goja.Value) (goja.Value, error) {
+			if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
+				return runtime.ToValue(buff.String()), nil
+			}
+			// Keep explicit falsy return values (false, 0, -0, NaN, 0n, "")
+			// unstringified so result.ToBoolean() stays false instead of
+			// flipping to true on strings like "false", "0", or "NaN".
+			if !val.ToBoolean() {
+				if buff.Len() == 0 {
+					return val, nil
+				}
+				// a script that exported output keeps it in response, but its
+				// falsy last value still makes the run unsuccessful
+				falsyReturn = true
+			}
 			exported := val.Export()
 			if exported != nil {
 				// append last value to output
@@ -195,7 +210,11 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			gologger.Warning().Msgf("js runtime did not terminate after interrupt; abandoning it to avoid concurrent use: %s", err)
 		},
 	})
-	return session.run()
+	val, err := session.run()
+	if err == nil && falsyReturn {
+		opts.resultSuccess = false
+	}
+	return val, err
 }
 
 func registerExportHelpers(runtime *goja.Runtime, opts *ExecuteOptions, buff *bytes.Buffer) {
