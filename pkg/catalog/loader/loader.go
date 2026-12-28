@@ -1289,7 +1289,13 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 	notFound := 0
 	for template, err := range erred {
 		if s.NotFoundCallback == nil || !s.NotFoundCallback(template) {
-			s.logger.Error().Msgf("Could not find template '%s': %s", template, err)
+			// an SDK caller builds a store without a logger; report through the
+			// package logger rather than dereferencing a nil one
+			if s.logger != nil {
+				s.logger.Error().Msgf("Could not find template '%s': %s", template, err)
+			} else {
+				gologger.Error().Msgf("Could not find template '%s': %s", template, err)
+			}
 			notFound++
 		}
 	}

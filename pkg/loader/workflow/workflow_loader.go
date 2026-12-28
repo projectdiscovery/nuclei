@@ -69,7 +69,9 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 		ExcludedTemplates: options.Options.ExcludedTemplates,
 	}, options.Catalog)
 	if pathErrs != nil {
-		options.Logger.Warning().Msgf("Could not resolve a template path option for workflows: %s", pathErrs)
+		// an SDK caller builds the options without a logger, so report through
+		// the package logger rather than dereferencing a nil one
+		gologger.Warning().Msgf("Could not resolve a template path option for workflows: %s", pathErrs)
 	}
 
 	var configuredDomains []string

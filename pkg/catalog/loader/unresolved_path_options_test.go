@@ -68,3 +68,38 @@ func TestUnresolvedPathOptionsAreReported(t *testing.T) {
 		})
 	}
 }
+
+// TestUnresolvedPathOptionsDoNotNeedALogger pins that a store built without a
+// logger still reports a path it cannot resolve. The SDK builds a store that way,
+// and the first version of this change dereferenced the nil logger and panicked
+// inside lib's tests.
+func TestUnresolvedPathOptionsDoNotNeedALogger(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "nope.yaml")
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = "loader-unresolved-no-logger"
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Parser = templates.NewParser()
+	catalog := disk.NewCatalog(dir)
+	executerOpts.Catalog = catalog
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a store without a logger panicked on an unresolved path: %v", r)
+		}
+	}()
+
+	if _, err := New(&Config{
+		Templates:        []string{dir},
+		IncludeTemplates: []string{missing},
+		ExcludeTemplates: []string{missing},
+		Catalog:          catalog,
+		ExecutorOptions:  executerOpts,
+	}); err != nil {
+		t.Fatalf("could not build the store: %v", err)
+	}
+}
