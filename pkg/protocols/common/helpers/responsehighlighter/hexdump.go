@@ -33,11 +33,21 @@ func (hexDump HighlightableHexDump) len() int {
 }
 
 func (hexDump HighlightableHexDump) String() string {
-	var result string
+	size := 0
 	for i := 0; i < hexDump.len(); i++ {
-		result += hexDump.index[i] + hexDump.hex[i] + "|" + hexDump.ascii[i] + "|\n"
+		size += len(hexDump.index[i]) + len(hexDump.hex[i]) + len(hexDump.ascii[i]) + len("||\n")
 	}
-	return result
+
+	var b strings.Builder
+	b.Grow(size)
+	for i := 0; i < hexDump.len(); i++ {
+		b.WriteString(hexDump.index[i])
+		b.WriteString(hexDump.hex[i])
+		b.WriteByte('|')
+		b.WriteString(hexDump.ascii[i])
+		b.WriteString("|\n")
+	}
+	return b.String()
 }
 
 func toHighLightedHexDump(hexDump string, snippetsToHighlight []string) (HighlightableHexDump, error) {
