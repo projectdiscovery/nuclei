@@ -22,7 +22,7 @@ var templateStatEntries = []templateStatEntry{
 	},
 	{
 		name:        InteractshUnavailableStats,
-		description: "Found %d template[s] that could not run without an interactsh client (check -iserver and network access to the OAST server)",
+		description: "Found %d template[s] that could not run without an interactsh client (check -iserver, network access to the OAST server, and that interactsh is not disabled)",
 	},
 	{
 		name:        SkippedUnverifiedCodeTemplateStats,

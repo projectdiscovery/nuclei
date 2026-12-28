@@ -30,15 +30,15 @@ const interactshUnavailableStats = "interactsh-unavailable-requests"
 // count would undercount.
 var interactshUnavailableTemplates sync.Map
 
-// interactshUnavailableReported guards the one default-verbosity line: a scan
-// makes many such requests and the user needs to read the cause once.
-var interactshUnavailableReported atomic.Bool
+// interactshUnavailableCause holds the fullest error seen for the scan. The
+// first failure can carry less than a later one, and the scan reports the cause
+// once at its end, so the longest message is the one worth keeping.
+var interactshUnavailableCause atomic.Value
 
 // NoteInteractshUnavailable records that a request of templateID could not run
 // because the scan has no interactsh client. It never left, so the template ran
 // less than it was asked to, and without this a scan against an unreachable OAST
-// server reads as "no results found". The first one is also printed at the
-// default verbosity, where the per-request warning is hidden.
+// server reads as "no results found".
 func NoteInteractshUnavailable(templateID string, err error) {
 	if !errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized) {
 		return
@@ -46,47 +46,19 @@ func NoteInteractshUnavailable(templateID string, err error) {
 	if _, seen := interactshUnavailableTemplates.LoadOrStore(templateID, struct{}{}); !seen {
 		stats.Increment(interactshUnavailableStats)
 	}
-	if shouldReportInteractshCause(err) && !interactshUnavailableReported.Swap(true) {
-		gologger.Print().Msgf("[%v] Could not get an interaction URL, so templates that need one cannot run: %s", "WRN", err)
+	message := err.Error()
+	if current, _ := interactshUnavailableCause.Load().(string); len(message) > len(current) {
+		interactshUnavailableCause.Store(message)
 	}
 }
 
-// shouldReportInteractshCause reports whether err carries the cause of the
-// missing client. Only the caller that runs the client's initialization gets it:
-// a caller that waited for that initialization and lost the race gets the bare
-// sentinel, and the request path wraps that sentinel with a prefix that says
-// nothing about why the client is missing. Waiting for an error that carries
-// another one keeps the single line worth reading from being spent on a message
-// with nothing to act on.
-func shouldReportInteractshCause(err error) bool {
-	sentinel := commoninteractsh.ErrInteractshClientNotInitialized
-	// a wrapper that only prefixes the sentinel adds text but no cause, so the
-	// chain is walked rather than the message compared: only an error that
-	// carries something besides the sentinel and its prefixes says why.
-	var carriesCause func(error) bool
-	carriesCause = func(err error) bool {
-		switch wrapped := err.(type) {
-		case interface{ Unwrap() []error }:
-			for _, child := range wrapped.Unwrap() {
-				if !errors.Is(child, sentinel) || carriesCause(child) {
-					return true
-				}
-			}
-			return false
-		case interface{ Unwrap() error }:
-			child := wrapped.Unwrap()
-			if child == nil {
-				return false
-			}
-			if !errors.Is(child, sentinel) {
-				return true
-			}
-			return carriesCause(child)
-		default:
-			return false
-		}
-	}
-	return carriesCause(err)
+// InteractshUnavailableCause returns the fullest error recorded since the scan
+// started, or an empty string when no request failed for want of a client. The
+// scan prints it once, where it reports its own result: a per-request line is
+// hidden at the default verbosity, and printing per request would bury it.
+func InteractshUnavailableCause() string {
+	cause, _ := interactshUnavailableCause.Load().(string)
+	return cause
 }
 
 // ResetInteractshUnavailable clears the report for a new scan. The count lives in
@@ -94,7 +66,7 @@ func shouldReportInteractshCause(err error) bool {
 // inherit the previous one's failures.
 func ResetInteractshUnavailable() {
 	interactshUnavailableTemplates.Clear()
-	interactshUnavailableReported.Store(false)
+	interactshUnavailableCause.Store("")
 	stats.Reset(interactshUnavailableStats)
 }
 

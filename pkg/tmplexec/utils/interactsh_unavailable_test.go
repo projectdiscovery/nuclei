@@ -65,21 +65,25 @@ func TestLogRequestErrorIgnoresOtherErrors(t *testing.T) {
 		"an error that is not the missing interactsh client must not be counted")
 }
 
-// TestShouldReportInteractshCause covers which error earns the one line printed
-// at the default verbosity: a caller that loses the client initialization race
-// gets the bare sentinel, and printing that alone tells the user nothing.
-func TestShouldReportInteractshCause(t *testing.T) {
-	require.False(t, shouldReportInteractshCause(interactsh.ErrInteractshClientNotInitialized),
-		"the bare sentinel carries no cause to print")
+// TestNoteInteractshUnavailableKeepsTheFullestCause covers what the scan prints
+// once at its end: the first failure can carry less than a later one, so the
+// report keeps the longest message rather than the first.
+func TestNoteInteractshUnavailableKeepsTheFullestCause(t *testing.T) {
+	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
+	ResetInteractshUnavailable()
 
-	// the request path wraps the bare sentinel with a prefix: text was added,
-	// but nothing that says why the client is missing
-	prefixed := fmt.Errorf("failed to apply raw request annotations: %w", interactsh.ErrInteractshClientNotInitialized)
-	require.False(t, shouldReportInteractshCause(prefixed),
-		"a wrapper that only prefixes the sentinel carries no cause either")
+	ctx := newInteractshTestContext()
+	LogRequestError(ctx, "oast-template", fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized))
+	short := InteractshUnavailableCause()
+	require.NotEmpty(t, short)
 
-	require.True(t, shouldReportInteractshCause(interactshUnavailableError()),
-		"an error that carries the initialization cause has to be printed")
+	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	require.Greater(t, len(InteractshUnavailableCause()), len(short),
+		"a later error that carries more has to replace the shorter one")
+
+	LogRequestError(ctx, "oast-template", fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized))
+	require.Greater(t, len(InteractshUnavailableCause()), len(short),
+		"a later error that carries less must not replace the fuller one")
 }
 
 // TestResetInteractshUnavailableClearsTheReport covers the scan boundary: the

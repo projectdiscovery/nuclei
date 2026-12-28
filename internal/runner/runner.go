@@ -1092,7 +1092,12 @@ func (r *Runner) RunEnumeration() error {
 
 	// A request that could not run for want of an interaction URL is counted
 	// while the scan runs, so it is reported here rather than with the startup
-	// statistics: "no results found" must not stand in for "did not run".
+	// statistics: "no results found" must not stand in for "did not run". The
+	// cause goes with it, once, because the per-request warning is hidden at the
+	// default verbosity.
+	if cause := tmplexecutils.InteractshUnavailableCause(); cause != "" {
+		gologger.Print().Msgf("[%v] Could not get an interaction URL, so templates that need one cannot run: %s", "WRN", cause)
+	}
 	stats.Display(templates.InteractshUnavailableStats)
 
 	// todo: error propagation without canonical straight error check is required by cloud?
