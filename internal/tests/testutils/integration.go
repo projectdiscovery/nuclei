@@ -166,6 +166,9 @@ func (r *Runner) runCommand(combined bool, binaryPath string, setup func(cmd *ex
 	)
 	if combined {
 		output, err = cmd.CombinedOutput()
+		// CombinedOutput captures both streams into output and leaves nothing on
+		// the error, so a caller of it would report the exit status alone.
+		err = withCombinedOutput(err, output)
 	} else {
 		output, err = cmd.Output()
 		// Output keeps the child's standard error on the error when it captured
@@ -177,6 +180,23 @@ func (r *Runner) runCommand(combined bool, binaryPath string, setup func(cmd *ex
 		return output, fmt.Errorf("%w after %s: %v", ErrCommandTimeout, r.commandTimeout(), err)
 	}
 	return output, err
+}
+
+// withCombinedOutput attaches what a failed command wrote to its combined
+// output, so a combined-output caller reports the reason a case failed and not
+// just its exit status.
+func withCombinedOutput(err error, output []byte) error {
+	if err == nil {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	if text := strings.TrimSpace(string(output)); text != "" {
+		return fmt.Errorf("%w: %s", err, text)
+	}
+	return err
 }
 
 // withCommandStderr attaches what a failed command wrote to its standard error,
