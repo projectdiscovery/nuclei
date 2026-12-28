@@ -138,3 +138,33 @@ paths:
 	require.NotNil(t, got)
 	require.Equal(t, "GET /my%20api/users/a%2Fb HTTP/1.1", strings.SplitN(got.Request.Raw, "\r\n", 2)[0])
 }
+
+// A document path with a byte that cannot appear in an escaped path, such as the
+// space here, must still carry the escapes of the values substituted into it:
+// otherwise net/http drops the invalid escaped path and rebuilds the target from
+// the decoded one, which turns a value's slash into a segment of its own and
+// shifts the index of every parameter after it.
+func TestPathParameterWithLiteralSpaceInDocumentPath(t *testing.T) {
+	spec := `openapi: 3.0.0
+info: {title: t, version: "1"}
+servers: [{url: "http://example.com"}]
+paths:
+  "/my api/books/{id}/{next}":
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, example: "a/b"}}
+        - {name: next, in: path, required: true, schema: {type: string, example: x}}
+      responses:
+        "200": {description: ok}
+`
+	parser := New()
+	parser.SetOptions(formats.InputFormatOptions{})
+	var got *types.RequestResponse
+	require.NoError(t, parser.Parse(strings.NewReader(spec), func(rr *types.RequestResponse) bool {
+		got = rr
+		return false
+	}, "spec.yaml"))
+	require.NotNil(t, got)
+	require.Equal(t, "GET /my%20api/books/a%2Fb/x HTTP/1.1", strings.SplitN(got.Request.Raw, "\r\n", 2)[0])
+	require.Equal(t, map[string]string{"3": "id", "4": "next"}, got.PathParams)
+}

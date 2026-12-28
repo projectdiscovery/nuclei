@@ -222,6 +222,49 @@ func escapedPathParameterValue(value *openapi3.Parameter, paramValue interface{}
 	return url.PathEscape(types.ToString(paramValue))
 }
 
+// escapeLiteralPathBytes escapes the bytes of a path that cannot appear in an
+// escaped path, such as a space or a non-ASCII byte, and copies an existing
+// %XX sequence as it is so the escapes of the values substituted into the path
+// survive. The result is a valid escaped path, which RawPath requires.
+func escapeLiteralPathBytes(path string) string {
+	var b strings.Builder
+	b.Grow(len(path))
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c == '%' && i+2 < len(path) && isHexByte(path[i+1]) && isHexByte(path[i+2]) {
+			b.WriteString(path[i : i+3])
+			i += 2
+			continue
+		}
+		if isPathByte(c) {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hexUpper[c>>4])
+		b.WriteByte(hexUpper[c&0x0f])
+	}
+	return b.String()
+}
+
+const hexUpper = "0123456789ABCDEF"
+
+// isHexByte reports whether c is a hexadecimal digit.
+func isHexByte(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+// isPathByte reports whether c may appear literally in a path: the unreserved
+// characters, the sub-delims that style separators use, ':', '@' and the '/'
+// that divides segments (RFC 3986 section 3.3).
+func isPathByte(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return true
+	}
+	return strings.IndexByte("-._~!$&'()*+,;=:@/", c) >= 0
+}
+
 // objectCookies returns the cookies an object parameter sends. Form is the only
 // style a cookie parameter can use, and it is exploded by default, which puts
 // every property in its own cookie. A plain object stays in one cookie.
@@ -535,12 +578,17 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	// requestPath holds the escaped form of the substituted values, so the request
 	// target carries it as it is: Path takes the decoded form and RawPath the
 	// escaped one, which is what the request line is written from. Setting the
-	// escaped form as Path would escape the escapes and send %252F.
-	if decoded, err := url.PathUnescape(opts.requestPath); err == nil && decoded != opts.requestPath {
+	// escaped form as Path would escape the escapes and send %252F. A literal byte
+	// that cannot appear in an escaped path, such as the space of a document path
+	// written `/my api/...`, is escaped first: an invalid RawPath is dropped by
+	// net/http, which then rebuilds the target from the decoded Path and loses the
+	// escapes of the values substituted here.
+	escapedPath := escapeLiteralPathBytes(opts.requestPath)
+	if decoded, err := url.PathUnescape(escapedPath); err == nil {
 		req.URL.Path = decoded
-		req.URL.RawPath = opts.requestPath
+		req.URL.RawPath = escapedPath
 	} else {
-		req.URL.Path = opts.requestPath
+		req.URL.Path = escapedPath
 	}
 	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
