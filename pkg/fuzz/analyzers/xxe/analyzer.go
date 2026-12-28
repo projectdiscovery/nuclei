@@ -12,6 +12,7 @@ package xxe
 import (
 	"errors"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -142,6 +143,9 @@ func MatchXXE(body, entity string) (string, bool) {
 	return "", false
 }
 
+// charsetPattern matches the charset parameter of a media type.
+var charsetPattern = regexp.MustCompile(`(?i)charset\s*=\s*[^;]+`)
+
 // namesEntity reports whether body names entity as a whole: an error about
 // file:///etc/passwd.bak is about another file, and a substring match would
 // report it as this document's answer.
@@ -241,7 +245,13 @@ func isFormBody(gr fuzz.GeneratedRequest) bool {
 	if gr.Component == nil || gr.Component.Name() != component.RequestBodyComponent || gr.Request == nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(gr.Request.Header.Get("Content-Type")), "x-www-form-urlencoded")
+	body, err := httpbody.View(gr.Request)
+	if err != nil {
+		return false
+	}
+	// the component's own rule, so a body it parsed as a form is escaped for a
+	// form: a body with no content type is one when it carries a key and a value
+	return component.IsFormBody(gr.Request.Header.Get("Content-Type"), string(body))
 }
 
 // isXMLBody reports whether the fuzzed component is a body that holds an XML
@@ -275,8 +285,13 @@ func documentRequest(request *retryablehttp.Request, document string) (*retryabl
 	// an endpoint can require the media type it was written for, and text/xml or
 	// application/soap+xml is as much XML as application/xml: only a body without
 	// one gets the generic type
-	if contentType := strings.ToLower(cloned.Header.Get("Content-Type")); !strings.Contains(contentType, "xml") {
+	if contentType := cloned.Header.Get("Content-Type"); !strings.Contains(strings.ToLower(contentType), "xml") {
 		cloned.Header.Set("Content-Type", "application/xml")
+	} else if strings.Contains(strings.ToLower(contentType), "charset=") {
+		// the probe is UTF-8, so a charset the request declared is corrected
+		// rather than kept: a parser told to read UTF-16 rejects a UTF-8 document
+		// before it resolves anything
+		cloned.Header.Set("Content-Type", charsetPattern.ReplaceAllString(contentType, "charset=utf-8"))
 	}
 	cloned.Header.Set("Content-Length", strconv.Itoa(len(document)))
 	return cloned, nil

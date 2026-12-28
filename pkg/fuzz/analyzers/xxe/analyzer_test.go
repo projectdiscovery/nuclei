@@ -213,9 +213,68 @@ func TestAnalyzeKeepsTheDeclaredXMLMediaType(t *testing.T) {
 	require.NoError(t, err)
 
 	close(contentTypes)
+	captured := 0
 	for contentType := range contentTypes {
+		captured++
 		require.Contains(t, contentType, "text/xml", "the declared media type was replaced: %s", contentType)
+		// the probe is UTF-8, so the charset it is sent with has to say so
+		require.Contains(t, contentType, "charset=utf-8", "the charset does not match the probe bytes: %s", contentType)
 	}
+	require.NotZero(t, captured, "no probe was captured")
+}
+
+// a body with no content type that the component reads as a form is escaped the
+// same way: the encoder still writes the value as it stands
+func TestAnalyzeEscapesAFormWithNoContentType(t *testing.T) {
+	transmitted := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		select {
+		case transmitted <- string(raw):
+		default:
+		}
+		_, _ = w.Write([]byte("<r>ok</r>"))
+	}))
+	defer server.Close()
+
+	raw, err := retryablehttp.NewRequest(http.MethodPost, server.URL+"/", strings.NewReader("r=value"))
+	require.NoError(t, err)
+	body := component.NewBody()
+	parsed, err := body.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	options := &analyzers.Options{
+		HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       raw,
+			Component:     body,
+			Key:           "r",
+			Value:         "value",
+			OriginalValue: "value",
+		},
+	}
+	_, _, err = (&Analyzer{}).Analyze(options)
+	require.NoError(t, err)
+
+	close(transmitted)
+	sent := make(map[string]struct{}, len(probes))
+	for _, p := range probes {
+		sent[p.document] = struct{}{}
+	}
+	documents := 0
+	for body := range transmitted {
+		values, parseErr := url.ParseQuery(body)
+		require.NoError(t, parseErr, "the transmitted form does not decode: %s", body)
+		decoded := values.Get("r")
+		if !strings.HasPrefix(decoded, "<?xml") {
+			continue
+		}
+		documents++
+		_, known := sent[decoded]
+		require.True(t, known, "a form with no content type sent a truncated document: %s", decoded)
+	}
+	require.NotZero(t, documents, "no document was sent in the form field")
 }
 
 // newFormOptions builds analyzer options for a request whose form body is fuzzed.
