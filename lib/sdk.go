@@ -90,7 +90,11 @@ type NucleiEngine struct {
 	parser           *templates.Parser
 	compiledParser   *templates.Parser
 	ownsParser       bool // true when the engine created the parser and may purge it on Close
-	authprovider     authprovider.AuthProvider
+	// protocolInitialized is true when this engine created the protocol state of
+	// its execution id. An engine that found the state already there, because
+	// another engine holds the same id, uses it without owning it.
+	protocolInitialized bool
+	authprovider        authprovider.AuthProvider
 
 	metadataIndex     *metadataindex.Index
 	metadataIndexOnce sync.Once
@@ -336,7 +340,15 @@ func (e *NucleiEngine) closeInternal() {
 // Close all resources used by nuclei engine
 func (e *NucleiEngine) Close() {
 	e.closeInternal()
-	protocolinit.Close(e.opts.ExecutionId)
+	// only the engine that created the state of this execution id may remove it:
+	// a second engine on the same id found it already there, and closing it would
+	// leave the first engine without dialers
+	if e.protocolInitialized && e.opts != nil {
+		protocolinit.Close(e.opts.ExecutionId)
+		// ownership is given up with the state: a second Close must not remove an
+		// entry another engine has created for the same id since
+		e.protocolInitialized = false
+	}
 }
 
 // ExecuteCallbackWithCtx executes templates on targets and calls callback on each result(only if results are found)
