@@ -524,14 +524,19 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				}
 			}
 
+			// A media type may carry parameters and a structured syntax suffix
+			// (RFC 6839): "application/json; charset=utf-8" holds JSON, and so
+			// does "application/vnd.api+json". The body is encoded by what the
+			// type means, and the header keeps what the spec wrote.
+			contentType := strings.TrimSpace(content)
 			// var body string
-			switch content {
+			switch normalizeMediaType(content) {
 			case "application/json":
 				if marshalled, err := json.Marshal(val); err == nil {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
-					cloned.Header.Set("Content-Type", "application/json")
+					cloned.Header.Set("Content-Type", contentType)
 				}
 			case "application/xml":
 				var marshalled []byte
@@ -549,7 +554,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
-					cloned.Header.Set("Content-Type", "application/xml")
+					cloned.Header.Set("Content-Type", contentType)
 				} else {
 					gologger.Warning().Msgf("openapi: could not encode xml")
 					continue
@@ -902,3 +907,20 @@ func GenerateParameterFromSecurityScheme(scheme *openapi3.SecuritySchemeRef) (*o
 	}
 	return nil, errkit.Newf("unsupported security scheme type (%s) found in openapi file", scheme.Value.Type)
 }
+
+// normalizeMediaType drops the parameters of a media type and maps a structured
+// syntax suffix onto the type it extends, so a body documented as
+// "application/vnd.api+json" or "application/json; charset=utf-8" is encoded as
+// JSON instead of being skipped as an unknown type.
+func normalizeMediaType(content string) string {
+	mediaType, _, _ := strings.Cut(content, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if strings.HasSuffix(mediaType, "+json") {
+		return "application/json"
+	}
+	if strings.HasSuffix(mediaType, "+xml") {
+		return "application/xml"
+	}
+	return mediaType
+}
+
