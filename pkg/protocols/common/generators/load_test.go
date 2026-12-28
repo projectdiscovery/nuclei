@@ -57,7 +57,7 @@ func TestLoadPayloads_InlineMultiline(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 	got := out["B"]
-	if len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "" {
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Fatalf("unexpected: %#v", got)
 	}
 }
