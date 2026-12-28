@@ -234,3 +234,20 @@ func TestCollectTagsIgnoresAResultOfAFailedDetection(t *testing.T) {
 
 	require.Empty(t, tags, "a failed detection selects nothing, whatever its result carries")
 }
+
+// The tag a template carries is compared by words, not by bytes, so the case of
+// the template's own id does not decide it.
+func TestCollectTagsMatchesATagTheIDCarriesInCapitals(t *testing.T) {
+	template := &templates.Template{
+		ID:   "Acme-Detect",
+		Info: model.Info{Name: "Detector", Tags: stringslice.StringSlice{Value: []string{"acme"}}},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "acme", "the id names the product, whatever its case")
+}
