@@ -372,20 +372,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	if request.options.Options.Debug || request.options.Options.DebugRequests {
 		gologger.Debug().MsgFunc(func() string {
-			dashes := strings.Repeat("-", 15)
-			sb := &strings.Builder{}
-			fmt.Fprintf(sb, "[%s] Dumped Executed Source Code for input/stdin: '%v'", request.options.TemplateID, request.debugRedactor.Redact(input.MetaInput.Input))
-			fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Source Code:", dashes)
-			sb.WriteString(interpretEnvVars(request.Source, allvars))
-			sb.WriteString("\n")
-			fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Command Executed:", dashes)
-			sb.WriteString(interpretEnvVars(gOutput.Command, allvars))
-			sb.WriteString("\n")
-			fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Command Output:", dashes)
-			sb.WriteString(gOutput.DebugData.String())
-			sb.WriteString("\n")
-			sb.WriteString("[WRN] Command Output here is stdout+sterr, in response variables they are separate (use -v -svd flags for more details)")
-			return sb.String()
+			return dumpedExecutionMessage(request, input, allvars, gOutput)
 		})
 	}
 
@@ -761,4 +748,26 @@ func dumpExecution(event *output.InternalWrappedEvent, request *Request, dataOut
 	if request.options.Options.StoreResponse {
 		request.options.Output.WriteStoreDebugData(input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, dataOutputString))
 	}
+}
+
+// dumpedExecutionMessage is what -debug and -debug-req print for an executed
+// code request: the source, the command and the output. All three can carry a
+// credential, the output because the script echoes what it was handed, so the
+// whole message goes through the redactor once rather than each section being
+// masked on its own.
+func dumpedExecutionMessage(request *Request, input *contextargs.Context, allvars map[string]interface{}, gOutput *gozerotypes.Result) string {
+	dashes := strings.Repeat("-", 15)
+	sb := &strings.Builder{}
+	fmt.Fprintf(sb, "[%s] Dumped Executed Source Code for input/stdin: '%v'", request.options.TemplateID, input.MetaInput.Input)
+	fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Source Code:", dashes)
+	sb.WriteString(interpretEnvVars(request.Source, allvars))
+	sb.WriteString("\n")
+	fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Command Executed:", dashes)
+	sb.WriteString(interpretEnvVars(gOutput.Command, allvars))
+	sb.WriteString("\n")
+	fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Command Output:", dashes)
+	sb.WriteString(gOutput.DebugData.String())
+	sb.WriteString("\n")
+	sb.WriteString("[WRN] Command Output here is stdout+sterr, in response variables they are separate (use -v -svd flags for more details)")
+	return request.debugRedactor.Redact(sb.String())
 }
