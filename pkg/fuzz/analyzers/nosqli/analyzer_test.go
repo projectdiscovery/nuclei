@@ -81,6 +81,16 @@ func TestMatchEngineError(t *testing.T) {
 			hit:  false,
 		},
 		{
+			name: "input validation that names no engine",
+			body: `Invalid input postal code: expected 5 digits`,
+			hit:  false,
+		},
+		{
+			name: "a syntax exception with no engine",
+			body: `System.SyntaxException: invalid expression`,
+			hit:  false,
+		},
+		{
 			name: "a generic server error",
 			body: `{"error":"internal server error","status":500}`,
 			hit:  false,
@@ -147,9 +157,13 @@ func TestAnalyzeIgnoresAPageThatAlwaysShowsAnEngineError(t *testing.T) {
 // a harmless value that produces the error as well means the endpoint, not the
 // injection, is what produces it
 func TestAnalyzeIgnoresAnErrorTheControlProduces(t *testing.T) {
+	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		require.NoError(t, r.ParseForm())
-		if strings.Contains(r.FormValue("q"), controlSuffix) {
+		// the control value and a breaking payload both produce the error, so
+		// only the control guard can stop the analysis before a probe
+		if value := r.FormValue("q"); strings.Contains(value, controlSuffix) || strings.ContainsAny(value, `'\`) {
 			_, _ = w.Write([]byte(mongoErrorBody))
 			return
 		}
@@ -160,6 +174,25 @@ func TestAnalyzeIgnoresAnErrorTheControlProduces(t *testing.T) {
 	hit, _, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
 	require.NoError(t, err)
 	require.False(t, hit, "an error the control produced was reported as an injection")
+	require.Equal(t, 2, requests, "a probe was sent after the control already produced the error")
+}
+
+// a generated request that names no field cannot carry a probe, so the analyzer
+// reports nothing rather than failing on the empty key
+func TestAnalyzeStopsWhenTheRequestNamesNoField(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`{"ok":1,"docs":[]}`))
+	}))
+	defer server.Close()
+
+	options := newFormOptions(t, server.URL)
+	options.FuzzGenerated.Key = ""
+	hit, _, err := (&Analyzer{}).Analyze(options)
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.Zero(t, requests, "a request was sent for a request that names no field")
 }
 
 // an endpoint that answers every probe with a normal response is not vulnerable

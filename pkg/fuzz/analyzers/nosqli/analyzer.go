@@ -91,11 +91,11 @@ var engineErrors = []engineError{
 	{"Elasticsearch", regexp.MustCompile(`(?i)\bnot_x_content_exception\b`)},
 	{"Elasticsearch", regexp.MustCompile(`(?i)\billegal_argument_exception\b`)},
 	{"Cassandra", regexp.MustCompile(`(?i)\bInvalidRequest: line \d+`)},
-	{"Cassandra", regexp.MustCompile(`(?i)\bSyntaxException\b`)},
+	{"Cassandra", regexp.MustCompile(`(?i)\bCassandra\b.*\bSyntaxException\b`)},
 	{"Cassandra", regexp.MustCompile(`(?i)com\.datastax\.driver\.exceptions`)},
 	{"Neo4j", regexp.MustCompile(`(?i)\bNeo\.ClientError\b`)},
 	{"Neo4j", regexp.MustCompile(`(?i)\bCypherSyntaxError\b`)},
-	{"Neo4j", regexp.MustCompile(`(?i)Invalid input .*: expected`)},
+	{"Neo4j", regexp.MustCompile(`(?i)org\.neo4j\.driver`)},
 	{"Redis", regexp.MustCompile(`(?i)WRONGTYPE Operation against a key`)},
 	{"Redis", regexp.MustCompile(`(?i)ERR wrong number of arguments for`)},
 	{"Redis", regexp.MustCompile(`(?i)ERR value is not an integer or out of range`)},
@@ -123,6 +123,11 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 		return false, "", nil
 	}
 	gr := options.FuzzGenerated
+	// A generated request without a key names no field to put a payload in: the
+	// component would refuse the empty key, and no probe can be built from it.
+	if gr.Key == "" {
+		return false, "", nil
+	}
 
 	defer func() {
 		_ = gr.Component.SetValue(gr.Key, gr.OriginalValue)
