@@ -481,6 +481,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			if object, ok := paramValue.(map[string]interface{}); ok {
 				pathValue = objectParameterValue(value, object)
 			}
+			// A path parameter's value is data: a slash in it must stay inside one
+			// segment, so the request target is built from its escaped form below.
+			pathValue = url.PathEscape(pathValue)
 			opts.requestPath = strings.ReplaceAll(opts.requestPath, "{"+value.Name+"}", pathValue)
 			substitutedPathParams[value.Name] = pathValue
 		case "cookie":
@@ -497,7 +500,16 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		return nil
 	}
 	req.URL.RawQuery = query.Encode()
-	req.URL.Path = opts.requestPath
+	// requestPath holds the escaped form of the substituted values, so the request
+	// target carries it as it is: Path takes the decoded form and RawPath the
+	// escaped one, which is what the request line is written from. Setting the
+	// escaped form as Path would escape the escapes and send %252F.
+	if decoded, err := url.PathUnescape(opts.requestPath); err == nil && decoded != opts.requestPath {
+		req.URL.Path = decoded
+		req.URL.RawPath = opts.requestPath
+	} else {
+		req.URL.Path = opts.requestPath
+	}
 	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
