@@ -80,17 +80,20 @@ type NucleiEngine struct {
 	interactshClient interactsh.IClient
 	catalog          catalog.Catalog
 	rateLimiter      *ratelimit.Limiter
-	store            *loader.Store
-	httpxClient      providerTypes.InputLivenessProbe
-	inputProvider    provider.InputProvider
-	engine           *core.Engine
-	mode             engineMode
-	browserInstance  *engine.Browser
-	httpClient       *retryablehttp.Client
-	parser           *templates.Parser
-	compiledParser   *templates.Parser
-	ownsParser       bool // true when the engine created the parser and may purge it on Close
-	authprovider     authprovider.AuthProvider
+	// hostBudgetSet records that WithHostRateLimit set the per-host budget,
+	// so the global rate limit options must not overwrite it.
+	hostBudgetSet   bool
+	store           *loader.Store
+	httpxClient     providerTypes.InputLivenessProbe
+	inputProvider   provider.InputProvider
+	engine          *core.Engine
+	mode            engineMode
+	browserInstance *engine.Browser
+	httpClient      *retryablehttp.Client
+	parser          *templates.Parser
+	compiledParser  *templates.Parser
+	ownsParser      bool // true when the engine created the parser and may purge it on Close
+	authprovider    authprovider.AuthProvider
 
 	metadataIndex     *metadataindex.Index
 	metadataIndexOnce sync.Once

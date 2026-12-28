@@ -65,7 +65,11 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	if opts.RateLimit > 0 && opts.RateLimitDuration == 0 {
 		opts.RateLimitDuration = time.Second
 	}
-	u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, opts.RateLimit, opts.RateLimitDuration)
+	if opts.PerHostRateLimit {
+		u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, 0, 0)
+	} else {
+		u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, opts.RateLimit, opts.RateLimitDuration)
+	}
 	return u, nil
 }
 
@@ -192,7 +196,7 @@ func (e *ThreadSafeNucleiEngine) GlobalResultCallback(callback func(event *outpu
 func (e *ThreadSafeNucleiEngine) ExecuteNucleiWithOptsCtx(ctx context.Context, targets []string, opts ...NucleiSDKOptions) error {
 	baseOpts := e.eng.opts.Copy()
 	// options may log (WithNetworkConfig does), so give them the engine's logger
-	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe, Logger: e.eng.Logger}
+	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe, Logger: e.eng.Logger, hostBudgetSet: e.eng.hostBudgetSet}
 	for _, option := range opts {
 		if err := option(tmpEngine); err != nil {
 			return err

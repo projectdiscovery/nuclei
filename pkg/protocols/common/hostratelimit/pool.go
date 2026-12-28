@@ -234,7 +234,25 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 func (p *PerHostRateLimitPool) GetOrCreate(
 	host string,
 ) (*PerHostRateLimiter, error) {
+	return p.GetOrCreateFor(host, p.options)
+}
+
+// GetOrCreateFor returns the host bucket for the caller's options. Callers
+// whose RateLimit and RateLimitDuration match the pool share its bucket for the
+// host; callers with other limits get their own bucket, keyed by those limits
+// and built from the caller options.
+func (p *PerHostRateLimitPool) GetOrCreateFor(
+	host string,
+	options *types.Options,
+) (*PerHostRateLimiter, error) {
 	normalizedHost := NormalizeHostPort(host)
+	if options == nil {
+		options = p.options
+	}
+	if p.options != nil && (options.RateLimit != p.options.RateLimit ||
+		options.RateLimitDuration != p.options.RateLimitDuration) {
+		normalizedHost = fmt.Sprintf("%s|%d/%s", normalizedHost, options.RateLimit, options.RateLimitDuration)
+	}
 
 	// Try to get entry (this refreshes TTL in expirable LRU)
 	if entry, ok := p.cache.Get(normalizedHost); ok {
@@ -291,7 +309,7 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 	p.misses.Add(1)
 
 	// Create new rate limiter for this host
-	limiter, err := newPerHostRateLimiter(p.options)
+	limiter, err := newPerHostRateLimiter(options)
 	if err != nil {
 		return nil, err
 	}
