@@ -11,6 +11,7 @@ package cors
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
@@ -60,7 +61,7 @@ func AnalyzeCORS(h http.Header, sentOrigin string) (string, bool) {
 	if acao == "" {
 		return "", false
 	}
-	if !strings.EqualFold(acao, sentOrigin) {
+	if !sameOrigin(acao, sentOrigin) {
 		return "", false
 	}
 	withCreds := strings.EqualFold(strings.TrimSpace(h.Get("Access-Control-Allow-Credentials")), "true")
@@ -68,6 +69,47 @@ func AnalyzeCORS(h http.Header, sentOrigin string) (string, bool) {
 		return "reflects arbitrary Origin with Access-Control-Allow-Credentials: true", true
 	}
 	return "reflects arbitrary Origin", true
+}
+
+// sameOrigin reports whether a header value names the origin it was sent. An
+// origin has no path, and a host can be written with its default port, with a
+// trailing dot, or in any case: a server that echoes the origin back in one of
+// those forms has reflected it, and comparing the two as strings misses it.
+func sameOrigin(value, origin string) bool {
+	sent, err := url.Parse(origin)
+	if err != nil || sent.Host == "" {
+		// not a URL we can take apart, such as the "null" origin
+		return strings.EqualFold(strings.TrimSpace(value), origin)
+	}
+	echoed, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || echoed.Host == "" {
+		return false
+	}
+	if echoed.Path != "" && echoed.Path != "/" {
+		return false
+	}
+	if !strings.EqualFold(echoed.Scheme, sent.Scheme) {
+		return false
+	}
+	if !analyzers.SameHost(echoed.Hostname(), sent.Hostname()) {
+		return false
+	}
+	return originPort(echoed) == originPort(sent)
+}
+
+// originPort is the port an origin reaches its host on: the one written, or the
+// default for its scheme.
+func originPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	}
+	return ""
 }
 
 // Analyze replays the request with attacker origins and reports CORS reflection.

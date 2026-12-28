@@ -129,3 +129,39 @@ func TestAnalyzeBoundsAProbeOnASilentHost(t *testing.T) {
 		t.Fatal("a cors probe on a host that never answers has to end at its probe timeout")
 	}
 }
+
+// A server can echo the origin it was sent in another of its legal forms: an
+// absolute name with a trailing dot, the default port written out, or a
+// trailing slash. Each of those is the same origin, and a string comparison
+// reports the reflection as absent.
+func TestAnalyzeCORSMatchesTheOriginItWasSent(t *testing.T) {
+	const origin = "https://abc123.corscanary.example"
+	for _, acao := range []string{
+		origin,
+		"https://abc123.corscanary.example.",
+		"https://abc123.corscanary.example:443",
+		"https://abc123.corscanary.example/",
+		"HTTPS://ABC123.CORSCANARY.EXAMPLE",
+	} {
+		h := http.Header{}
+		h.Set("Access-Control-Allow-Origin", acao)
+		_, hit := AnalyzeCORS(h, origin)
+		require.True(t, hit, "an origin echoed back as %q was not read as the origin that was sent", acao)
+	}
+	for _, acao := range []string{
+		"https://abc123.corscanary.example.evil",
+		"https://abc123.corscanary.example:8443",
+		"http://abc123.corscanary.example",
+		"https://abc123.corscanary.example/path",
+	} {
+		h := http.Header{}
+		h.Set("Access-Control-Allow-Origin", acao)
+		_, hit := AnalyzeCORS(h, origin)
+		require.False(t, hit, "a different origin was read as the one that was sent: %s", acao)
+	}
+	// the "null" origin is not a URL and is compared as it was sent
+	h := http.Header{}
+	h.Set("Access-Control-Allow-Origin", "null")
+	_, hit := AnalyzeCORS(h, "null")
+	require.True(t, hit, "the null origin was not matched against itself")
+}
