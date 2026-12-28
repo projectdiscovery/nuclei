@@ -210,3 +210,37 @@ func TestScanReportsWorkflowsThatFailedToLoad(t *testing.T) {
 	require.Equal(t, broken, failures[0].Path)
 	require.Equal(t, unnamed, failures[1].Path)
 }
+
+// A template that loads with a warning is loaded. LoadTemplate reports
+// (true, warning) for one that leaves out severity, and compile sets it to
+// unknown outside -validate, so the template runs; without the guard on the
+// boolean, the warning would be read as a failure and a template that runs
+// would be reported as one the scan did not run.
+func TestScanKeepsATemplateThatLoadedWithAWarningOutOfTheFailures(t *testing.T) {
+	const withoutSeverity = `id: load-failure-warning
+
+info:
+  name: Load Failure Warning
+  author: pdteam
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+	dir := t.TempDir()
+	warned := filepath.Join(dir, "warned.yaml")
+	require.NoError(t, os.WriteFile(warned, []byte(withoutSeverity), 0o600))
+
+	store := newScanStore(t, "loader-load-warning", dir)
+	require.NoError(t, store.Load())
+
+	loaded := store.Templates()
+	require.Len(t, loaded, 1, "a template that loads with a warning still loads")
+	require.Equal(t, "load-failure-warning", loaded[0].ID)
+	require.Empty(t, store.LoadFailures(), "a warning is not a failure to load")
+}

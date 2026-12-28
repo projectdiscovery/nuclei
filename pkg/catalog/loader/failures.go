@@ -2,7 +2,8 @@ package loader
 
 import (
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 )
 
 // TemplateLoadFailure is a template the loader was asked to load and could not:
@@ -42,9 +43,8 @@ func (store *Store) LoadFailures() []TemplateLoadFailure {
 	store.loadFailuresMu.Lock()
 	defer store.loadFailuresMu.Unlock()
 
-	failures := make([]TemplateLoadFailure, len(store.loadFailures))
-	copy(failures, store.loadFailures)
-	sort.SliceStable(failures, func(i, j int) bool { return failures[i].Path < failures[j].Path })
+	failures := slices.Clone(store.loadFailures)
+	slices.SortStableFunc(failures, func(a, b TemplateLoadFailure) int { return strings.Compare(a.Path, b.Path) })
 	return failures
 }
 
