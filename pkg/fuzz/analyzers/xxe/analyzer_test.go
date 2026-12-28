@@ -1,7 +1,9 @@
 package xxe
 
 import (
+	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
@@ -194,13 +197,21 @@ func TestAnalyzeKeepsFormFieldReplacement(t *testing.T) {
 	require.NotZero(t, documents, "no document was sent in the form field")
 }
 
-// a body that already declares an XML media type keeps it: an endpoint written
-// for text/xml can reject application/xml before it parses anything
+// a body that already declares an XML media type keeps it, and a charset it
+// declared is corrected to the one the probe bytes are in: an endpoint written
+// for text/xml can reject application/xml before it parses anything, and a
+// parser told to read UTF-16 rejects a UTF-8 document before it resolves an
+// entity
 func TestAnalyzeKeepsTheDeclaredXMLMediaType(t *testing.T) {
-	contentTypes := make(chan string, 8)
+	type captured struct {
+		contentType string
+		body        string
+	}
+	requests := make(chan captured, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
 		select {
-		case contentTypes <- r.Header.Get("Content-Type"):
+		case requests <- captured{contentType: r.Header.Get("Content-Type"), body: string(raw)}:
 		default:
 		}
 		_, _ = w.Write([]byte("<r>ok</r>"))
@@ -208,19 +219,124 @@ func TestAnalyzeKeepsTheDeclaredXMLMediaType(t *testing.T) {
 	defer server.Close()
 
 	options := newBodyOptions(t, server.URL)
-	options.FuzzGenerated.Request.Header.Set("Content-Type", "text/xml; charset=utf-8")
+	options.FuzzGenerated.Request.Header.Set("Content-Type", "text/xml; charset=utf-16")
 	_, _, err := (&Analyzer{}).Analyze(options)
 	require.NoError(t, err)
 
-	close(contentTypes)
-	captured := 0
-	for contentType := range contentTypes {
-		captured++
-		require.Contains(t, contentType, "text/xml", "the declared media type was replaced: %s", contentType)
-		// the probe is UTF-8, so the charset it is sent with has to say so
-		require.Contains(t, contentType, "charset=utf-8", "the charset does not match the probe bytes: %s", contentType)
+	close(requests)
+	sent := make(map[string]struct{}, len(probes))
+	for _, p := range probes {
+		sent[p.document] = struct{}{}
 	}
-	require.NotZero(t, captured, "no probe was captured")
+	documents := 0
+	for request := range requests {
+		// the baseline request carries the fixture body, not a document: only a
+		// request that carries one says anything about the media type a probe is
+		// sent with
+		if _, isProbe := sent[request.body]; !isProbe {
+			continue
+		}
+		documents++
+		require.Contains(t, request.contentType, "text/xml", "the declared media type was replaced: %s", request.contentType)
+		require.Contains(t, request.contentType, "charset=utf-8", "the charset does not match the probe bytes: %s", request.contentType)
+	}
+	require.NotZero(t, documents, "no probe was captured")
+}
+
+// a body the component parsed as JSON is escaped by the JSON encoder, so the
+// document must not be escaped here first: the target would receive
+// "%3C%3Fxml" as the value
+func TestAnalyzeDoesNotEscapeAValueTheJSONEncoderEscapes(t *testing.T) {
+	bodies := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		select {
+		case bodies <- string(raw):
+		default:
+		}
+		_, _ = w.Write([]byte("<r>ok</r>"))
+	}))
+	defer server.Close()
+
+	raw, err := retryablehttp.NewRequest(http.MethodPost, server.URL+"/", strings.NewReader(`{"r":"value","keep":"a=b"}`))
+	require.NoError(t, err)
+	body := component.NewBody()
+	parsed, err := body.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+	require.Equal(t, dataformat.JSONDataFormat, body.DataFormat(), "the component must parse this body as JSON")
+
+	options := &analyzers.Options{
+		HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       raw,
+			Component:     body,
+			Key:           "r",
+			Value:         "value",
+			OriginalValue: "value",
+		},
+	}
+	_, _, err = (&Analyzer{}).Analyze(options)
+	require.NoError(t, err)
+
+	close(bodies)
+	sent := make(map[string]struct{}, len(probes))
+	for _, p := range probes {
+		sent[p.document] = struct{}{}
+	}
+	documents := 0
+	for raw := range bodies {
+		var decoded map[string]string
+		require.NoError(t, json.Unmarshal([]byte(raw), &decoded), "the transmitted body is not JSON: %s", raw)
+		value := decoded["r"]
+		if !strings.HasPrefix(value, "<?xml") {
+			continue
+		}
+		documents++
+		_, known := sent[value]
+		require.True(t, known, "the JSON value decoded to something other than a whole document: %s", value)
+		require.Equal(t, "a=b", decoded["keep"], "the other field of the body was changed: %s", raw)
+	}
+	require.NotZero(t, documents, "no document was sent in the JSON value")
+}
+
+// a body the request declares as something other than XML is left to that type:
+// replacing it with a document and an XML media type changes both, and a target
+// written for text/plain can reject the probe before it parses it
+func TestIsXMLBodyRespectsADeclaredNonXMLType(t *testing.T) {
+	build := func(contentType, data string) fuzz.GeneratedRequest {
+		raw, err := retryablehttp.NewRequest(http.MethodPost, "http://example.com/", strings.NewReader(data))
+		require.NoError(t, err)
+		if contentType != "" {
+			raw.Header.Set("Content-Type", contentType)
+		}
+		body := component.NewBody()
+		parsed, err := body.Parse(raw)
+		require.NoError(t, err)
+		require.True(t, parsed)
+		return fuzz.GeneratedRequest{Request: raw, Component: body, Key: "r", Value: data, OriginalValue: data}
+	}
+
+	require.False(t, isXMLBody(build("text/plain", "<p>hi</p>")), "a body declared as text/plain was treated as an XML body")
+	require.True(t, isXMLBody(build("text/xml", "<r>value</r>")), "a body declared as text/xml was not treated as an XML body")
+	require.True(t, isXMLBody(build("", "<r>value</r>")), "a body with no declared type was not treated as an XML body")
+}
+
+// a charset parameter is rewritten in the parameter it is, not by matching the
+// text: another parameter can carry "charset=" in its value
+func TestWithUTF8CharsetKeepsTheOtherParameters(t *testing.T) {
+	rewritten, ok := withUTF8Charset(`application/soap+xml; action="https://example.com/?charset=foo"; charset=utf-16`)
+	require.True(t, ok)
+	require.NotContains(t, rewritten, "utf-16")
+
+	mediaType, params, err := mime.ParseMediaType(rewritten)
+	require.NoError(t, err, "the rewritten media type does not parse: %s", rewritten)
+	require.Equal(t, "application/soap+xml", mediaType)
+	require.Equal(t, "utf-8", params["charset"])
+	require.Equal(t, "https://example.com/?charset=foo", params["action"], "another parameter was rewritten")
+
+	_, ok = withUTF8Charset("text/xml")
+	require.False(t, ok, "a media type without a charset was rewritten")
 }
 
 // a body with no content type that the component reads as a form is escaped the

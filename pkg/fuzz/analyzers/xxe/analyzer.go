@@ -11,14 +11,15 @@ package xxe
 
 import (
 	"errors"
+	"mime"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
@@ -143,9 +144,6 @@ func MatchXXE(body, entity string) (string, bool) {
 	return "", false
 }
 
-// charsetPattern matches the charset parameter of a media type.
-var charsetPattern = regexp.MustCompile(`(?i)charset\s*=\s*[^;]+`)
-
 // namesEntity reports whether body names entity as a whole: an error about
 // file:///etc/passwd.bak is about another file, and a substring match would
 // report it as this document's answer.
@@ -239,18 +237,37 @@ func (a *Analyzer) send(options *analyzers.Options, document string) (string, er
 	return body, err
 }
 
+// dataFormatReporter is implemented by a component that knows which encoder its
+// values are written back with.
+type dataFormatReporter interface {
+	DataFormat() string
+}
+
 // isFormBody reports whether the fuzzed component is a form body, whose encoder
 // writes a value without escaping it.
+//
+// The component's own choice decides it: a body it parsed as JSON or XML is
+// escaped by that encoder, so escaping it here first would send "%3C%3Fxml" as
+// the value. Only a body the component parsed as a form, or one it could not
+// classify at all, is escaped for a form.
 func isFormBody(gr fuzz.GeneratedRequest) bool {
 	if gr.Component == nil || gr.Component.Name() != component.RequestBodyComponent || gr.Request == nil {
 		return false
+	}
+	if reporter, ok := gr.Component.(dataFormatReporter); ok {
+		switch reporter.DataFormat() {
+		case dataformat.FormDataFormat:
+			return true
+		case "":
+			// nothing to go on: fall back to the shape of the body below
+		default:
+			return false
+		}
 	}
 	body, err := httpbody.View(gr.Request)
 	if err != nil {
 		return false
 	}
-	// the component's own rule, so a body it parsed as a form is escaped for a
-	// form: a body with no content type is one when it carries a key and a value
 	return component.IsFormBody(gr.Request.Header.Get("Content-Type"), string(body))
 }
 
@@ -261,8 +278,15 @@ func isXMLBody(gr fuzz.GeneratedRequest) bool {
 	if gr.Component == nil || gr.Component.Name() != component.RequestBodyComponent || gr.Request == nil {
 		return false
 	}
-	if contentType := strings.ToLower(gr.Request.Header.Get("Content-Type")); strings.Contains(contentType, "xml") {
+	declared := gr.Request.Header.Get("Content-Type")
+	if strings.Contains(strings.ToLower(declared), "xml") {
 		return true
+	}
+	// a body the request declares as something else is left to that type: an
+	// endpoint written for text/plain can reject a document sent as XML, and the
+	// declared type and body are the target's own
+	if strings.TrimSpace(declared) != "" {
+		return false
 	}
 	body, err := httpbody.View(gr.Request)
 	if err != nil {
@@ -271,6 +295,29 @@ func isXMLBody(gr fuzz.GeneratedRequest) bool {
 	trimmed := strings.TrimSpace(string(body))
 	return strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<!DOCTYPE") ||
 		(strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">"))
+}
+
+// withUTF8Charset returns contentType with its charset parameter set to utf-8,
+// and whether it declared one. The media type is parsed rather than rewritten
+// with a pattern, so a parameter value that happens to contain "charset=" (an
+// action URL, say) is left as it is.
+func withUTF8Charset(contentType string) (string, bool) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		if strings.Contains(strings.ToLower(contentType), "charset=") {
+			return "application/xml; charset=utf-8", true
+		}
+		return "", false
+	}
+	if _, ok := params["charset"]; !ok {
+		return "", false
+	}
+	params["charset"] = "utf-8"
+	rewritten := mime.FormatMediaType(mediaType, params)
+	if rewritten == "" {
+		return "application/xml; charset=utf-8", true
+	}
+	return rewritten, true
 }
 
 // documentRequest returns a copy of request whose body is document. The body is
@@ -287,11 +334,11 @@ func documentRequest(request *retryablehttp.Request, document string) (*retryabl
 	// one gets the generic type
 	if contentType := cloned.Header.Get("Content-Type"); !strings.Contains(strings.ToLower(contentType), "xml") {
 		cloned.Header.Set("Content-Type", "application/xml")
-	} else if strings.Contains(strings.ToLower(contentType), "charset=") {
+	} else if rewritten, ok := withUTF8Charset(contentType); ok {
 		// the probe is UTF-8, so a charset the request declared is corrected
 		// rather than kept: a parser told to read UTF-16 rejects a UTF-8 document
 		// before it resolves anything
-		cloned.Header.Set("Content-Type", charsetPattern.ReplaceAllString(contentType, "charset=utf-8"))
+		cloned.Header.Set("Content-Type", rewritten)
 	}
 	cloned.Header.Set("Content-Length", strconv.Itoa(len(document)))
 	return cloned, nil
