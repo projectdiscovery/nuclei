@@ -35,7 +35,11 @@ func TestMatchXXEParserError(t *testing.T) {
 		`error: unable to resolve external entity "file:///etc/passwd"`,
 		`failed to load external DTD http://xxe-canary.invalid/xxe.dtd`,
 	} {
-		evidence, matched := MatchXXE(body, "file:///etc/passwd")
+		entity := "file:///etc/passwd"
+		if strings.Contains(body, "xxe.dtd") {
+			entity = "http://xxe-canary.invalid/xxe.dtd"
+		}
+		evidence, matched := MatchXXE(body, entity)
 		require.True(t, matched, "a resolution error was not recognised: %s", body)
 		require.Contains(t, evidence, "parser tried")
 	}
@@ -68,6 +72,13 @@ func TestMatchXXEDoesNotMatchAReflectedPayload(t *testing.T) {
 	body := `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><r>&xxe;</r>`
 	_, matched := MatchXXE(body, "file:///etc/passwd")
 	require.False(t, matched, "a reflected document was reported as a resolved entity")
+}
+
+// a parser error about another file is not this document's answer
+func TestMatchXXEDoesNotMatchAnErrorForAnotherEntity(t *testing.T) {
+	body := `warning: failed to load external entity "file:///etc/shadow"`
+	_, matched := MatchXXE(body, "file:///etc/passwd")
+	require.False(t, matched, "an error about another entity was reported for this document")
 }
 
 // an ordinary XML response is not a hit
@@ -111,14 +122,16 @@ func TestAnalyzeReportsAResolvedEntity(t *testing.T) {
 	require.Contains(t, reason, "xxe:")
 	require.Contains(t, reason, "file:///etc/passwd")
 
-	// every document is sent whole: a declaration and DOCTYPE placed inside the
-	// element the body component would replace is not a document at all
+	// every probe is sent as a whole document: one that was placed inside the
+	// element the body component replaces is not a document a parser accepts
 	require.NotEmpty(t, transmitted)
 	for _, body := range transmitted {
-		if strings.HasPrefix(body, "<?xml") {
-			require.True(t, strings.HasPrefix(body, `<?xml version="1.0"`), "a document was sent nested inside the body: %s", body)
-			require.Equal(t, 1, strings.Count(body, "<!DOCTYPE"), "a document carried more than one DOCTYPE: %s", body)
+		if !strings.Contains(body, "<!ENTITY") && !strings.Contains(body, "<!DOCTYPE") {
+			continue
 		}
+		require.True(t, strings.HasPrefix(body, "<?xml version=\"1.0\""), "a document was sent nested inside the body: %s", body)
+		require.Equal(t, 1, strings.Count(body, "<!DOCTYPE"), "a document carried more than one DOCTYPE: %s", body)
+		require.Equal(t, 1, strings.Count(body, "<?xml"), "a document carried more than one declaration: %s", body)
 	}
 }
 
@@ -133,6 +146,48 @@ func TestAnalyzeDoesNotReportAReflectedDocument(t *testing.T) {
 	matched, _, err := (&Analyzer{}).Analyze(newBodyOptions(t, server.URL))
 	require.NoError(t, err)
 	require.False(t, matched, "a reflected document was reported as a resolved entity")
+}
+
+// a form body keeps the field replacement the fuzzer selected: only an XML body
+// is replaced whole, since a form has no document to replace
+func TestAnalyzeKeepsFormFieldReplacement(t *testing.T) {
+	var transmitted []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		transmitted = append(transmitted, string(raw))
+		_, _ = w.Write([]byte("<r>ok</r>"))
+	}))
+	defer server.Close()
+
+	_, _, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
+	require.NoError(t, err)
+	require.NotEmpty(t, transmitted)
+	for _, body := range transmitted {
+		require.True(t, strings.HasPrefix(body, "r="), "a form body was replaced whole: %s", body)
+	}
+}
+
+// newFormOptions builds analyzer options for a request whose form body is fuzzed.
+func newFormOptions(t *testing.T, target string) *analyzers.Options {
+	t.Helper()
+	raw, err := retryablehttp.NewRequest(http.MethodPost, target+"/", strings.NewReader("r=value"))
+	require.NoError(t, err)
+	raw.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	body := component.NewBody()
+	parsed, err := body.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed, "the body component must parse the form")
+
+	return &analyzers.Options{
+		HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       raw,
+			Component:     body,
+			Key:           "r",
+			Value:         "value",
+			OriginalValue: "value",
+		},
+	}
 }
 
 // newBodyOptions builds analyzer options for a request whose XML body is fuzzed,

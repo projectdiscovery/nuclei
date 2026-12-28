@@ -10,13 +10,14 @@
 package xxe
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"strconv"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -126,6 +127,11 @@ func MatchXXE(body, entity string) (string, bool) {
 	if entity != "" && strings.Contains(body, "<!ENTITY xxe SYSTEM \""+entity+"\"") {
 		return "", false
 	}
+	// the error has to be about the entity this document named: a parser error
+	// about some other file, or a page that prints its own, is not this request's
+	if entity != "" && !strings.Contains(body, entity) {
+		return "", false
+	}
 	lower := strings.ToLower(body)
 	for _, marker := range resolutionErrors {
 		if strings.Contains(lower, marker) {
@@ -172,18 +178,20 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 
 // send puts document in the request and returns the response body.
 //
-// A parsed body component replaces the value of one field, and a document whose
-// declaration and DOCTYPE were placed inside that field is not a document a
-// parser accepts at all ("XML or text declaration not at start of entity"), so
-// the probe is sent as the whole body. Any other component is fuzzed in place:
-// a payload in a parameter or a header is what the target's own parser reads.
+// An XML body is replaced whole: the body component replaces the value of one
+// field, and a document whose declaration and DOCTYPE were placed inside that
+// field is not a document a parser accepts at all ("XML or text declaration not
+// at start of entity"). Any other body — a form, a JSON document — keeps the
+// field replacement the fuzzer selected, and a parameter or a header is fuzzed
+// in place, because there the target's own parser builds the document around
+// the payload.
 func (a *Analyzer) send(options *analyzers.Options, document string) (string, error) {
 	gr := options.FuzzGenerated
-	if gr.Component.Name() != "body" {
+	if !isXMLBody(gr) {
 		return analyzers.SendValueAndReadBody(options, document)
 	}
 
-	request, err := cloneWithBody(gr.Request, document)
+	request, err := documentRequest(gr.Request, document)
 	if err != nil {
 		return "", err
 	}
@@ -192,18 +200,35 @@ func (a *Analyzer) send(options *analyzers.Options, document string) (string, er
 	return body, err
 }
 
-// cloneWithBody returns a copy of request whose body is document.
-func cloneWithBody(request *retryablehttp.Request, document string) (*retryablehttp.Request, error) {
+// isXMLBody reports whether the fuzzed component is a body that holds an XML
+// document, which is the one case where the document, rather than a field of it,
+// is what the request carries.
+func isXMLBody(gr fuzz.GeneratedRequest) bool {
+	if gr.Component == nil || gr.Component.Name() != component.RequestBodyComponent || gr.Request == nil {
+		return false
+	}
+	if contentType := strings.ToLower(gr.Request.Header.Get("Content-Type")); strings.Contains(contentType, "xml") {
+		return true
+	}
+	body, err := httpbody.View(gr.Request)
+	if err != nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(string(body))
+	return strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<!DOCTYPE") ||
+		(strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">"))
+}
+
+// documentRequest returns a copy of request whose body is document. The body is
+// installed through httpbody.SetString so a retry sends the document again
+// rather than the exhausted body of the first attempt.
+func documentRequest(request *retryablehttp.Request, document string) (*retryablehttp.Request, error) {
 	if request == nil {
 		return nil, errNoRequest
 	}
 	cloned := request.Clone(request.Context())
-	cloned.Request.Body = io.NopCloser(bytes.NewReader([]byte(document)))
-	cloned.Request.ContentLength = int64(len(document))
-	// a retry has to be able to send the document again
-	cloned.Request.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader([]byte(document))), nil
-	}
-	cloned.Request.Header.Set("Content-Type", "application/xml")
+	httpbody.SetString(cloned, document)
+	cloned.Header.Set("Content-Type", "application/xml")
+	cloned.Header.Set("Content-Length", strconv.Itoa(len(document)))
 	return cloned, nil
 }
