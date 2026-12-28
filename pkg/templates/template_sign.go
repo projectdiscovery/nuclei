@@ -2,6 +2,7 @@ package templates
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	yaml "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -89,11 +91,22 @@ func SignTemplateImports(templateSigner *signer.TemplateSigner, templatePath str
 
 	template, bin, imports, err := getTemplate(templatePath)
 	if err != nil {
+		// A template whose requests all come from an include does not parse here:
+		// the parse reads the file as written, and the directive is a comment to
+		// it, so the failure reads "no requests defined" and says nothing about
+		// the reason the file cannot be signed. The bytes are read even when the
+		// parse fails, so the refusal is asked of them first.
+		if refuseErr := RefuseIncludeForSigning(bin); refuseErr != nil {
+			return nil, false, errkit.Wrap(refuseErr, "template "+templatePath)
+		}
 		return nil, false, errkit.Wrap(err, "failed to get template from disk")
 	}
 	if len(template.Workflows) > 0 {
 		// signing workflows is not supported at least yet
 		return nil, false, ErrNotATemplate
+	}
+	if err := RefuseIncludeForSigning(bin); err != nil {
+		return nil, false, errkit.Wrap(err, "template "+templatePath)
 	}
 
 	if template.Verified {
@@ -192,4 +205,20 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 	// files are loaded through the same loader but are not signed, so they are
 	// not part of this list.
 	return template, bin, template.GetFileImportPaths(), nil
+}
+
+// ErrIncludeCannotBeSigned is returned when a template that carries an include
+// directive is signed. The digest covers the file as written, the included
+// content is not part of it, and the loader refuses a signed template that
+// carries a directive, so signing one would produce a file that cannot be
+// loaded. Both signing entry points, the command line and the SDK, ask this.
+var ErrIncludeCannotBeSigned = errors.New("carries include directives and cannot be signed: the included content is not part of the signed bytes, so the signed template would be rejected when it is loaded")
+
+// RefuseIncludeForSigning returns ErrIncludeCannotBeSigned when data carries an
+// include directive.
+func RefuseIncludeForSigning(data []byte) error {
+	if yaml.HasIncludes(data) {
+		return ErrIncludeCannotBeSigned
+	}
+	return nil
 }

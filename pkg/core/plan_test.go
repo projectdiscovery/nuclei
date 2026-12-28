@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 
@@ -213,6 +214,32 @@ func TestPlanRunRunsOnlyThePlannedPairs(t *testing.T) {
 	}
 	require.ElementsMatch(t, want, runs, "only the planned pairs run")
 	require.ElementsMatch(t, []string{plan[1].ID, plan[2].ID}, run.finished, "the scan derives the ids the plan wrote")
+}
+
+// TestPlanEntrySaturatesAClampedRequestCount covers the sum and the weighted
+// product: each block's count is clamped at MaxInt, so two of them in one entry
+// wrapped to -2 and the weighted product wrapped too, which reads as a plan that
+// has already exceeded its request budget.
+func TestPlanEntrySaturatesAClampedRequestCount(t *testing.T) {
+	clamped := &templates.Template{
+		ID:            "clamped",
+		TotalRequests: math.MaxInt,
+		RequestsQueue: []protocols.Request{
+			countedRequest{protocol: tmpltypes.HTTPProtocol, requests: math.MaxInt},
+			countedRequest{protocol: tmpltypes.HTTPProtocol, requests: math.MaxInt},
+		},
+	}
+	require.Equal(t, math.MaxInt, planEntry(clamped, &contextargs.MetaInput{Input: "t"}, nil).Cost,
+		"the sum of two clamped blocks clamps")
+
+	// a block weighted above one, so the product itself is exercised
+	headless := &templates.Template{
+		ID:               "headless-clamped",
+		RequestsHeadless: []*headless.Request{{}},
+		TotalRequests:    math.MaxInt,
+	}
+	require.Equal(t, math.MaxInt, planEntry(headless, &contextargs.MetaInput{Input: "t"}, nil).Cost,
+		"a clamped count times a protocol weight clamps")
 }
 
 func TestPlanAndOrderingSkipNilWorkflowEntries(t *testing.T) {

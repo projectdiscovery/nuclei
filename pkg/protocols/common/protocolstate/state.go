@@ -251,6 +251,7 @@ func initDialers(options *types.Options) error {
 		LocalFileAccessAllowed:     options.AllowLocalFileAccess,
 		RestrictLocalNetworkAccess: options.RestrictLocalNetworkAccess,
 		ExcludeTargets:             options.ExcludeTargets,
+		SocksProxy:                 options.AliveSocksProxy != "",
 		SNIName:                    options.SNI,
 	}
 

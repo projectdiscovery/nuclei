@@ -477,6 +477,15 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 	metadata.ModTime = info.ModTime()
 	metadata.Size = info.Size()
 
+	// The index is keyed on the file's modification time and size, and the
+	// metadata of a template with includes describes content the file does not
+	// hold: once an included file changes, the entry still looks valid and a tag
+	// filter skips the template before it is parsed again. Such a template is
+	// returned without being stored.
+	if template.ExpandedIncludes {
+		return metadata
+	}
+
 	store.metadataIndex.Set(templatePath, metadata)
 	return metadata
 }
@@ -800,7 +809,7 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 		// A workflow is validated through the templates it names, whichever
 		// flag handed it over: a workflow step runs the same way whether the
 		// file came from -w or from a directory given to -t.
-		if !areWorkflowTemplatesValid(store, template.Workflows, false) {
+		if !areWorkflowTemplatesValid(store, templatePath, template.Workflows, false) {
 			areTemplatesValid = false
 			continue
 		}
@@ -809,7 +818,7 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 	return areTemplatesValid
 }
 
-func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemplate, nested bool) bool {
+func areWorkflowTemplatesValid(store *Store, workflowPath string, workflows []*workflows.WorkflowTemplate, nested bool) bool {
 	for _, workflow := range workflows {
 		// A workflow file can carry an empty entry, which the scan cannot run.
 		// Validation reports it rather than dereferencing it.
@@ -827,7 +836,7 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 			return false
 		}
 
-		if !areWorkflowTemplatesValid(store, workflow.Subtemplates, true) {
+		if !areWorkflowTemplatesValid(store, workflowPath, workflow.Subtemplates, true) {
 			return false
 		}
 
@@ -838,7 +847,7 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 				store.logger.Error().Msgf("Workflow matcher is empty\n")
 				return false
 			}
-			if !areWorkflowTemplatesValid(store, matcher.Subtemplates, true) {
+			if !areWorkflowTemplatesValid(store, workflowPath, matcher.Subtemplates, true) {
 				return false
 			}
 		}
@@ -856,7 +865,7 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 			// resolves the children through the same filters rather than reading
 			// their names: a child the filters drop leaves the step with nothing
 			// to run, and its own tags then have to match.
-			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow, store.config.RemoteTemplateDomainList)
+			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, store.config.Catalog, workflowPath, workflow, store.config.RemoteTemplateDomainList)
 			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), noValidate)) == 0 {
 				// Compilation skips a nested step whose tags select nothing: the
 				// workflow still runs the templates its own step loaded, and only
@@ -887,7 +896,9 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 			continue
 		}
 
-		_, err := store.config.Catalog.GetTemplatePath(workflow.Template)
+		// A step resolves against the workflow file when the catalog cannot
+		// find it, as the scan does.
+		_, err := store.config.Catalog.GetTemplatePath(templates.WorkflowStepPath(store.config.Catalog, workflowPath, workflow.Template))
 		if err != nil {
 			if isParsingError(store, "Error occurred loading template %s: %s\n", workflow.Template, err) {
 				return false
@@ -942,7 +953,6 @@ func (store *Store) parseExecutorOptions() *protocols.ExecutorOptions {
 		return nil
 	}
 	execOpts := store.config.ExecutorOptions.Copy()
-	execOpts.CustomFastdialer = store.config.ExecutorOptions.CustomFastdialer
 	if store.config.Catalog != nil {
 		execOpts.Catalog = store.config.Catalog
 	}
@@ -1284,9 +1294,9 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 // filters keep. Compilation lets a step through only when one of its children
 // loaded, so a child the filters drop does not give the step the exclusion-only
 // mode; the child is resolved here the way the workflow loader resolves it.
-func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate, remoteDomains []string) bool {
+func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, cat catalog.Catalog, workflowPath string, workflow *workflows.WorkflowTemplate, remoteDomains []string) bool {
 	for _, child := range workflowChildren(workflow) {
-		if workflowChildLoads(loader, child, remoteDomains) {
+		if workflowChildLoads(loader, cat, workflowPath, child, remoteDomains) {
 			return true
 		}
 	}
@@ -1312,11 +1322,11 @@ func workflowChildren(workflow *workflows.WorkflowTemplate) []*workflows.Workflo
 // children loaded, so the child's tags or path are resolved with the mode its
 // own children give it: a leaf child stays under the full filters, which is
 // what rejects a child the filters drop.
-func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTemplate, remoteDomains []string) bool {
+func workflowChildLoads(loader model.WorkflowLoader, cat catalog.Catalog, workflowPath string, child *workflows.WorkflowTemplate, remoteDomains []string) bool {
 	if child == nil {
 		return false
 	}
-	noValidate := workflowHasLoadableSubtemplates(loader, child, remoteDomains)
+	noValidate := workflowHasLoadableSubtemplates(loader, cat, workflowPath, child, remoteDomains)
 	if !child.Tags.IsEmpty() {
 		return len(loader.GetTemplatePathsByTags(child.Tags.ToSlice(), noValidate)) > 0
 	}
@@ -1327,5 +1337,5 @@ func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTe
 	if strings.Contains(child.Template, urlutil.SchemeSeparator) {
 		return config.ValidateRemoteTemplateStepURL(child.Template, remoteDomains) == nil
 	}
-	return len(loader.GetTemplatePaths([]string{child.Template}, noValidate)) > 0
+	return len(loader.GetTemplatePaths([]string{templates.WorkflowStepPath(cat, workflowPath, child.Template)}, noValidate)) > 0
 }

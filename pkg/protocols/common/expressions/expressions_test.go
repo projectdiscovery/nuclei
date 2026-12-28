@@ -24,6 +24,8 @@ func TestEvaluate(t *testing.T) {
 		{input: `{{"1"+"1"}}`, expected: `{{"1"+"1"}}`, extra: map[string]interface{}{}},
 		{input: `{{"1" + '*' + "1"}}`, expected: `{{"1" + '*' + "1"}}`, extra: map[string]interface{}{}},
 		{input: `{{"a" + 'b' + "c"}}`, expected: `{{"a" + 'b' + "c"}}`, extra: map[string]interface{}{}},
+		{input: "{{'http://' + '{{hostname}}'}}", expected: "http://example.com", extra: map[string]interface{}{"hostname": "example.com"}},
+		{input: "{{'{{hostname}}'}}", expected: "example.com", extra: map[string]interface{}{"hostname": "example.com"}},
 		{input: `{{10*2}}`, expected: `{{10*2}}`, extra: map[string]interface{}{}},
 		{input: `{{10/2}}`, expected: `{{10/2}}`, extra: map[string]interface{}{}},
 		{input: `{{10-2}}`, expected: `{{10-2}}`, extra: map[string]interface{}{}},

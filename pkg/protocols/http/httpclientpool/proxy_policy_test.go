@@ -344,7 +344,14 @@ func TestProxyNetworkPolicy(t *testing.T) {
 		require.Zero(t, excludedHits.Load())
 		require.Equal(t, beforeHTTP, allowedHits.Load())
 		require.Equal(t, beforeFwd, httpFwd.Load())
-		expectPolicyDenied(t, client, redirSrv.URL+"/empty", "", "dropped by network policy")
+		// A Location with a port and no host name is not a hop that can be
+		// requested at all: it is reported as the 3xx it is rather than sent, so
+		// the request itself is the only one that reaches the proxy and the
+		// excluded host is never asked for anything. The policy still denies the
+		// same shape when it is requested directly, which the two cases below pin.
+		beforeEmptyFwd := httpFwd.Load()
+		require.Contains(t, expectBody(t, client, redirSrv.URL+"/empty", ""), "Found", "the redirect is reported")
+		require.Equal(t, beforeEmptyFwd+1, httpFwd.Load(), "only the request itself reached the proxy; the hop with no host name was not sent")
 		require.Equal(t, beforeHTTP, allowedHits.Load())
 		// HTTPS CONNECT targets req.URL.Host rather than req.Host.
 		require.Equal(t, "ALLOWED-TLS", expectBody(t, client, allowedTLS.URL+"/ok", "127.0.0.2"))

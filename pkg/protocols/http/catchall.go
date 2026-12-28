@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/retryablehttp-go"
 	httpUtils "github.com/projectdiscovery/utils/http"
 )
@@ -44,6 +45,11 @@ func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *g
 			ctx, cancel = context.WithTimeout(ctx, probeTimeout)
 			defer cancel()
 		}
+		// A Location the client cannot resolve comes back as an error with no
+		// response. The probe keeps that 3xx the way the request that led here
+		// does, so a host answering every path with the same unusable redirect
+		// still records the baseline that keeps its pages out of the results.
+		ctx = httpclientpool.WithRedirectFallback(ctx)
 		target := requestURL
 		target.Path, target.RawPath, target.RawQuery = path, "", ""
 		probeReq, err := retryablehttp.NewRequestWithContext(ctx, sent.Method, target.String(), nil)
@@ -53,6 +59,11 @@ func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *g
 		probeReq.Header = header.Clone()
 		probeReq.Host = hostHeader
 		probeResp, err := client.Do(probeReq)
+		if err != nil {
+			if kept := httpclientpool.TakeRedirectFallback(ctx); kept != nil {
+				probeResp, err = kept, nil
+			}
+		}
 		if err != nil {
 			return catchall.Response{}, err
 		}

@@ -37,6 +37,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	"github.com/projectdiscovery/utils/reader"
@@ -84,7 +85,12 @@ func (request *Request) getOpenPorts(target *contextargs.Context) ([]string, err
 		if err := request.options.HostBackoffWait(target.Context(), addr); err != nil {
 			return nil, err
 		}
-		conn, err := request.dialer.Dial(target.Context(), "tcp", addr)
+		dialCtx, err := request.options.CheckDialAddress(target.Context(), addr)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		conn, err := request.dialer.Dial(dialCtx, "tcp", addr)
 		request.options.HostBackoffObserveDial(addr, err)
 		if err != nil {
 			errs = append(errs, err)
@@ -136,7 +142,7 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, metadata
 	// as processed: one the port check finds closed, or one the loop doesn't reach.
 	started := 0
 	defer func() {
-		request.countUnsent((len(request.ports) - started) * len(request.addresses) * request.requestsPerAddress())
+		request.countUnsent(utils.SaturatingMulInt(utils.SaturatingMulInt(len(request.ports)-started, len(request.addresses)), request.requestsPerAddress()))
 	}()
 
 	// get open ports from list of ports provided in template
@@ -219,7 +225,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// skips a visited address or returns on a cancel or an error.
 	started := 0
 	defer func() {
-		request.countUnsent((len(request.addresses) - started) * request.requestsPerAddress())
+		request.countUnsent(utils.SaturatingMulInt(len(request.addresses)-started, request.requestsPerAddress()))
 	}()
 
 	var address string
@@ -509,11 +515,19 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		return hosterrorscache.ErrUnresponsiveHost
 	}
 
+	dialCtx, policyErr := request.options.CheckDialAddress(input.Context(), actualAddress)
+	if policyErr != nil {
+		dialErr = policyErr
+		request.markHostError(updatedTarget, policyErr)
+		request.options.Output.Request(request.options.TemplatePath, address, request.Type().String(), policyErr)
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errors.Wrap(policyErr, "could not connect to server")
+	}
 	dialed = true
 	if shouldUseTLS {
-		conn, err = request.dialer.DialTLS(input.Context(), "tcp", actualAddress)
+		conn, err = request.dialer.DialTLS(dialCtx, "tcp", actualAddress)
 	} else {
-		conn, err = request.dialer.Dial(input.Context(), "tcp", actualAddress)
+		conn, err = request.dialer.Dial(dialCtx, "tcp", actualAddress)
 	}
 	dialErr = err
 	// DialTLS fails the handshake after TCP has connected. Backoff follows the
@@ -702,7 +716,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	if input.MetaInput.CustomIP != "" {
 		outputEvent["ip"] = input.MetaInput.CustomIP
 	} else {
-		outputEvent["ip"] = request.dialer.GetDialedIP(hostname)
+		outputEvent["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn, len(request.options.Options.Proxy) > 0)
 	}
 	if request.options.StopAtFirstMatch {
 		outputEvent["stop-at-first-match"] = true

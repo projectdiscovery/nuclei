@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/useragent"
@@ -127,7 +129,7 @@ func (s *Service) Close() bool {
 func (s *Service) Execute(ctx context.Context) error {
 	gologger.Info().Msgf("Executing Automatic scan on %d target[s]", s.target.Count())
 	if s.opts.Progress != nil {
-		s.opts.Progress.AddToTotal(int64(getRequestCount(s.techTemplates)) * s.target.Count())
+		s.opts.Progress.AddToTotal(utils.SaturatingMulInt64(int64(getRequestCount(s.techTemplates)), s.target.Count()))
 	}
 	// setup host concurrency
 	// syncutil.New rejects a size below 1, so a -bs below 1 scans one host at a time.
@@ -169,7 +171,7 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 	// create combined final tags
 	finalTags := []string{}
 	for _, tags := range append(tagsFromWappalyzer, tagsFromDetectTemplates...) {
-		if stringsutil.EqualFoldAny(tags, "tech", "waf", "favicon") {
+		if stringsutil.EqualFoldAny(tags, "tech", "waf", "favicon", "detect") {
 			continue
 		}
 		finalTags = append(finalTags, tags)
@@ -298,31 +300,7 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 					// match found
 					// find unique tags
 					m.Lock()
-					for _, v := range event.Results {
-						if v.MatcherName != "" {
-							tags[v.MatcherName] = struct{}{}
-						}
-						for _, tag := range v.Info.Tags.ToSlice() {
-							// we shouldn't add all tags since tags also contain protocol type tags
-							// and are not just limited to products or technologies
-							// ex:   tags: js,mssql,detect,network
-
-							// A good trick for this is check if tag is present in template-id
-							if !strings.Contains(template.ID, tag) && !strings.Contains(strings.ToLower(template.Info.Name), tag) {
-								// unlikely this is relevant
-								continue
-							}
-							if _, ok := tags[tag]; !ok {
-								tags[tag] = struct{}{}
-							}
-							// matcher names are also relevant in tech detection templates (ex: tech-detect)
-							for k := range event.OperatorsResult.Matches {
-								if _, ok := tags[k]; !ok {
-									tags[k] = struct{}{}
-								}
-							}
-						}
-					}
+					collectTags(event, template, tags)
 					m.Unlock()
 					_ = counter.Add(1)
 
@@ -340,6 +318,128 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 	}
 	sg.Wait()
 	return mapsutil.GetKeys(tags), int(counter.Load())
+}
+
+// tagNamesTemplate reports whether tag is one of the words the template's id or
+// name is built from. A substring test is not enough: the tag "go" is a substring
+// of "django-detect", so a Django target was handed every Go template too. The
+// tag has to match whole words, and a multi-word tag has to match consecutive
+// ones, so "apache tomcat" still names "apache-tomcat-detect".
+func tagNamesTemplate(id, name, tag string) bool {
+	tagWords := splitWords(tag)
+	if len(tagWords) == 0 {
+		return false
+	}
+	for _, source := range []string{id, name} {
+		words := splitWords(source)
+		for i := 0; i+len(tagWords) <= len(words); i++ {
+			if slices.EqualFunc(words[i:i+len(tagWords)], tagWords, wordNamesTag) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wordNamesTag reports whether a template word carries the tag word: equal to
+// it, or starting with it when the rest is only digits (apache2) or the tag word
+// is long enough to be a product (springboot, monstracms) rather than a short
+// string found inside another word (go in gotosocial, ai in openai).
+func wordNamesTag(word, tagWord string) bool {
+	if word == tagWord {
+		return true
+	}
+	rest, ok := strings.CutPrefix(word, tagWord)
+	if !ok {
+		return false
+	}
+	if strings.Trim(rest, "0123456789") == "" {
+		return true
+	}
+	letters := 0
+	for _, r := range tagWord {
+		if r >= 'a' && r <= 'z' {
+			letters++
+		}
+	}
+	return letters >= 5
+}
+
+// splitWords lowercases s and splits it into its alphanumeric words.
+func splitWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+}
+
+// roleTags name a template's role or protocol rather than the product it
+// detects. They say nothing about the target, so they never select templates.
+var roleTags = map[string]struct{}{
+	"tech": {}, "waf": {}, "favicon": {}, "detect": {},
+}
+
+// collectTags records what one detection template matched on a target: every
+// matcher name it reported, and the tags that name the product the template is
+// for.
+//
+// A tech template reports the product it found as a matcher name, so the names
+// are collected for every match. The tags need the filter below: a template
+// carries protocol and severity tags too (js, detect, network), and those say
+// nothing about the target.
+func collectTags(event *output.InternalWrappedEvent, template *templates.Template, tags map[string]struct{}) {
+	if event == nil || event.OperatorsResult == nil {
+		return
+	}
+	// A partial operator result keeps the names of the matchers that matched
+	// before another one failed, and a synthetic failure event carries a result
+	// of its own, so only a detection that succeeded selects templates.
+	if !event.OperatorsResult.Matched {
+		return
+	}
+	for name := range event.OperatorsResult.Matches {
+		if name != "" {
+			tags[name] = struct{}{}
+		}
+	}
+	if template == nil {
+		return
+	}
+	for _, result := range event.Results {
+		if result == nil {
+			continue
+		}
+		// The operator result holds the names of one block only, and a template
+		// that matches in several blocks reports one result per block.
+		if result.MatcherName != "" {
+			tags[result.MatcherName] = struct{}{}
+		}
+		// A clustered detection reports the cluster wrapper as the template, so
+		// the id and name have to come from the result: the wrapper is named
+		// "cluster-" and has no name, and neither carries the product.
+		id, name := template.ID, template.Info.Name
+		if result.TemplateID != "" {
+			id = result.TemplateID
+		}
+		if result.Info.Name != "" {
+			name = result.Info.Name
+		}
+		// a tag is kept when the template's own id or name carries it, which is
+		// the product the template is written for
+		for _, tag := range result.Info.Tags.ToSlice() {
+			if _, role := roleTags[strings.ToLower(tag)]; role {
+				// a role tag names what the template does, not what it found
+				continue
+			}
+			// the word match only narrows what the substring test picks
+			if !strings.Contains(id, tag) && !strings.Contains(strings.ToLower(name), tag) {
+				continue
+			}
+			if !tagNamesTemplate(id, name, tag) {
+				continue
+			}
+			tags[tag] = struct{}{}
+		}
+	}
 }
 
 // normalizeAppName normalizes app name
