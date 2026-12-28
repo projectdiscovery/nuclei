@@ -29,7 +29,10 @@ func TestUploadKeepsCredentialsOnTheServerHost(t *testing.T) {
 	_, otherPort, err := net.SplitHostPort(other.Listener.Addr().String())
 	require.NoError(t, err)
 
+	var originKey, originTeam atomic.Value
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originKey.Store(r.Header.Get(pdcpauth.ApiKeyHeaderName))
+		originTeam.Store(r.Header.Get(teamIDHeader))
 		// example.com is in the httptest certificate, so only the redirect
 		// policy decides what the other server receives
 		http.Redirect(w, r, "https://example.com:"+otherPort+r.URL.RequestURI(), http.StatusTemporaryRedirect)
@@ -57,6 +60,8 @@ func TestUploadKeepsCredentialsOnTheServerHost(t *testing.T) {
 	}
 
 	require.NoError(t, u.upload([]byte("{}\n")))
+	require.Equal(t, "test-key", originKey.Load(), "the server host must receive the API key")
+	require.Equal(t, "test-team", originTeam.Load(), "the server host must receive the team id")
 	require.NotNil(t, otherKey.Load(), "the redirect should reach the other host")
 	require.Empty(t, otherKey.Load(), "the other host must not receive the API key")
 	require.Empty(t, otherTeam.Load(), "the other host must not receive the team id")
