@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -316,4 +317,34 @@ func TestIsProtocolTagDropsTheProtocolAlias(t *testing.T) {
 	require.False(t, isProtocolTag("network", "javascript"))
 	require.False(t, isProtocolTag("acme", "tcp"), "a product tag is kept")
 	require.False(t, isProtocolTag("network", ""), "a template with no protocol keeps its tags")
+}
+
+// Execute sets Matched from the matchers alone, so a detection with extractors
+// and no matchers that extracted something reports Matched false. Its result
+// is the hit, while a failed matcher block with extracted values counts for
+// nothing.
+func TestCollectTagsKeepsAnExtractorOnlyDetection(t *testing.T) {
+	info := model.Info{Name: "WordPress Passive Detection", Tags: stringslice.StringSlice{Value: []string{"wordpress", "tech"}}}
+	template := &templates.Template{ID: "wordpress-passive-detection", Info: info}
+	cases := []struct {
+		name string
+		ops  *operators.Operators
+		want bool
+	}{
+		{"extractors only", &operators.Operators{}, true},
+		{"failed matcher block", &operators.Operators{Matchers: []*matchers.Matcher{{}}}, false},
+	}
+	for _, c := range cases {
+		event := &output.InternalWrappedEvent{
+			Results:         []*output.ResultEvent{{Info: info}},
+			OperatorsResult: &operators.Result{Matched: false, Extracted: true, Operators: c.ops},
+		}
+		tags := map[string]struct{}{}
+		collectTags(event, template, tags)
+		if c.want {
+			require.Contains(t, tags, "wordpress", c.name)
+		} else {
+			require.Empty(t, tags, c.name)
+		}
+	}
 }

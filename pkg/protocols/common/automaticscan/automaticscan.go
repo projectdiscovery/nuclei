@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
 	"github.com/projectdiscovery/nuclei/v3/pkg/core"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -408,6 +409,13 @@ func isProtocolTag(tag, protocol string) bool {
 	return false
 }
 
+// extractedWithoutMatchers reports whether the result comes from operators that
+// have extractors only and extracted something: Execute sets Matched from the
+// matchers alone, so such a detection reports Matched false although it hit.
+func extractedWithoutMatchers(result *operators.Result) bool {
+	return result.Extracted && result.Operators != nil && len(result.Operators.Matchers) == 0
+}
+
 // collectTags records what one detection template matched on a target: every
 // matcher name it reported, and the tags that name the product the template is
 // for.
@@ -448,11 +456,11 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		// The operator result holds the names of one block only, and a template
 		// that matches in several blocks reports one result per block.
 		matcherName := normalizeTagName(result.MatcherName)
-		if matcherName == "" && !event.OperatorsResult.Matched {
-			// A detection that did not succeed gives no evidence that a block
-			// without a matcher name matched: a template with extractors and no
-			// matchers reports such a result for the block that failed, and its
-			// tags say nothing about the target.
+		if matcherName == "" && !event.OperatorsResult.Matched && !extractedWithoutMatchers(event.OperatorsResult) {
+			// A matcher block that did not match gives no evidence that a result
+			// without a matcher name is a hit, and its tags say nothing about the
+			// target. A template with extractors and no matchers never sets Matched,
+			// so its extracted values are the hit and its result still counts.
 			continue
 		}
 		if _, failed := failedNames[matcherName]; failed {
