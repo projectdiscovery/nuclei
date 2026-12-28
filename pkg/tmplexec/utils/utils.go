@@ -32,8 +32,13 @@ var interactshUnavailableTemplates sync.Map
 
 // interactshUnavailableCause holds the fullest error seen for the scan. The
 // first failure can carry less than a later one, and the scan reports the cause
-// once at its end, so the longest message is the one worth keeping.
-var interactshUnavailableCause atomic.Value
+// once at its end, so the longest message is the one worth keeping. Comparing
+// and replacing it is one step: two failures that both read an empty cause would
+// otherwise let the shorter message overwrite the longer one.
+var (
+	interactshUnavailableCause   atomic.Value
+	interactshUnavailableCauseMu sync.Mutex
+)
 
 // NoteInteractshUnavailable records that a request of templateID could not run
 // because the scan has no interactsh client. It never left, so the template ran
@@ -47,6 +52,8 @@ func NoteInteractshUnavailable(templateID string, err error) {
 		stats.Increment(interactshUnavailableStats)
 	}
 	message := err.Error()
+	interactshUnavailableCauseMu.Lock()
+	defer interactshUnavailableCauseMu.Unlock()
 	if current, _ := interactshUnavailableCause.Load().(string); len(message) > len(current) {
 		interactshUnavailableCause.Store(message)
 	}
@@ -66,6 +73,8 @@ func InteractshUnavailableCause() string {
 // inherit the previous one's failures.
 func ResetInteractshUnavailable() {
 	interactshUnavailableTemplates.Clear()
+	interactshUnavailableCauseMu.Lock()
+	defer interactshUnavailableCauseMu.Unlock()
 	interactshUnavailableCause.Store("")
 	stats.Reset(interactshUnavailableStats)
 }

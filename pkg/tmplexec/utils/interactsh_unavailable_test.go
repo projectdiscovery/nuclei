@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -104,4 +105,34 @@ func TestResetInteractshUnavailableClearsTheReport(t *testing.T) {
 	// the same template counts again in the new scan: the report is per scan
 	LogRequestError(ctx, "oast-template", interactshUnavailableError())
 	require.Equal(t, int64(1), stats.GetValue(interactshStatKey))
+}
+
+// TestNoteInteractshUnavailableKeepsTheFullestCauseUnderConcurrency covers the
+// compare-and-replace: two failures that both read an empty cause must not let
+// the shorter message overwrite the longer one.
+func TestNoteInteractshUnavailableKeepsTheFullestCauseUnderConcurrency(t *testing.T) {
+	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
+
+	full := interactshUnavailableError()
+	bare := fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized)
+	require.Greater(t, len(full.Error()), len(bare.Error()), "the fixture needs a fuller and a shorter message")
+
+	for i := 0; i < 200; i++ {
+		ResetInteractshUnavailable()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			NoteInteractshUnavailable("fuller", full)
+		}()
+		go func() {
+			defer wg.Done()
+			NoteInteractshUnavailable("shorter", bare)
+		}()
+		wg.Wait()
+
+		require.Equal(t, full.Error(), InteractshUnavailableCause(),
+			"run %d kept the shorter message", i+1)
+	}
 }

@@ -50,6 +50,10 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			}
 			req := f.allProtocols[opts.protoName][index]
 			err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
+			// a flow template does not go through LogRequestError, and the loop
+			// that runs every block of a protocol is the common case: without
+			// this, a template using http() reports nothing when it could not run
+			utils.NoteInteractshUnavailable(f.options.TemplateID, err)
 			if errors.Is(err, utils.ErrNoInput) {
 				// this block has nothing to send for this target; the requests
 				// after it still run, and the scan still records the block it
