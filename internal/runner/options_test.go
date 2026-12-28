@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/nuclei/v3/pkg/installer"
@@ -106,6 +107,27 @@ func TestValidateOptionsIPVersionPreference(t *testing.T) {
 	require.ErrorContains(t, ValidateOptions(&types.Options{IPVersion: goflags.StringSlice{"7"}}), "unsupported ip version")
 }
 
+// TestValidateOptionsRateLimit checks the rate limit values. 0 means unlimited
+// and stays accepted; a negative count or window cannot mean anything and is
+// refused here, because the limiter turns a negative count into a huge unsigned
+// limit and panics on a negative window.
+func TestValidateOptionsRateLimit(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 150, RateLimitDuration: time.Second}))
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 0, RateLimitDuration: 0}))
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimit: -1}), "-rate-limit cannot be negative")
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimitDuration: -time.Second}), "-rate-limit-duration cannot be negative")
+	require.ErrorContains(t, ValidateOptions(&types.Options{RateLimitMinute: -1}), "-rate-limit-minute cannot be negative")
+}
+
+// TestValidateOptionsTimeout checks the request timeout: a negative value reaches
+// the HTTP client as no timeout at all, so it is refused. 0 stays accepted: it is
+// not "no timeout", it is the value that leaves each protocol to its own bound.
+func TestValidateOptionsTimeout(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{Timeout: 10}))
+	require.NoError(t, ValidateOptions(&types.Options{Timeout: 0}))
+	require.ErrorContains(t, ValidateOptions(&types.Options{Timeout: -1}), "-timeout cannot be negative")
+}
+
 func TestValidateOptionsAutoTech(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{AutoTech: true}))
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, AutomaticScan: true}), "-automatic-scan")
@@ -167,6 +189,38 @@ func TestValidateOptionsInteractshFeed(t *testing.T) {
 	// Server flags alone are untouched by feed validation.
 	require.NoError(t, ValidateOptions(&types.Options{InteractshURL: "https://oast.example", InteractshToken: "token"}))
 	require.NoError(t, ValidateOptions(&types.Options{NoInteractsh: true}))
+}
+
+// TestLoadReportingOptionsRejectsAnUnknownKey guards a misspelled key in a
+// reporting config: it used to be dropped, so the exporter the user meant to
+// configure was never set up and nothing said so.
+func TestLoadReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	_, err := LoadReportingOptionsFromBytes([]byte("markdow:\n  directory: out\n"))
+	require.ErrorContains(t, err, "markdow")
+
+	options, err := LoadReportingOptionsFromBytes([]byte("markdown:\n  directory: out\n"))
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
+}
+
+// TestCreateReportingOptionsRejectsAnUnknownKey guards the CLI path, which decodes
+// the file in createReportingOptions rather than through
+// LoadReportingOptionsFromBytes: a regression there would bring back #9233 with
+// every other test green.
+func TestCreateReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("markdow:\n  directory: out\n"), 0o600))
+
+	_, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.ErrorContains(t, err, "markdow")
+
+	// a known key still loads through the same call
+	require.NoError(t, os.WriteFile(path, []byte("markdown:\n  directory: out\n"), 0o600))
+	options, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
 }
 
 // TestValidateInteractshCacheOptionsRefusesNegatives guards the command-line

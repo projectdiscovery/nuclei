@@ -47,9 +47,21 @@ func (a *XSSAnalyzer) Analyze(options *analyzers.Options) (bool, string, error) 
 		return false, "", err
 	}
 
-	ctx, err := AnalyzeReflectionContext(body, payload)
+	// The payload is sent as generated, but the response reflects the value
+	// the target decoded from it.
+	marker := gr.DecodedValue
+	if marker == "" {
+		marker = payload
+	}
+	ctx, err := AnalyzeReflectionContext(body, marker)
 	if err != nil {
 		return false, "", err
+	}
+	if ctx == ContextUnknown && marker != payload {
+		ctx, err = AnalyzeReflectionContext(body, payload)
+		if err != nil {
+			return false, "", err
+		}
 	}
 	if ctx == ContextUnknown {
 		return false, "", nil

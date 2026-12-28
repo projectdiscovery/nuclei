@@ -93,6 +93,13 @@ func ScriptError(recovered any) error {
 			}
 			return &scriptError{text: text, exception: r, cause: unwrapped}
 		}
+		if val := r.Value(); val != nil {
+			text, raised := renderText(val.String, unreadableErrorText)
+			if interrupted, ok := raised.(*goja.InterruptedError); ok {
+				return interrupted
+			}
+			return &scriptError{text: text, exception: r}
+		}
 		text, raised := renderText(r.Error, unreadableErrorText)
 		if interrupted, ok := raised.(*goja.InterruptedError); ok {
 			return interrupted

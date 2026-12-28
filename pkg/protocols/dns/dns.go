@@ -42,7 +42,8 @@ type Request struct {
 	// description: |
 	//   Class is the class of the DNS request.
 	//
-	//   Usually it's enough to just leave it as INET.
+	//   Usually it's enough to just leave it as INET. The first four classes can
+	//   also be written with their two-letter mnemonic: IN, CS, CH and HS.
 	// values:
 	//   - "inet"
 	//   - "csnet"
@@ -50,7 +51,15 @@ type Request struct {
 	//   - "hesiod"
 	//   - "none"
 	//   - "any"
-	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any"`
+	//   - "IN"
+	//   - "CS"
+	//   - "CH"
+	//   - "HS"
+	//   - "in"
+	//   - "cs"
+	//   - "ch"
+	//   - "hs"
+	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any,enum=IN,enum=CS,enum=CH,enum=HS,enum=in,enum=cs,enum=ch,enum=hs"`
 	// description: |
 	//   Retries is the number of retries for the DNS request
 	// examples:
@@ -383,19 +392,24 @@ func questionTypeToInt(questionType string) uint16 {
 	return question
 }
 
-// classToInt converts a dns class name to its internal representation
+// classToInt converts a dns class name to its internal representation.
+//
+// A class is written either with the long label the template schema documents
+// (inet, csnet, chaos, hesiod, none, any) or with the two-letter mnemonic the
+// RFCs and the DNS libraries use (IN, CS, CH, HS, NONE, ANY), so both spellings
+// reach the query. An omitted class is IN.
 func classToInt(class string) uint16 {
 	class = strings.TrimSpace(strings.ToUpper(class))
 	result := dns.ClassINET
 
 	switch class {
-	case "INET":
+	case "", "IN", "INET":
 		result = dns.ClassINET
-	case "CSNET":
+	case "CS", "CSNET":
 		result = dns.ClassCSNET
-	case "CHAOS":
+	case "CH", "CHAOS":
 		result = dns.ClassCHAOS
-	case "HESIOD":
+	case "HS", "HESIOD":
 		result = dns.ClassHESIOD
 	case "NONE":
 		result = dns.ClassNONE

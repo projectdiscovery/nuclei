@@ -49,7 +49,7 @@ func (c *DiskCatalog) ResolvePath(templateName, second string) (string, error) {
 		return potentialPath, nil
 	}
 
-	return "", fmt.Errorf("no such path found: %s", templateName)
+	return "", fmt.Errorf("%w: %s", ErrNoSuchPath, templateName)
 }
 
 var errNoValidCombination = errors.New("no valid combination found")
