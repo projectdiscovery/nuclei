@@ -84,7 +84,11 @@ var engineErrors = []engineError{
 	{"MongoDB", regexp.MustCompile(`(?i)\bBSON(Type|Object)?Error\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Cast to ObjectId failed for value`)},
 	{"MongoDB", regexp.MustCompile(`(?i)unknown (top level )?operator: \$`)},
-	{"MongoDB", regexp.MustCompile(`(?i)com\.mongodb\.Mongo(Command|Query)Exception`)},
+	// The Java command and query exceptions also carry validation, timeout and
+	// authorization failures, so they count only with a parse error code
+	// (BadValue, FailedToParse, JSInterpreterFailure, invalid regex) or a syntax
+	// or regular expression message.
+	{"MongoDB", regexp.MustCompile(`(?is)com\.mongodb\.Mongo(Command|Query)Exception.{0,400}?(error( code)? (2|9|139|51091)\b|SyntaxError|Regular expression is invalid)`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Unrecognized field .* in \$`)},
 	{"CouchDB", regexp.MustCompile(`(?i)\bquery_parse_error\b`)},
 	{"CouchDB", regexp.MustCompile(`(?i)invalid UTF-8 JSON`)},

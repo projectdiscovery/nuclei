@@ -126,6 +126,33 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
+			name:   "mongo java command exception for a failed to parse query",
+			body:   `com.mongodb.MongoCommandException: Command failed with error 9 (FailedToParse): 'unknown operator'`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo java command exception with a syntax error",
+			body:   `com.mongodb.MongoCommandException: Command failed with error 139 (JSInterpreterFailure): 'SyntaxError: unterminated string literal'`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name: "a java command exception for a document validation failure",
+			body: `com.mongodb.MongoCommandException: Command failed with error 121 (DocumentValidationFailure): 'Document failed validation'`,
+			hit:  false,
+		},
+		{
+			name: "a java command exception for a timeout",
+			body: `com.mongodb.MongoCommandException: Command failed with error 50 (MaxTimeMSExpired): 'operation exceeded time limit'`,
+			hit:  false,
+		},
+		{
+			name: "a java query exception for an unrelated failure",
+			body: `com.mongodb.MongoQueryException: Query failed with error code 13 and error message 'not authorized on app to execute command'`,
+			hit:  false,
+		},
+		{
 			name:   "an elasticsearch parse error that echoes E11000 from the input",
 			body:   `{"error":{"type":"parsing_exception","reason":"E11000'"}}`,
 			engine: "Elasticsearch",
