@@ -132,6 +132,23 @@ func newDastApp() *httptest.Server {
 		_, _ = fmt.Fprint(w, "<stockCheck><productId>1</productId></stockCheck>")
 	})
 
+	// XXE in a cookie value: the same document as the query route, read from a
+	// cookie the endpoint parses as XML. A cookie value is form-encoded, so a
+	// document written as it stands is split at the ampersand of the entity
+	// reference and the endpoint never sees a whole document.
+	mux.HandleFunc("/xxe-cookie", func(w http.ResponseWriter, r *http.Request) {
+		// a real endpoint decodes the cookie before it parses the value
+		value := ""
+		if c, err := r.Cookie("xml"); err == nil {
+			value, _ = url.QueryUnescape(c.Value)
+		}
+		if strings.Contains(value, `<!ENTITY xxe SYSTEM "file:///etc/passwd">`) && strings.Contains(value, "&xxe;") {
+			_, _ = fmt.Fprint(w, "<stockCheck><productId>root:x:0:0:root:/root:/bin/bash</productId></stockCheck>")
+			return
+		}
+		_, _ = fmt.Fprint(w, "<stockCheck><productId>1</productId></stockCheck>")
+	})
+
 	// CMDi in query param
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
 		if containsCmdi(r.URL.Query().Get("q")) {
@@ -208,13 +225,13 @@ type pipelineResult struct {
 // returning whether the engine produced a finding driven by the analyzer.
 func runPipeline(t *testing.T, opts *types.Options, analyzer, part string, targetURL string, keys []string) pipelineResult {
 	t.Helper()
-	return runPipelineCtx(t, opts, analyzer, part, keys, contextargs.NewWithInput(context.Background(), targetURL))
+	return runPipelineCtx(t, opts, analyzer, part, keys, nil, contextargs.NewWithInput(context.Background(), targetURL))
 }
 
 // runPipelineCtx is the shared core: it accepts a fully built input context
 // (URL-based or ReqResp-based, e.g. from a katana crawl) and runs the real
 // fuzzing+analyzer template against it.
-func runPipelineCtx(t *testing.T, opts *types.Options, analyzer, part string, keys []string, ctxArgs *contextargs.Context) pipelineResult {
+func runPipelineCtx(t *testing.T, opts *types.Options, analyzer, part string, keys []string, headers map[string]string, ctxArgs *contextargs.Context) pipelineResult {
 	t.Helper()
 
 	templateID := "dast-" + analyzer + "-" + part
@@ -231,6 +248,7 @@ func runPipelineCtx(t *testing.T, opts *types.Options, analyzer, part string, ke
 		ID:      templateID,
 		Method:  nucleihttp.HTTPMethodTypeHolder{MethodType: nucleihttp.HTTPGet},
 		Path:    []string{"{{BaseURL}}"},
+		Headers: headers,
 		Fuzzing: []*fuzz.Rule{rule},
 		Analyzer: &analyzers.AnalyzerTemplate{
 			Name: analyzer,
@@ -307,6 +325,26 @@ func TestDastPipeline_AllAnalyzers_E2E(t *testing.T) {
 			require.NotEmpty(t, res.analyzerDetails, "analyzer_details must be populated for %s", tc.analyzer)
 		})
 	}
+}
+
+// TestDastPipeline_XXE_Cookie_E2E covers the cookie position, which the table
+// above cannot express because a cookie has to exist on the request before the
+// fuzzer has a value to replace. A cookie value is form-encoded, so the document
+// has to be escaped before it is written or the endpoint splits it at the
+// ampersand of the entity reference and never parses a whole document.
+func TestDastPipeline_XXE_Cookie_E2E(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	app := newDastApp()
+	defer app.Close()
+
+	headers := map[string]string{"Cookie": "xml=seed"}
+	res := runPipelineCtx(t, options, "xxe", "cookie", []string{"xml"}, headers,
+		contextargs.NewWithInput(context.Background(), app.URL+"/xxe-cookie"))
+	require.True(t, res.analyzerFlag, "the xxe analyzer must flag a document that arrived whole in a cookie")
+	require.True(t, res.matched, "the dsl matcher (analyzer == true) must produce a finding")
+	require.NotEmpty(t, res.analyzerDetails)
 }
 
 // TestDastPipeline_NoFalsePositive_E2E proves the full pipeline does not raise a
