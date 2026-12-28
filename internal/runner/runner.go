@@ -495,6 +495,10 @@ func New(options *types.Options) (*Runner, error) {
 			return nil, errors.Wrap(err, "could not create interactsh client")
 		}
 		runner.Logger.Error().Msgf("Could not create interactsh client: %s", err)
+		// gologger.Print rather than the runner's logger: that one is capped at
+		// info by default, so this line was invisible and a scan whose OAST
+		// server cannot be reached looked like a scan that found nothing.
+		gologger.Print().Msgf("[%v] Could not create interactsh client for %s: %s; templates that need an interaction URL cannot run", runner.colorizer.BrightYellow("WRN"), opts.ServerURL, err)
 	} else {
 		runner.interactsh = interactshClient
 	}
@@ -1203,6 +1207,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	stats.Display(templates.TemplateSyntaxWarningStats)
 	stats.Display(templates.TemplateSyntaxErrorStats)
 	stats.Display(templates.TemplateRuntimeWarningStats)
+	stats.Display(templates.InteractshUnavailableStats)
 
 	tmplCount := len(store.Templates())
 	workflowCount := len(store.Workflows())

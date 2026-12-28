@@ -10,6 +10,9 @@ const (
 	SkippedUnverifiedJavascriptTemplateStats = "skipped-unverified-javascript-templates"
 	SkippedUnverifiedTemplateStats           = "skipped-unverified-templates"
 	SkippedWorkflowStepStats                 = "skipped-workflow-steps"
+	// InteractshUnavailableStats counts requests that could not run because the
+	// scan had no interactsh client, so their templates never sent anything.
+	InteractshUnavailableStats = "interactsh-unavailable-requests"
 
 	ExcludedCodeTemplateStats           = "excluded-code-templates"
 	ExcludedDASTTemplateStats           = "excluded-dast-templates"

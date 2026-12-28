@@ -9,10 +9,27 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	commoninteractsh "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
+
+// interactshUnavailableStats counts requests that could not run because the scan
+// had no interactsh client. The key matches templates.InteractshUnavailableStats,
+// which carries the description shown in the summary; templates cannot be
+// imported here, it reaches this package through tmplexec and would cycle.
+const interactshUnavailableStats = "interactsh-unavailable-requests"
+
+// countInteractshUnavailable counts a request that could not get an interaction
+// URL: it never left, so its template ran less than it was asked to. Without
+// the count a scan with an unreachable OAST server reads as "no results found".
+func countInteractshUnavailable(err error) {
+	if errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized) {
+		stats.Increment(interactshUnavailableStats)
+	}
+}
 
 // FillPreviousEvent is a helper function to get the previous event from the event
 // without leading to duplicate prefixes
@@ -62,6 +79,8 @@ func LogRequestError(ctx *scan.ScanContext, templateID string, err error) {
 	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		return
 	}
+
+	countInteractshUnavailable(err)
 
 	gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n",
 		templateID, ctx.Input.MetaInput.PrettyPrint(), err)
