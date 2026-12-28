@@ -93,6 +93,43 @@ func TestExecuteExtractorsRecordValues(t *testing.T) {
 	require.Equal(t, []string{"abc"}, result.OutputExtracts)
 }
 
+// TestExecuteDeduplicatesOutputExtractsAcrossExtractors covers the set that
+// keeps OutputExtracts free of duplicates: two extractors that yield the same
+// value list it once. Without a persisted set the second extractor appends the
+// value again, so this is the case that tells the two apart.
+func TestExecuteDeduplicatesOutputExtractsAcrossExtractors(t *testing.T) {
+	operators := &Operators{
+		Matchers: []*matchers.Matcher{{
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"admin"},
+			Part:  "body",
+		}},
+		Extractors: []*extractors.Extractor{
+			{
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Regex:      []string{"token=([a-z]+)"},
+				RegexGroup: 1,
+				Name:       "token",
+			},
+			{
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Regex:      []string{"value=([a-z]+)"},
+				RegexGroup: 1,
+				Name:       "value",
+			},
+		},
+	}
+	require.NoError(t, operators.Compile())
+
+	data := map[string]interface{}{"body": "admin token=abc value=abc"}
+	result, ok := operators.Execute(data, wordMatch, regexExtract, false)
+	require.True(t, ok)
+	require.Equal(t, []string{"abc"}, result.Extracts["token"])
+	require.Equal(t, []string{"abc"}, result.Extracts["value"])
+	require.Equal(t, []string{"abc"}, result.OutputExtracts,
+		"two extractors yielding the same value have to list it once")
+}
+
 // A Result merged into a zero Result must not panic on the nil maps, and the
 // merge must carry every value over.
 func TestMergeIntoZeroResult(t *testing.T) {
