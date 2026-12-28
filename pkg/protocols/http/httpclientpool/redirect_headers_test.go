@@ -73,7 +73,10 @@ func TestStripRedirectSensitiveHeadersCaseVariantsAndHost(t *testing.T) {
 	require.Empty(t, destReq.Header["x-custom"], "marked header names match regardless of casing") //nolint:staticcheck // test intentionally uses a noncanonical key
 }
 
-func TestStripRedirectSensitiveHeadersUsesTheInitialRequestHost(t *testing.T) {
+func TestStripRedirectSensitiveHeadersTrustsOnlyTheURLHost(t *testing.T) {
+	// A Host header a template sets is attacker-controlled in the sense that the
+	// target can reflect it into an absolute Location. It must not define the
+	// origin whose credentials may follow.
 	initialReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1/start", nil)
 	require.NoError(t, err)
 	initialReq.Host = "localhost"
@@ -84,42 +87,92 @@ func TestStripRedirectSensitiveHeadersUsesTheInitialRequestHost(t *testing.T) {
 
 	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
 
-	require.Equal(t, "secret", destReq.Header.Get("X-API-Key"), "a custom Host on the initial request defines the host whose credentials may follow")
+	require.Empty(t, destReq.Header.Get("X-API-Key"), "a template Host header is not a trusted origin")
+
+	// A Host the user set with -H is marked, and is the origin the user asked for.
+	initialReq, err = http.NewRequest(http.MethodGet, "http://127.0.0.1/start", nil)
+	require.NoError(t, err)
+	initialReq.Host = "localhost"
+	destReq, err = http.NewRequest(http.MethodGet, "http://localhost/next", nil)
+	require.NoError(t, err)
+	destReq = destReq.WithContext(WithRedirectSensitiveHeaders(context.Background(), map[string]struct{}{
+		"x-api-key": {},
+		"host":      {},
+	}))
+	destReq.Header.Set("X-API-Key", "secret")
+
+	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
+
+	require.Equal(t, "secret", destReq.Header.Get("X-API-Key"), "a marked -H Host is the origin the user asked for")
+}
+
+func TestStripRedirectSensitiveHeadersRelativeRedirectUnderHostOverride(t *testing.T) {
+	// A relative Location keeps the URL host, so a Host override must not turn
+	// the redirect into a cross-host one.
+	initialReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/start", nil)
+	require.NoError(t, err)
+	initialReq.Host = "app.example"
+	destReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/next", nil)
+	require.NoError(t, err)
+	destReq = destReq.WithContext(WithRedirectSensitiveHeaders(context.Background(), map[string]struct{}{
+		"x-api-key": {},
+		"host":      {},
+	}))
+	destReq.Header.Set("X-API-Key", "secret")
+
+	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
+
+	require.Equal(t, "secret", destReq.Header.Get("X-API-Key"), "a relative redirect stays on the same host")
 }
 
 func TestRedirectKeepsCredentialsForAnAuthorizedHost(t *testing.T) {
 	var received atomic.Value
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received.Store(r.Header.Get("X-Secret-Key"))
 		_, _ = io.WriteString(w, "ok")
 	}))
-	target.Listener = listener
-	target.Start()
 	defer target.Close()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusFound)
+		http.Redirect(w, r, "http://target.test/landed", http.StatusFound)
 	}))
 	defer origin.Close()
 
+	// Distinct logical hostnames, so the redirect is cross-host and the
+	// destination credential is re-applied from the secret's domains list rather
+	// than surviving by accident.
+	originAddr := origin.Listener.Addr().String()
+	targetAddr := target.Listener.Addr().String()
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		switch host {
+		case "origin.test":
+			return (&net.Dialer{}).DialContext(ctx, network, originAddr)
+		case "target.test":
+			return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+
 	secretFile := filepath.Join(t.TempDir(), "secrets.yaml")
-	secret := "static:\n  - type: Header\n    domains:\n      - " + target.Listener.Addr().String() + "\n    headers:\n      - key: X-Secret-Key\n        value: from-secret\n"
+	secret := "static:\n  - type: Header\n    domains:\n      - target.test\n    headers:\n      - key: X-Secret-Key\n        value: from-secret\n"
 	require.NoError(t, os.WriteFile(secretFile, []byte(secret), 0o600))
 	provider, err := authprovider.NewFileAuthProvider(secretFile, nil)
 	require.NoError(t, err)
 
-	req, err := http.NewRequest(http.MethodGet, origin.URL, nil)
+	req, err := http.NewRequest(http.MethodGet, "http://origin.test/start", nil)
 	require.NoError(t, err)
 	ctx := WithRedirectSensitiveHeaders(context.Background(), map[string]struct{}{"x-secret-key": {}})
 	req = req.WithContext(WithRedirectAuthProvider(ctx, provider))
 	req.Header.Set("X-Secret-Key", "from-secret")
-	client := &http.Client{CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
+	client := &http.Client{Transport: transport, CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, "from-secret", received.Load(), "the redirect host is named in the same secret's domains list")
+	require.Equal(t, "from-secret", received.Load(), "the redirect host is named in the same secret's domains list, so the credential is re-applied after the strip")
 }
 
 func TestRedirectSensitiveHeadersInHTTPClient(t *testing.T) {

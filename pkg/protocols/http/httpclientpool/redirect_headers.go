@@ -54,10 +54,10 @@ func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	if len(marked) == 0 {
 		return
 	}
-	initialHost := via[0].Host
-	if initialHost == "" {
-		initialHost = via[0].URL.Host
-	}
+	// The trusted origin is the host the request was actually sent to. A Host
+	// header a template sets is not it: a target can reflect that value into an
+	// absolute Location and would then be handed the -H and secrets-file headers.
+	initialHost := via[0].URL.Host
 	initialHostname := initialHost
 	if host, _, err := net.SplitHostPort(initialHost); err == nil {
 		initialHostname = host
@@ -67,8 +67,19 @@ func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	if isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(initialHostname)) {
 		return
 	}
-	if provider, ok := req.Context().Value(redirectAuthProviderKey{}).(authprovider.AuthProvider); ok {
-		applyRedirectAuth(req, provider)
+	// A Host the user set with -H is an origin the user asked for, so a redirect
+	// that lands on it keeps the headers too. A relative Location never needs
+	// this: it keeps the URL host and returned above.
+	if _, ok := marked["host"]; ok && via[0].Host != "" {
+		overrideHostname := via[0].Host
+		if host, _, err := net.SplitHostPort(overrideHostname); err == nil {
+			overrideHostname = host
+		} else {
+			overrideHostname = strings.TrimSuffix(strings.TrimPrefix(overrideHostname, "["), "]")
+		}
+		if isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(overrideHostname)) {
+			return
+		}
 	}
 	for name := range req.Header {
 		if _, ok := marked[strings.ToLower(name)]; ok {
@@ -77,6 +88,12 @@ func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	}
 	if _, ok := marked["host"]; ok {
 		req.Host = ""
+	}
+	// The destination's own credential is applied after the marked names are
+	// removed: a secret's header is a marked name too, so applying it first
+	// deleted what it had just set.
+	if provider, ok := req.Context().Value(redirectAuthProviderKey{}).(authprovider.AuthProvider); ok {
+		applyRedirectAuth(req, provider)
 	}
 }
 

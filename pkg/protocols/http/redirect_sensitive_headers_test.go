@@ -25,30 +25,36 @@ import (
 //
 //nolint:paralleltest // testutils.Init state is shared
 func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) {
-	listener, err := net.Listen("tcp", "0.0.0.0:0")
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(listener.Addr().String())
+	// The redirect target is the IPv6 loopback: a different hostname from the
+	// origin's 127.0.0.1, and a literal address every runner resolves without a
+	// hosts entry. 127.0.0.2 is not reachable on macOS, and localhost is not a
+	// drop-in on the Windows runner.
+	destListener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback to use as the redirect target: %v", err)
+	}
+	destAddr := destListener.Addr().String()
+	_, port, err := net.SplitHostPort(destAddr)
 	require.NoError(t, err)
 
 	var mu sync.Mutex
 	seen := http.Header{}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/go" {
-			http.Redirect(w, r, "http://127.0.0.2:"+port+"/landed", http.StatusFound)
-			return
-		}
+	dest := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seen = r.Header.Clone()
 		mu.Unlock()
 		_, _ = fmt.Fprint(w, "landed")
 	}))
-	server.Listener = listener
-	// Listen on both loopback spellings. macOS only assigns 127.0.0.1 to
-	// loopback by default, so the redirect target is 127.0.0.2 on every OS.
-	server.Start()
-	t.Cleanup(server.Close)
+	dest.Listener = destListener
+	dest.Start()
+	t.Cleanup(dest.Close)
 
-	originURL := "http://127.0.0.1:" + port
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+destAddr+"/landed", http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+
+	originURL := origin.URL
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
 	options.CustomHeaders = []string{"User-Agent: custom-agent", "X-CLI-Key: from-cli"}
@@ -59,7 +65,7 @@ func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) 
 	t.Cleanup(executerOpts.RateLimiter.Stop)
 
 	secretFile := filepath.Join(t.TempDir(), "secrets.yaml")
-	secret := fmt.Sprintf("static:\n  - type: Header\n    domains:\n      - 127.0.0.1:%s\n      - localhost:%s\n    headers:\n      - key: X-Secret-Key\n        value: from-secret\n", port, port)
+	secret := fmt.Sprintf("static:\n  - type: Header\n    domains:\n      - 127.0.0.1:%s\n      - 127.0.0.1\n    headers:\n      - key: X-Secret-Key\n        value: from-secret\n", port)
 	require.NoError(t, os.WriteFile(secretFile, []byte(secret), 0o600))
 	provider, err := authprovider.NewFileAuthProvider(secretFile, nil)
 	require.NoError(t, err)

@@ -35,7 +35,10 @@ func (g *generatedRequest) attachRedirectSensitiveHeaders() {
 	if len(g.redirectSensitiveHeaders) > 0 {
 		ctx = httpclientpool.WithRedirectSensitiveHeaders(ctx, g.redirectSensitiveHeaders)
 	}
-	if g.original != nil && g.original.options != nil && g.original.options.AuthProvider != nil {
+	// A template that opts out of the secret file keeps that opt-out on a
+	// redirect: the destination host gets no secret from the provider, even when
+	// a -H header is marked and would otherwise trigger the reapply.
+	if g.original != nil && g.original.options != nil && g.original.options.AuthProvider != nil && !g.original.SkipSecretFile {
 		ctx = httpclientpool.WithRedirectAuthProvider(ctx, g.original.options.AuthProvider)
 	}
 	g.request = g.request.WithContext(ctx)
