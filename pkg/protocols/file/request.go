@@ -92,15 +92,21 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 				return
 			}
 
-			fi, err := os.Open(filePath)
-			if err != nil {
-				gologger.Error().Msgf("%s\n", err)
-				return
+			var (
+				format archives.Format
+				stream io.Reader
+			)
+			if request.Archive {
+				fi, err := os.Open(filePath)
+				if err != nil {
+					gologger.Error().Msgf("%s\n", err)
+					return
+				}
+				defer func() {
+					_ = fi.Close()
+				}()
+				format, stream, _ = archives.Identify(input.Context(), filePath, fi)
 			}
-			defer func() {
-				_ = fi.Close()
-			}()
-			format, stream, _ := archives.Identify(input.Context(), filePath, fi)
 			switch {
 			case format != nil:
 				switch archiveInstance := format.(type) {
