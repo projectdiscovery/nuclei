@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fullstorydev/grpcurl"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -29,6 +30,8 @@ import (
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -201,8 +204,21 @@ func TestUnaryCallPropagatesErrorStatus(t *testing.T) {
 
 	_, err = invokeUnary(context.Background(), src, cc, unaryMethod, `{"responseStatus": {"code": 5, "message": "boom"}}`, nil)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "NotFound")
-	require.Contains(t, err.Error(), "boom")
+	require.Equal(t, "grpc status NotFound: boom", err.Error())
+}
+
+func TestFormatMessageResolvesWellKnownTypeInAnyMissingFromSource(t *testing.T) {
+	fds := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{
+		protodesc.ToFileDescriptorProto(anypb.File_google_protobuf_any_proto),
+	}}
+	src, err := grpcurl.DescriptorSourceFromFileDescriptorSet(fds)
+	require.NoError(t, err)
+
+	packed, err := anypb.New(wrapperspb.String("hello"))
+	require.NoError(t, err)
+	got, err := formatMessage(packed, descriptorResolver{src: src})
+	require.NoError(t, err)
+	require.Equal(t, "{\n  \"@type\": \"type.googleapis.com/google.protobuf.StringValue\",\n  \"value\": \"hello\"\n}", got)
 }
 
 func TestServerStreamingReturnsMultipleResponses(t *testing.T) {

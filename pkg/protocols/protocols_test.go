@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
@@ -183,4 +184,16 @@ func TestExecutorOptionsApplyNewEngineOptionsReplacesInteractshScope(t *testing.
 	})
 
 	require.Same(t, next, reused.InteractshScope)
+}
+
+// Every protocol copies the executor options once per execution and builds its
+// request from the copy, so a field the copy drops is silently lost for every
+// request the scan makes. CustomFastdialer is the caller's dialer: without it
+// the scan ignores the resolver, proxy and TLS settings it was handed.
+func TestCopyKeepsTheCustomFastdialer(t *testing.T) {
+	dialer := &fastdialer.Dialer{}
+	options := &ExecutorOptions{CustomFastdialer: dialer}
+
+	require.Same(t, dialer, options.Copy().CustomFastdialer,
+		"a copied executor options must keep the caller's dialer")
 }

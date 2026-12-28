@@ -6,7 +6,7 @@ deny-list:
   severity: low
 
 # GitHub contains configuration options for GitHub issue tracker
-gitHub:
+github:
   # base-url is the optional self-hosted GitHub application url
   base-url: https://localhost:8443/GitHub
   # username is the username of the GitHub user
@@ -21,7 +21,7 @@ gitHub:
   issue-label: bug
 
 # GitLab contains configuration options for GitLab issue tracker
-gitLab:
+gitlab:
   # base-url is the optional self-hosted GitLab application url
   base-url: https://localhost:8443/GitLab
   # username is the username of the GitLab user

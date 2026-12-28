@@ -434,23 +434,17 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
-	var active atomic.Int32
-	var maximum atomic.Int32
-	var served atomic.Int32
+	// The gauge is swapped per case: the capped cases probe their cap, the
+	// grouped one only has a floor to reach.
+	var gaugePtr atomic.Pointer[overlapGauge]
 	var keysMu sync.Mutex
 	keys := make(map[string]int)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		current := active.Add(1)
-		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
-		}
 		key := strings.SplitN(request.URL.RawQuery, "=", 2)[0]
 		keysMu.Lock()
 		keys[key]++
 		keysMu.Unlock()
-		time.Sleep(5 * time.Millisecond)
-		active.Add(-1)
-		served.Add(1)
-		writer.WriteHeader(http.StatusInternalServerError)
+		gaugePtr.Load().ServeHTTP(writer, request)
 	}))
 	defer server.Close()
 
@@ -471,8 +465,14 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			memguardian.DefaultMemGuardian.Warning.Store(tc.lowMemory)
-			maximum.Store(0)
-			served.Store(0)
+			var gauge *overlapGauge
+			if tc.maximumActive > 0 {
+				gauge = newOverlapCapGauge(tc.maximumActive)
+			} else {
+				gauge = newOverlapGauge(tc.minimumActive)
+			}
+			gauge.status = http.StatusInternalServerError
+			gaugePtr.Store(gauge)
 			keysMu.Lock()
 			clear(keys)
 			keysMu.Unlock()
@@ -516,13 +516,16 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 				},
 			))
 			require.Zero(t, matches.Load())
-			require.Equal(t, int32(204), served.Load())
+			require.Equal(t, int32(204), gauge.served.Load())
 			require.Equal(t, int64(204), progressCounter.sent.Load())
 			require.Zero(t, progressCounter.skipped.Load())
 			require.Zero(t, progressCounter.failed.Load())
-			require.GreaterOrEqual(t, maximum.Load(), tc.minimumActive)
+			gauge.requireReached(t, tc.minimumActive, "the "+tc.name+" run")
 			if tc.maximumActive > 0 {
-				require.LessOrEqual(t, maximum.Load(), tc.maximumActive)
+				// Equal, not just at most: a run that never overlaps anything passes a
+				// ceiling, and the cap is what says how much concurrency this case is
+				// supposed to have.
+				require.Equal(t, tc.maximumActive, gauge.maximum.Load(), "the "+tc.name+" run has to hold exactly this many requests open")
 			}
 			keysMu.Lock()
 			require.Len(t, keys, 102)

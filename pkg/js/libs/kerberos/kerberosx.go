@@ -1,17 +1,33 @@
 package kerberos
 
 import (
+	"fmt"
+	"net"
 	"strings"
 
-	"github.com/projectdiscovery/goja"
 	kclient "github.com/jcmturner/gokrb5/v8/client"
 	kconfig "github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/iana/errorcode"
 	"github.com/jcmturner/gokrb5/v8/messages"
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	ConversionUtil "github.com/projectdiscovery/utils/conversion"
 )
+
+// splitController returns the host and port of a domain controller address.
+// The address may be a host name or an IPv4 or IPv6 address, with or without a
+// port, and an IPv6 address with a port is written in brackets. Without a port
+// the Kerberos port 88 is used.
+func splitController(controller string) (host, port string) {
+	if h, p, err := net.SplitHostPort(controller); err == nil {
+		if p == "" {
+			p = "88"
+		}
+		return h, p
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(controller, "["), "]"), "88"
+}
 
 type (
 	// EnumerateUserResponse is the response from EnumerateUser
@@ -108,24 +124,23 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 	cfg := kconfig.New()
 
 	if controller != "" {
+		host, port := splitController(controller)
+		kdc := net.JoinHostPort(host, port)
+
 		// validate controller hostport
 		executionId := c.nj.ExecutionId()
-		if !protocolstate.IsHostAllowed(executionId, controller) {
+		if !protocolstate.IsHostAllowed(executionId, kdc) {
 			c.nj.Throw("domain controller address blacklisted by network policy")
 		}
 
-		tmp := strings.Split(controller, ":")
-		if len(tmp) == 1 {
-			tmp = append(tmp, "88")
-		}
 		realm := strings.ToUpper(domain)
 		cfg.LibDefaults.DefaultRealm = realm // set default realm
 		cfg.Realms = []kconfig.Realm{
 			{
 				Realm:         realm,
-				KDC:           []string{tmp[0] + ":" + tmp[1]},
-				AdminServer:   []string{tmp[0] + ":" + tmp[1]},
-				KPasswdServer: []string{tmp[0] + ":464"}, // default password server port
+				KDC:           []string{kdc},
+				AdminServer:   []string{kdc},
+				KPasswdServer: []string{net.JoinHostPort(host, "464")}, // default password server port
 			},
 		}
 		cfg.DomainRealm = make(kconfig.DomainRealm)
@@ -143,7 +158,10 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 }
 
 // NewKerberosClientFromString creates a new kerberos client from a string
-// by parsing krb5.conf
+// by parsing krb5.conf.
+//
+// Implemented as a goja-native function so the calling runtime's executionId
+// and context are captured on Client.nj.
 // @example
 // ```javascript
 // const kerberos = require('nuclei/kerberos');
@@ -153,12 +171,44 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 // dns_lookup_kdc = true
 // `);
 // ```
-func NewKerberosClientFromString(cfg string) (*Client, error) {
+func NewKerberosClientFromString(call goja.FunctionCall, runtime *goja.Runtime) goja.Value {
+	nj := utils.NewNucleiJS(runtime)
+	nj.ObjectSig = "NewKerberosClientFromString(cfg)"
+
+	cfg, ok := nj.GetArg(call.Arguments, 0).(string)
+	nj.Require(ok, "cfg must be a string")
+
 	config, err := kconfig.NewFromString(cfg)
-	if err != nil {
-		return nil, err
+	nj.HandleError(err, "failed to parse krb5 config")
+
+	for i := range config.Realms {
+		for j, kdc := range config.Realms[i].KDC {
+			if kdc == "" {
+				continue
+			}
+			host, port := splitController(kdc)
+			config.Realms[i].KDC[j] = net.JoinHostPort(host, port)
+		}
 	}
-	return &Client{Krb5Config: config}, nil
+
+	realm := config.LibDefaults.DefaultRealm
+	if realm == "" {
+		for _, r := range config.Realms {
+			if r.Realm != "" {
+				realm = r.Realm
+				break
+			}
+		}
+	}
+	c := &Client{
+		nj:         nj,
+		Krb5Config: config,
+		Realm:      realm,
+	}
+	if runtime == nil {
+		return goja.Undefined()
+	}
+	return runtime.ToValue(c)
 }
 
 // SetConfig sets additional config for the kerberos client
@@ -253,33 +303,13 @@ func (c *Client) GetServiceTicket(User, Pass, SPN string) (TGS, error) {
 
 	executionId := c.nj.ExecutionId()
 
-	if len(c.Krb5Config.Realms) > 0 {
-		// this means dc address was given
-		for _, r := range c.Krb5Config.Realms {
-			for _, kdc := range r.KDC {
-				if !protocolstate.IsHostAllowed(executionId, kdc) {
-					c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
-				}
-			}
-			for _, kpasswd := range r.KPasswdServer {
-				if !protocolstate.IsHostAllowed(executionId, kpasswd) {
-					c.nj.Throw("Kpasswd address %v blacklisted by network policy", kpasswd)
-				}
-			}
-		}
-	} else {
-		// here net.Dialer is used instead of fastdialer hence get possible addresses
-		// and check if they are allowed by network policy
-		_, kdcs, _ := c.Krb5Config.GetKDCs(c.Realm, true)
-		for _, v := range kdcs {
-			if !protocolstate.IsHostAllowed(executionId, v) {
-				c.nj.Throw("KDC address %v blacklisted by network policy", v)
-			}
-		}
+	effectiveCfg, err := c.serviceTicketConfig(executionId, c.Krb5Config.GetKDCs)
+	if err != nil {
+		return TGS{}, err
 	}
 
 	// client does not actually attempt connection it manages state here
-	client := kclient.NewWithPassword(User, c.Realm, Pass, c.Krb5Config, kclient.DisablePAFXFAST(true))
+	client := kclient.NewWithPassword(User, c.Realm, Pass, effectiveCfg, kclient.DisablePAFXFAST(true))
 	defer client.Destroy()
 
 	resp := TGS{}
@@ -305,6 +335,82 @@ func (c *Client) GetServiceTicket(User, Pass, SPN string) (TGS, error) {
 	resp.Ticket = ticket
 	resp.Hash = hashcat
 	return resp, nil
+}
+
+// serviceTicketConfig returns a per-call copy of c.Krb5Config with every KDC
+// and kpasswd address validated against the execution's network policy and
+// DNSLookupKDC disabled so gokrb5 cannot retry discovery or dial unconfigured
+// referral realms via net.DialTimeout.
+func (c *Client) serviceTicketConfig(executionId string, getKDCs func(realm string, tcp bool) (int, map[int]string, error)) (*kconfig.Config, error) {
+	effectiveCfg := *c.Krb5Config
+	effectiveCfg.Realms = make([]kconfig.Realm, len(c.Krb5Config.Realms))
+	copy(effectiveCfg.Realms, c.Krb5Config.Realms)
+
+	realmIdx := -1
+	hasStaticKDC := false
+	for i, r := range effectiveCfg.Realms {
+		if r.Realm == c.Realm {
+			realmIdx = i
+			hasStaticKDC = len(r.KDC) > 0
+		}
+		for _, kdc := range r.KDC {
+			if !protocolstate.IsHostAllowed(executionId, kdc) {
+				c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
+			}
+		}
+		for _, kpasswd := range r.KPasswdServer {
+			if !protocolstate.IsHostAllowed(executionId, kpasswd) {
+				c.nj.Throw("Kpasswd address %v blacklisted by network policy", kpasswd)
+			}
+		}
+	}
+
+	if !hasStaticKDC {
+		protos := []bool{false, true}
+		if effectiveCfg.LibDefaults.UDPPreferenceLimit == 1 {
+			protos = []bool{true}
+		}
+		seen := make(map[string]struct{})
+		var discovered []string
+		var lastErr error
+		for _, tcp := range protos {
+			_, kdcs, err := getKDCs(c.Realm, tcp)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for i := 1; i <= len(kdcs); i++ {
+				kdc := kdcs[i]
+				if kdc == "" {
+					continue
+				}
+				if !protocolstate.IsHostAllowed(executionId, kdc) {
+					c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
+				}
+				if _, dup := seen[kdc]; !dup {
+					seen[kdc] = struct{}{}
+					discovered = append(discovered, kdc)
+				}
+			}
+		}
+		if len(discovered) == 0 {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("no KDCs found for realm %s", c.Realm)
+		}
+		if realmIdx >= 0 {
+			effectiveCfg.Realms[realmIdx].KDC = discovered
+		} else {
+			effectiveCfg.Realms = append(effectiveCfg.Realms, kconfig.Realm{
+				Realm: c.Realm,
+				KDC:   discovered,
+			})
+		}
+	}
+
+	effectiveCfg.LibDefaults.DNSLookupKDC = false
+	return &effectiveCfg, nil
 }
 
 // // GetASREP returns AS-REP for a given user and password

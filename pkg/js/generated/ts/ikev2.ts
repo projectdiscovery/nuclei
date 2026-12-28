@@ -68,7 +68,7 @@ export class IKEMessage {
     
 
     /**
-    * Encode encodes the final IKE message
+    * Encode encodes the final IKE message and returns it as a Uint8Array
     * @example
     * ```javascript
     * const ikev2 = require('nuclei/ikev2');
@@ -100,7 +100,7 @@ export class IKEMessage {
  */
 export interface IKENonce {
     
-    NonceData?: Uint8Array,
+    NonceData?: number[],
 }
 
 
@@ -120,6 +120,6 @@ export interface IKENotification {
     
     NotifyMessageType?: number,
     
-    NotificationData?: Uint8Array,
+    NotificationData?: number[],
 }
 

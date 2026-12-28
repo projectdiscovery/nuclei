@@ -153,9 +153,78 @@ func (m *MapSlice) UnmarshalYAML(node *Node) error {
 
 // DecodeAndValidate is a wrapper for yaml Decode adding struct validation
 func DecodeAndValidate(r io.Reader, v interface{}) error {
-	if err := NewDecoder(r).Decode(v); err != nil {
+	return decodeAndValidate(NewDecoder(r), v)
+}
+
+// isRepeatedKeyError reports whether a decode failed because the document
+// defines the same mapping key twice, which is the one error the normalized
+// decode resolves.
+func isRepeatedKeyError(err error) bool {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		return false
+	}
+	for _, message := range typeErr.Errors {
+		if strings.Contains(message, "already defined at line") {
+			return true
+		}
+	}
+	return false
+}
+
+// DecodeAndValidateStrict is DecodeAndValidate for a file the user writes by
+// hand: a key the struct does not know is reported instead of being dropped, so
+// a misspelled option cannot leave the file silently half applied. The decoded
+// document is validated on either path.
+func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
+	// The document is decoded as it was written, so an unknown field is reported
+	// on the line the user wrote it and an alias keeps the target it names. Only a
+	// document that repeats a key is decoded again from normalized text, because
+	// yaml.v3 refuses the duplicate before KnownFields can say anything about it.
+	raw, err := io.ReadAll(r)
+	if err != nil {
 		return err
 	}
+	direct := NewDecoder(bytes.NewReader(raw))
+	direct.SetStrict(true)
+	if err := direct.Decode(v); err == nil {
+		return validateStruct(v)
+	} else if !isRepeatedKeyError(err) {
+		return err
+	}
+
+	// A repeated key is not an unknown one, and a config file that repeats one has
+	// always resolved to the last value, as the lax path does.
+	var node yaml.Node
+	if err := yaml.NewDecoder(bytes.NewReader(raw)).Decode(&node); err != nil {
+		return err
+	}
+	normalizeDupMappingKeys(&node)
+
+	var normalized bytes.Buffer
+	encoder := yaml.NewEncoder(&normalized)
+	if err := encoder.Encode(&node); err != nil {
+		return err
+	}
+	if err := encoder.Close(); err != nil {
+		return err
+	}
+
+	decoder := NewDecoder(&normalized)
+	decoder.SetStrict(true)
+	return decodeAndValidate(decoder, v)
+}
+
+func decodeAndValidate(decoder *Decoder, v interface{}) error {
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	return validateStruct(v)
+}
+
+// validateStruct runs the struct validation a strict decode applies once the
+// document has been read, whichever path read it.
+func validateStruct(v interface{}) error {
 	if validate == nil {
 		validate = validator.New()
 	}
@@ -220,7 +289,7 @@ func mappingKeyIdentity(node *yaml.Node) string {
 	if node == nil {
 		return ""
 	}
-	return string(rune(node.Kind)) + "\x00" + node.Value
+	return string(rune(node.Kind)) + "\x00" + node.Tag + "\x00" + node.Value
 }
 
 func unwrapDoc(node *yaml.Node) *yaml.Node {
