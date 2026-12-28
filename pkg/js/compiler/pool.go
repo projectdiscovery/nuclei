@@ -174,6 +174,15 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			_ = runtime.GlobalObject().Delete(exportToken)
 		},
 		finalizeResult: func(runtime *goja.Runtime, val goja.Value) (goja.Value, error) {
+			if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
+				return runtime.ToValue(buff.String()), nil
+			}
+			// Keep explicit falsy return values (false, 0, -0, NaN, 0n, "")
+			// unstringified so result.ToBoolean() stays false instead of
+			// flipping to true on strings like "false", "0", or "NaN".
+			if !val.ToBoolean() {
+				return val, nil
+			}
 			exported := val.Export()
 			if exported != nil {
 				// append last value to output
