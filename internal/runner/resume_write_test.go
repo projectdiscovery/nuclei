@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -652,4 +653,25 @@ func TestSaveResumeFileInPlaceDoesNotReportAFailedSyncAsAFailedSave(t *testing.T
 		require.NoError(t, err)
 		require.JSONEq(t, `{"resumeFrom":{"position":3}}`, string(content))
 	})
+}
+
+// A chain whose links each name the previous one twice resolves that link twice
+// at every level. The depth limit alone still allows that walk, and it runs while
+// a scan is shutting down, so the total number of links followed is bounded too.
+func TestResolvingALinkChainStopsAtTheExpansionBudget(t *testing.T) {
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf")
+	require.NoError(t, os.Mkdir(leaf, 0o755))
+	require.NoError(t, os.Symlink("leaf", filepath.Join(dir, "l0")))
+	// twenty levels stay under the depth limit and still double at every one
+	for i := 1; i < 20; i++ {
+		previous := "l" + strconv.Itoa(i-1)
+		require.NoError(t, os.Symlink(previous+"/../"+previous, filepath.Join(dir, "l"+strconv.Itoa(i))))
+	}
+
+	last := filepath.Join(dir, "l19")
+	target, err := os.Readlink(last)
+	require.NoError(t, err)
+	_, err = resolveLinkTarget(last, target)
+	require.ErrorContains(t, err, "links followed")
 }

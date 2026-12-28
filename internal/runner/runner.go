@@ -1431,6 +1431,13 @@ var writeResumeFile = func(path string, data []byte) error {
 		}
 		return nil
 	}
+	// The rename is a new directory entry, and syncing the file it names does not
+	// flush that entry: a power loss can restore the old name over a checkpoint
+	// whose bytes are already on the disk. A failed sync here is not a failed save,
+	// for the reason the in-place path gives: the checkpoint is written and
+	// readable under its own name, and only its survival of a power loss is at
+	// risk.
+	_ = syncDirectory(filepath.Dir(path))
 	return nil
 }
 
@@ -1495,11 +1502,19 @@ const maxLinkDepth = 32
 // instead picks an unrelated file in the link's directory, and the rename would
 // overwrite it. filepath.Join cannot be used for this because it cleans the
 // path before anything is resolved.
+// maxLinkExpansions bounds the links followed while resolving one checkpoint
+// path. Depth alone does not: a chain whose links each name the previous one
+// twice resolves that link twice at every level, so a depth limit still allows an
+// exponential walk over the filesystem, and this runs while a scan is shutting
+// down.
+const maxLinkExpansions = 256
+
 func resolveLinkTarget(linkPath, target string) (string, error) {
-	return resolveTarget(linkPath, target, 0)
+	budget := maxLinkExpansions
+	return resolveTarget(linkPath, target, 0, &budget)
 }
 
-func resolveTarget(linkPath, target string, depth int) (string, error) {
+func resolveTarget(linkPath, target string, depth int, budget *int) (string, error) {
 	if depth > maxLinkDepth {
 		// A loop of links, or links nested past what is worth following: where the
 		// checkpoint belongs is not knowable, so the write reports it instead of
@@ -1539,7 +1554,11 @@ func resolveTarget(linkPath, target string, depth int) (string, error) {
 				// still a link: following it keeps it, where replacing it with the
 				// checkpoint file would destroy it
 				if linkTarget, err := os.Readlink(next); err == nil {
-					resolved, err := resolveTarget(next, linkTarget, depth+1)
+					if *budget <= 0 {
+						return "", fmt.Errorf("resolve the resume checkpoint link %s: more than %d links followed, which is a chain this will not follow", linkPath, maxLinkExpansions)
+					}
+					*budget--
+					resolved, err := resolveTarget(next, linkTarget, depth+1, budget)
 					if err != nil {
 						return "", err
 					}
@@ -1693,8 +1712,17 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 	}
 	// deepest first, so a parent's entry is written after the child it names exists
 	sort.Slice(chain, func(i, j int) bool { return len(chain[i]) > len(chain[j]) })
-	for _, d := range chain {
+	for i, d := range chain {
 		if err := syncDirectory(d); err != nil {
+			// Only the copy's own directory decides whether the copy can be
+			// trusted: that is the entry naming it. An ancestor that cannot be
+			// synced, such as a mount point this user cannot open, puts nothing at
+			// risk that keeping the copy does not: the copy is still there and
+			// still readable, so the save goes on rather than throwing away the
+			// progress it holds.
+			if i > 0 {
+				continue
+			}
 			_ = os.Remove(copyPath)
 			return "", err
 		}
