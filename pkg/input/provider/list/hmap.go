@@ -784,7 +784,8 @@ func (i *ListInputProvider) excludeTargets(values []string) {
 			return nil
 		}
 		// The key is the collapsed form and the value the input as supplied, so
-		// a regex value reads the Host as written from the value.
+		// a regex value reads both readings of the Host: the collapsed one from
+		// the key and the one supplied from the value.
 		var original contextargs.MetaInput
 		if err := original.Unmarshal(string(v)); err != nil {
 			original = tmpMetaInput

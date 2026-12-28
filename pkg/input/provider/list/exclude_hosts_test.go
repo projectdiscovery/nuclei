@@ -292,3 +292,25 @@ func TestRegexExclusionMatchesHostAsWritten(t *testing.T) {
 
 	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
 }
+
+// A regex value has to match both readings of the Host. Reading only the Host as
+// supplied fixes example\.com:443 but leaves an anchored pattern that matched
+// the collapsed Host with nothing to match: \.internal$ never reaches
+// https://api.internal:443/, whose supplied Host is api.internal:443, and a
+// lowercase pattern never reaches a host written in upper case.
+func TestRegexExclusionMatchesBothHostForms(t *testing.T) {
+	anchored := newExcludeTestProvider(t, "https://api.internal:443/", "https://kept.test/")
+	anchored.excludeTargets([]string{`\.internal$`})
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(anchored),
+		"an anchored pattern still reaches a default port the key drops")
+
+	lowercase := newExcludeTestProvider(t, "https://API.internal/", "https://kept.test/")
+	lowercase.excludeTargets([]string{`\.internal$`})
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(lowercase),
+		"a lowercase pattern still reaches a host written in upper case")
+
+	otherPort := newExcludeTestProvider(t, "https://api.internal:8443/", "https://kept.test/")
+	otherPort.excludeTargets([]string{`\.internal$`})
+	require.Equal(t, []string{"https://api.internal:8443/", "https://kept.test/"}, remainingInputs(otherPort),
+		"a port that is not the default stays part of the Host, as it does on dev")
+}

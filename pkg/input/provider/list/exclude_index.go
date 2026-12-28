@@ -129,10 +129,12 @@ func (x *excludeIndex) matchInput(metaInput *contextargs.MetaInput) bool {
 // matchStored is matchInput for an entry held in the map. collapsed is the form
 // the entry is keyed by and original the input as it was supplied, which the
 // entry carries as its value. The key collapses a target: it lowercases the
-// host and drops a default port, so a regex value such as example\.com:443 has
-// to read the original Host, or it never matches https://example.com:443/path.
-// The host, the port and the pinned address keep the reading the collapsed form
-// gives them.
+// host and drops a default port. A regex value is matched against both readings
+// of the Host, the collapsed one and the one supplied, so example\.com:443
+// still matches https://example.com:443/path, while an anchored \.internal$
+// still reaches https://api.internal:443/ and a lowercase pattern still reaches
+// a host written in upper case. The host, the port and the pinned address keep
+// the reading the collapsed form gives them.
 func (x *excludeIndex) matchStored(collapsed, original *contextargs.MetaInput) bool {
 	if x == nil || x.empty() || collapsed == nil {
 		return false
@@ -145,25 +147,27 @@ func (x *excludeIndex) matchStored(collapsed, original *contextargs.MetaInput) b
 	if host == "" {
 		host = strings.ToLower(parsed.Host)
 	}
-	regexHost := parsed.Host
+	regexHosts := []string{parsed.Host}
 	if original != nil && original.Input != "" && original.Input != collapsed.Input {
-		if originalURL, err := urlutil.ParseURL(original.Input, true); err == nil {
-			regexHost = originalURL.Host
+		if originalURL, err := urlutil.ParseURL(original.Input, true); err == nil && originalURL.Host != parsed.Host {
+			regexHosts = append(regexHosts, originalURL.Host)
 		}
 	}
 
-	return x.matches(host, effectivePort(parsed), regexHost, collapsed.CustomIP)
+	return x.matches(host, effectivePort(parsed), regexHosts, collapsed.CustomIP)
 }
 
 // matches reports whether a stored input falls under the exclusions. host is
 // the input's hostname lowercased and without its trailing dot, port the port
-// the input effectively uses, hostWithPort its Host as written, which regex
-// values match against as before, and customIP the address the input is pinned
-// to, if any.
-func (x *excludeIndex) matches(host, port, hostWithPort, customIP string) bool {
+// the input effectively uses, hostWithPort both readings of its Host, which
+// regex values match against, and customIP the address the input is pinned to,
+// if any.
+func (x *excludeIndex) matches(host, port string, hostWithPort []string, customIP string) bool {
 	for _, pattern := range x.regexes {
-		if pattern.MatchString(hostWithPort) {
-			return true
+		for _, candidate := range hostWithPort {
+			if candidate != "" && pattern.MatchString(candidate) {
+				return true
+			}
 		}
 	}
 	// an excluded host covers its subdomains, so every label suffix is a
