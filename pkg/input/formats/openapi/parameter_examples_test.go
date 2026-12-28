@@ -20,7 +20,7 @@ func TestOpenAPIParameterExamples(t *testing.T) {
 		{name: "first of the examples by name", parameter: "examples: {b: {value: 2}, a: {value: 1}}, schema: {type: integer}", path: "/users/1"},
 		{name: "example without a value", parameter: "examples: {a: {externalValue: 'http://example.com/a'}, b: {value: 2}}, schema: {type: integer}", path: "/users/2"},
 		{name: "over the schema example", parameter: "example: 42, schema: {type: integer, example: 7}", path: "/users/42"},
-		{name: "under the schema default", parameter: "example: 42, schema: {type: integer, default: 7}", path: "/users/7"},
+		{name: "over the schema default", parameter: "example: 42, schema: {type: integer, default: 7}", path: "/users/42"},
 		{name: "under a variable", parameter: "example: 42, schema: {type: integer}", variables: map[string]interface{}{"id": "9"}, path: "/users/9"},
 	}
 

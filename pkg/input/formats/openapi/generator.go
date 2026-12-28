@@ -139,7 +139,9 @@ func parameterValueString(value interface{}, sep string) string {
 }
 
 // parameterExample returns the example given on the parameter itself, which
-// overrides the one of its schema (OAS 3.0.3), or nil when there is none.
+// overrides the one of its schema (OAS 3.0.3), or nil when there is none. The
+// spec gives examples no order: the first by name is taken so that every run
+// sends the same request.
 func parameterExample(value *openapi3.Parameter) interface{} {
 	if value.Example != nil {
 		return value.Example
@@ -412,10 +414,10 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		// accept override from global variables
 		if val, ok := opts.opts.Variables[value.Name]; ok {
 			paramValue = val
-		} else if value.Schema.Value.Default != nil {
-			paramValue = value.Schema.Value.Default
 		} else if example := parameterExample(value); example != nil {
 			paramValue = example
+		} else if value.Schema.Value.Default != nil {
+			paramValue = value.Schema.Value.Default
 		} else if value.Schema.Value.Example != nil {
 			paramValue = value.Schema.Value.Example
 		} else if len(value.Schema.Value.Enum) > 0 {
