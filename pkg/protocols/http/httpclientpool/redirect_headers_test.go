@@ -117,7 +117,7 @@ func TestRedirectKeepsCredentialsForAnAuthorizedHost(t *testing.T) {
 	client := &http.Client{CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
 	resp, err := client.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "from-secret", received.Load(), "the redirect host is named in the same secret's domains list")
 }
