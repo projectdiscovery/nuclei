@@ -20,6 +20,7 @@ import (
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/crlf"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/hostheader"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/lfi"
+	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/nosqli"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/redirect"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/sqli"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/ssrf"

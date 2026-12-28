@@ -1,0 +1,162 @@
+// Package nosqli implements an error-based NoSQL injection analyzer for the
+// fuzzer.
+//
+// It appends a token that breaks the syntax of a query written in a NoSQL query
+// language - a quote, a backslash, an operator object - and reports a hit when
+// the response carries an error only a query engine emits, and only after the
+// token was sent. Two requests guard the match: the original value, and the
+// original value with a harmless suffix. A page that shows an engine error
+// before any probe was sent, or shows one for a value that breaks nothing, says
+// nothing about this request.
+//
+// Detection is in-band: the evidence is read from the response. Blind and
+// out-of-band paths are not covered, and neither is a query engine that reports
+// a broken query with a status code alone.
+package nosqli
+
+import (
+	"regexp"
+	"strconv"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
+)
+
+const analyzerName = "nosqli"
+
+// Analyzer implements the analyzers.Analyzer interface for NoSQL injection.
+type Analyzer struct{}
+
+var _ analyzers.Analyzer = &Analyzer{}
+
+func init() {
+	analyzers.RegisterAnalyzer(analyzerName, &Analyzer{})
+}
+
+// Name returns the name of the analyzer.
+func (a *Analyzer) Name() string {
+	return analyzerName
+}
+
+// ApplyInitialTransformation applies the payload transformations to the data.
+func (a *Analyzer) ApplyInitialTransformation(data string, params map[string]interface{}) string {
+	return analyzers.ApplyPayloadTransformations(data)
+}
+
+// breakingPayloads are tokens that end a value early, start a new clause, or
+// put an operator where a value was expected. A query engine builds its query
+// out of the value, so one of these turns a document that parses into one that
+// does not, and the engine names what it could not parse.
+var breakingPayloads = []string{
+	"'",
+	"\"",
+	"\\",
+	"';",
+	"'\"",
+	"{\"$ne\":null}",
+	"{\"$gt\":\"\"}",
+	"{\"$where\":\"1\"}",
+	"[$ne]=1",
+	"'||'1'=='1",
+}
+
+// controlSuffix is appended to the original value for the control request. It
+// carries nothing that breaks a query, so an error it produces is about the
+// endpoint rather than about the injection.
+const controlSuffix = "zzqnosqliprobe"
+
+// engineError pairs a query engine with a pattern that matches one of its
+// error strings. Each pattern names the engine or one of its own identifiers:
+// a product name in prose is not a match, and neither is an error a web
+// framework prints for its own reasons.
+type engineError struct {
+	Engine string
+	Regex  *regexp.Regexp
+}
+
+var engineErrors = []engineError{
+	{"MongoDB", regexp.MustCompile(`(?i)\bMongo(Error|ServerError|NetworkError|ParseError|WriteError|BulkWriteError)\b`)},
+	{"MongoDB", regexp.MustCompile(`(?i)\bBSON(Type|Object)?Error\b`)},
+	{"MongoDB", regexp.MustCompile(`(?i)Cast to ObjectId failed for value`)},
+	{"MongoDB", regexp.MustCompile(`(?i)unknown (top level )?operator: \$`)},
+	{"MongoDB", regexp.MustCompile(`(?i)E11000 duplicate key error`)},
+	{"MongoDB", regexp.MustCompile(`(?i)com\.mongodb\.(Mongo|BSON)`)},
+	{"MongoDB", regexp.MustCompile(`(?i)Unrecognized field .* in \$`)},
+	{"CouchDB", regexp.MustCompile(`(?i)\bquery_parse_error\b`)},
+	{"CouchDB", regexp.MustCompile(`(?i)invalid UTF-8 JSON`)},
+	{"CouchDB", regexp.MustCompile(`(?i)\bno_usable_index\b`)},
+	{"CouchDB", regexp.MustCompile(`(?i)"reason"\s*:\s*"Selector error`)},
+	{"Elasticsearch", regexp.MustCompile(`(?i)\bsearch_phase_execution_exception\b`)},
+	{"Elasticsearch", regexp.MustCompile(`(?i)\bquery_shard_exception\b`)},
+	{"Elasticsearch", regexp.MustCompile(`(?i)\bparsing_exception\b`)},
+	{"Elasticsearch", regexp.MustCompile(`(?i)\bnot_x_content_exception\b`)},
+	{"Elasticsearch", regexp.MustCompile(`(?i)\billegal_argument_exception\b`)},
+	{"Cassandra", regexp.MustCompile(`(?i)\bInvalidRequest: line \d+`)},
+	{"Cassandra", regexp.MustCompile(`(?i)\bSyntaxException\b`)},
+	{"Cassandra", regexp.MustCompile(`(?i)com\.datastax\.driver\.exceptions`)},
+	{"Neo4j", regexp.MustCompile(`(?i)\bNeo\.ClientError\b`)},
+	{"Neo4j", regexp.MustCompile(`(?i)\bCypherSyntaxError\b`)},
+	{"Neo4j", regexp.MustCompile(`(?i)Invalid input .*: expected`)},
+	{"Redis", regexp.MustCompile(`(?i)WRONGTYPE Operation against a key`)},
+	{"Redis", regexp.MustCompile(`(?i)ERR wrong number of arguments for`)},
+	{"Redis", regexp.MustCompile(`(?i)ERR value is not an integer or out of range`)},
+}
+
+// MatchEngineError returns the engine whose error signature appears in body, if
+// any. It is exported and pure so it can be unit-tested without network access.
+func MatchEngineError(body string) (string, bool) {
+	if body == "" {
+		return "", false
+	}
+	for _, signature := range engineErrors {
+		if signature.Regex.MatchString(body) {
+			return signature.Engine, true
+		}
+	}
+	return "", false
+}
+
+// Analyze injects breaking payloads and reports an error-based NoSQL injection
+// when an engine error appears that neither the original value nor a harmless
+// value produced.
+func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
+	if options == nil || options.FuzzGenerated.Component == nil || options.HttpClient == nil {
+		return false, "", nil
+	}
+	gr := options.FuzzGenerated
+
+	defer func() {
+		_ = gr.Component.SetValue(gr.Key, gr.OriginalValue)
+	}()
+
+	// An error the page shows for the value it was given says nothing about the
+	// value that was sent: it may print its own errors, or hold one for another
+	// reason. Both controls have to be clean before a probe means anything.
+	baselineBody, err := analyzers.SendValueAndReadBody(options, gr.OriginalValue)
+	if err != nil {
+		return false, "", err
+	}
+	if _, matched := MatchEngineError(baselineBody); matched {
+		return false, "", nil
+	}
+
+	controlBody, err := analyzers.SendValueAndReadBody(options, gr.OriginalValue+controlSuffix)
+	if err != nil {
+		return false, "", err
+	}
+	if _, matched := MatchEngineError(controlBody); matched {
+		return false, "", nil
+	}
+
+	for _, payload := range breakingPayloads {
+		body, err := analyzers.SendValueAndReadBody(options, gr.OriginalValue+payload)
+		if err != nil {
+			// one probe that times out or resets must not end the analysis:
+			// another payload can still be the one the endpoint chokes on
+			continue
+		}
+		if engine, matched := MatchEngineError(body); matched {
+			return true, "nosqli: " + engine + " error triggered by payload " + strconv.Quote(payload), nil
+		}
+	}
+	return false, "", nil
+}

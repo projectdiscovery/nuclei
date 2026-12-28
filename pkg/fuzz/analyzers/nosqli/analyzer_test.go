@@ -1,0 +1,205 @@
+package nosqli
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/retryablehttp-go"
+	"github.com/stretchr/testify/require"
+)
+
+const mongoErrorBody = `{"ok":0,"errmsg":"MongoError: unknown top level operator: $ne","code":2}`
+
+func TestAnalyzerRegistered(t *testing.T) {
+	require.NotNil(t, analyzers.GetAnalyzer("nosqli"))
+	require.Equal(t, "nosqli", (&Analyzer{}).Name())
+}
+
+func TestMatchEngineError(t *testing.T) {
+	tests := []struct {
+		name   string
+		body   string
+		engine string
+		hit    bool
+	}{
+		{
+			name:   "mongo operator error",
+			body:   `MongoServerError: unknown operator: $foo`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo object id cast",
+			body:   `Cast to ObjectId failed for value "'" at path "_id"`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo java driver stack",
+			body:   `at com.mongodb.MongoCommandException: Command failed with error 2`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "couchdb parse error",
+			body:   `{"error":"bad_request","reason":"query_parse_error: invalid operator"}`,
+			engine: "CouchDB",
+			hit:    true,
+		},
+		{
+			name:   "elasticsearch parse failure",
+			body:   `{"error":{"type":"parsing_exception","reason":"no [query] registered"}}`,
+			engine: "Elasticsearch",
+			hit:    true,
+		},
+		{
+			name:   "cassandra invalid request",
+			body:   `InvalidRequest: line 1:17 no viable alternative at input 'SELECT'`,
+			engine: "Cassandra",
+			hit:    true,
+		},
+		{
+			name:   "cypher syntax error",
+			body:   `Neo.ClientError.Statement.SyntaxError: Invalid input '=': expected`,
+			engine: "Neo4j",
+			hit:    true,
+		},
+		{
+			name:   "redis wrong type",
+			body:   `WRONGTYPE Operation against a key holding the wrong kind of value`,
+			engine: "Redis",
+			hit:    true,
+		},
+		{
+			name: "a page that only mentions mongo",
+			body: `We run MongoDB behind the search box. Read the docs for the operator list.`,
+			hit:  false,
+		},
+		{
+			name: "a generic server error",
+			body: `{"error":"internal server error","status":500}`,
+			hit:  false,
+		},
+		{
+			name: "benign html",
+			body: `<html><body><h1>Results</h1><p>3 documents</p></body></html>`,
+			hit:  false,
+		},
+		{
+			name: "empty body",
+			body: ``,
+			hit:  false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, hit := MatchEngineError(test.body)
+			require.Equal(t, test.hit, hit)
+			if test.hit {
+				require.Equal(t, test.engine, engine)
+			}
+		})
+	}
+}
+
+// an endpoint whose query engine rejects the quote the probe put in the value
+// is what the analyzer has to report
+func TestAnalyzeReportsAnEngineErrorTheInjectionCaused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		if value := r.FormValue("q"); strings.ContainsAny(value, `'\`) {
+			_, _ = w.Write([]byte(mongoErrorBody))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":1,"docs":[]}`))
+	}))
+	defer server.Close()
+
+	hit, evidence, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
+	require.NoError(t, err)
+	require.True(t, hit, "an engine error the probe caused was not reported")
+	require.Contains(t, evidence, "MongoDB")
+	require.Contains(t, evidence, `"'"`, "the evidence does not name the payload that triggered it: %s", evidence)
+}
+
+// a page that shows an engine error for the value it was given says nothing
+// about a probe, and no probe is worth sending once it did
+func TestAnalyzeIgnoresAPageThatAlwaysShowsAnEngineError(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(mongoErrorBody))
+	}))
+	defer server.Close()
+
+	hit, _, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
+	require.NoError(t, err)
+	require.False(t, hit, "an error the baseline already showed was reported as an injection")
+	require.Equal(t, 1, requests, "a probe was sent after the original value already produced the error")
+}
+
+// a harmless value that produces the error as well means the endpoint, not the
+// injection, is what produces it
+func TestAnalyzeIgnoresAnErrorTheControlProduces(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		if strings.Contains(r.FormValue("q"), controlSuffix) {
+			_, _ = w.Write([]byte(mongoErrorBody))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":1,"docs":[]}`))
+	}))
+	defer server.Close()
+
+	hit, _, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
+	require.NoError(t, err)
+	require.False(t, hit, "an error the control produced was reported as an injection")
+}
+
+// an endpoint that answers every probe with a normal response is not vulnerable
+func TestAnalyzeReportsNothingWhenTheEndpointHolds(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":1,"docs":[{"title":"a"}]}`))
+	}))
+	defer server.Close()
+
+	hit, evidence, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
+	require.NoError(t, err)
+	require.False(t, hit, "a normal response was reported as an injection: %s", evidence)
+}
+
+func TestBreakingPayloadsNonEmpty(t *testing.T) {
+	require.NotEmpty(t, breakingPayloads)
+	for _, payload := range breakingPayloads {
+		require.NotEmpty(t, payload)
+	}
+}
+
+// newFormOptions builds analyzer options for a request whose form body is fuzzed.
+func newFormOptions(t *testing.T, target string) *analyzers.Options {
+	t.Helper()
+	raw, err := retryablehttp.NewRequest(http.MethodPost, target+"/", strings.NewReader("q=value"))
+	require.NoError(t, err)
+	raw.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	body := component.NewBody()
+	parsed, err := body.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed, "the body component must parse the form")
+
+	return &analyzers.Options{
+		HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       raw,
+			Component:     body,
+			Key:           "q",
+			Value:         "value",
+			OriginalValue: "value",
+		},
+	}
+}
