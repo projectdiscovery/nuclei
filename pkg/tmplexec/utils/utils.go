@@ -4,6 +4,7 @@ package utils
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/gologger"
@@ -23,23 +24,41 @@ import (
 // imported here, it reaches this package through tmplexec and would cycle.
 const interactshUnavailableStats = "interactsh-unavailable-requests"
 
+// interactshUnavailableTemplates holds the templates whose requests could not
+// get an interaction URL. A template counts once, however many of its requests
+// could not run: one failed block can stand for several paths, so a request
+// count would undercount.
+var interactshUnavailableTemplates sync.Map
+
 // interactshUnavailableReported guards the one default-verbosity line: a scan
 // makes many such requests and the user needs to read the cause once.
 var interactshUnavailableReported atomic.Bool
 
-// countInteractshUnavailable counts a request that could not get an interaction
-// URL: it never left, so its template ran less than it was asked to. Without
-// the count a scan with an unreachable OAST server reads as "no results found".
-// The first one is also printed at the default verbosity, because the per-request
-// warning is hidden there.
-func countInteractshUnavailable(err error) {
+// NoteInteractshUnavailable records that a request of templateID could not run
+// because the scan has no interactsh client. It never left, so the template ran
+// less than it was asked to, and without this a scan against an unreachable OAST
+// server reads as "no results found". The first one is also printed at the
+// default verbosity, where the per-request warning is hidden.
+func NoteInteractshUnavailable(templateID string, err error) {
 	if !errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized) {
+		return
+	}
+	if _, seen := interactshUnavailableTemplates.LoadOrStore(templateID, struct{}{}); seen {
 		return
 	}
 	stats.Increment(interactshUnavailableStats)
 	if !interactshUnavailableReported.Swap(true) {
 		gologger.Print().Msgf("[%v] Could not get an interaction URL, so templates that need one cannot run: %s", "WRN", err)
 	}
+}
+
+// ResetInteractshUnavailable clears the report for a new scan. The count lives in
+// the process-wide stats store, so a later scan in the same process must not
+// inherit the previous one's failures.
+func ResetInteractshUnavailable() {
+	interactshUnavailableTemplates.Clear()
+	interactshUnavailableReported.Store(false)
+	stats.Reset(interactshUnavailableStats)
 }
 
 // FillPreviousEvent is a helper function to get the previous event from the event
@@ -91,7 +110,7 @@ func LogRequestError(ctx *scan.ScanContext, templateID string, err error) {
 		return
 	}
 
-	countInteractshUnavailable(err)
+	NoteInteractshUnavailable(templateID, err)
 
 	gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n",
 		templateID, ctx.Input.MetaInput.PrettyPrint(), err)

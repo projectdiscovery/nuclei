@@ -103,6 +103,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			return matcherStatus.Load()
 		}
 		err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
+		// a flow template does not go through LogRequestError, so the report of a
+		// template that could not run for want of an interaction URL is recorded here
+		utils.NoteInteractshUnavailable(f.options.TemplateID, err)
 		if errors.Is(err, utils.ErrNoInput) {
 			// this block has nothing to send for this target; the next id still
 			// runs, and the scan still records the block it could not run, as it

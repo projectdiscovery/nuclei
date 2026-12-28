@@ -29,6 +29,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/parser"
 	outputstats "github.com/projectdiscovery/nuclei/v3/pkg/output/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan/events"
+	tmplexecutils "github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	uncoverlib "github.com/projectdiscovery/uncover"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
@@ -991,6 +992,10 @@ func (r *Runner) RunEnumeration() error {
 	// preflight kept are in it. A checkpoint that describes another list has its
 	// positions dropped before the engine applies them.
 	r.applyInputsDigest()
+
+	// a new scan starts with no interactsh failures recorded: the count lives in
+	// the process-wide stats store, and this scan's summary must report its own
+	tmplexecutils.ResetInteractshUnavailable()
 
 	// display execution info like version , templates used etc
 	r.displayExecutionInfo(store)

@@ -12,35 +12,70 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLogRequestErrorCountsARequestWithoutAnInteractshClient covers the count:
-// a request that could not get an interaction URL never left, so its template
-// ran less than it was asked to. Without the count a scan against an
-// unreachable OAST server reads as "no results found".
-func TestLogRequestErrorCountsARequestWithoutAnInteractshClient(t *testing.T) {
-	// the entry carries the description the summary prints; the templates
-	// package registers it at init, which this package cannot import
-	const key = "interactsh-unavailable-requests"
-	stats.NewEntry(key, "Found %d request[s] that could not run without an interactsh client")
-	before := stats.GetValue(key)
+// interactshStatKey carries the description the summary prints; the templates
+// package registers it at init, which this package cannot import.
+const interactshStatKey = "interactsh-unavailable-requests"
 
-	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "127.0.0.1"))
-	err := fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized)
-	LogRequestError(ctx, "oast-template", err)
-
-	require.Equal(t, before+1, stats.GetValue(key),
-		"a request that could not run without an interactsh client has to be counted")
+func newInteractshTestContext() *scan.ScanContext {
+	return scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "127.0.0.1"))
 }
 
-// TestLogRequestErrorIgnoresOtherErrors keeps the count meaning what it says:
-// an unrelated request error is not a request that could not run for want of an
+func interactshUnavailableError() error {
+	return fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized)
+}
+
+// TestLogRequestErrorCountsATemplateWithoutAnInteractshClient covers the count:
+// a request that could not get an interaction URL never left, so its template
+// ran less than it was asked to. Without the count a scan against an
+// unreachable OAST server reads as "no results found". A template counts once,
+// however many of its requests fail, because one failed block can stand for
+// several paths.
+func TestLogRequestErrorCountsATemplateWithoutAnInteractshClient(t *testing.T) {
+	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
+	ResetInteractshUnavailable()
+
+	ctx := newInteractshTestContext()
+	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+
+	require.Equal(t, int64(1), stats.GetValue(interactshStatKey),
+		"a template that could not run without an interactsh client has to be counted once")
+
+	LogRequestError(ctx, "another-oast-template", interactshUnavailableError())
+
+	require.Equal(t, int64(2), stats.GetValue(interactshStatKey),
+		"a second template that could not run has to be counted too")
+}
+
+// TestLogRequestErrorIgnoresOtherErrors keeps the count meaning what it says: an
+// unrelated request error is not a template that could not run for want of an
 // interaction URL.
 func TestLogRequestErrorIgnoresOtherErrors(t *testing.T) {
-	const key = "interactsh-unavailable-requests"
-	stats.NewEntry(key, "Found %d request[s] that could not run without an interactsh client")
+	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
+	ResetInteractshUnavailable()
 
-	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "127.0.0.1"))
-	LogRequestError(ctx, "plain-template", fmt.Errorf("connection refused"))
+	LogRequestError(newInteractshTestContext(), "plain-template", fmt.Errorf("connection refused"))
 
-	require.Equal(t, int64(0), stats.GetValue(key),
+	require.Equal(t, int64(0), stats.GetValue(interactshStatKey),
 		"an error that is not the missing interactsh client must not be counted")
+}
+
+// TestResetInteractshUnavailableClearsTheReport covers the scan boundary: the
+// count lives in the process-wide stats store, so a scan that starts after a
+// failing one has to report its own failures and nothing else.
+func TestResetInteractshUnavailableClearsTheReport(t *testing.T) {
+	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
+	ResetInteractshUnavailable()
+
+	ctx := newInteractshTestContext()
+	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	require.Equal(t, int64(1), stats.GetValue(interactshStatKey))
+
+	ResetInteractshUnavailable()
+	require.Equal(t, int64(0), stats.GetValue(interactshStatKey),
+		"a new scan must not inherit the previous scan's failures")
+
+	// the same template counts again in the new scan: the report is per scan
+	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	require.Equal(t, int64(1), stats.GetValue(interactshStatKey))
 }
