@@ -372,6 +372,13 @@ func splitWords(s string) []string {
 	})
 }
 
+// normalizeTagName lowercases a matcher name or tag the way template tags are
+// stored when a template is compiled: the loader compares tags exactly, so a
+// matcher named "WordPress" would otherwise select nothing.
+func normalizeTagName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
 // roleTags name a template's role or protocol rather than the product it
 // detects. They say nothing about the target, so they never select templates.
 var roleTags = map[string]struct{}{
@@ -397,21 +404,22 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		return
 	}
 	for name := range event.OperatorsResult.Matches {
-		if name != "" {
+		if name := normalizeTagName(name); name != "" {
 			tags[name] = struct{}{}
 		}
 	}
 	if template == nil {
 		return
 	}
+	protocol := normalizeTagName(template.Type().String())
 	for _, result := range event.Results {
 		if result == nil {
 			continue
 		}
 		// The operator result holds the names of one block only, and a template
 		// that matches in several blocks reports one result per block.
-		if result.MatcherName != "" {
-			tags[result.MatcherName] = struct{}{}
+		if name := normalizeTagName(result.MatcherName); name != "" {
+			tags[name] = struct{}{}
 		}
 		// A clustered detection reports the cluster wrapper as the template, so
 		// the id and name have to come from the result: the wrapper is named
@@ -425,9 +433,18 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		}
 		// a tag is kept when the template's own id or name carries it, which is
 		// the product the template is written for
+		severity := strings.ToLower(result.Info.SeverityHolder.Severity.String())
 		for _, tag := range result.Info.Tags.ToSlice() {
-			if _, role := roleTags[strings.ToLower(tag)]; role {
+			tag = normalizeTagName(tag)
+			if _, role := roleTags[tag]; role {
 				// a role tag names what the template does, not what it found
+				continue
+			}
+			// the protocol the template runs over and the severity it reports say
+			// what the template is, not what it found: "tomcat-http-detect" carries
+			// http as a whole word, and keeping it would select every template
+			// written over http
+			if tag == protocol || tag == severity {
 				continue
 			}
 			// the word match only narrows what the substring test picks

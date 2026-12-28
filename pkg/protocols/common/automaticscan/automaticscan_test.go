@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	httpproto "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -233,4 +234,41 @@ func TestCollectTagsIgnoresAResultOfAFailedDetection(t *testing.T) {
 	collectTags(event, template, tags)
 
 	require.Empty(t, tags, "a failed detection selects nothing, whatever its result carries")
+}
+
+// The loader compares a tag exactly against the lowercased tags of a compiled
+// template, so a matcher name is lowercased too: "WordPress" would select
+// nothing.
+func TestCollectTagsLowersTheMatcherNames(t *testing.T) {
+	template := &templates.Template{ID: "wp-scan", Info: model.Info{Name: "wp scan"}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{MatcherName: "WordPress", Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{"WordPress": {"wordpress"}}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress")
+	require.NotContains(t, tags, "WordPress")
+}
+
+// A protocol tag is a whole word of the template's own id, so the whole-word
+// test keeps it: "http" would select every template written over http rather
+// than the detected product.
+func TestCollectTagsDropsTheTemplatesProtocol(t *testing.T) {
+	template := &templates.Template{
+		ID:          "tomcat-http-detect",
+		Info:        model.Info{Name: "tomcat http detect", Tags: stringslice.StringSlice{Value: []string{"tomcat", "http", "detect"}}},
+		RequestsHTTP: []*httpproto.Request{{}},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "tomcat", "the product the template detects is kept")
+	require.NotContains(t, tags, "http", "the protocol the template runs over says nothing about the target")
+	require.NotContains(t, tags, "detect")
 }
