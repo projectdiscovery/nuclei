@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 
@@ -290,6 +291,16 @@ func (template *Template) requiresGlobalMatchers() bool {
 // dependency. A DSL string that merely contains the word, such as
 // contains(body, 'interactsh'), does not: it reads the response, not a client.
 func (template *Template) requiresInteractsh() bool {
+	var variableAsksForURL bool
+	template.Variables.ForEach(func(_ string, value interface{}) {
+		if text, ok := value.(string); ok && interactshMarkers(text) {
+			variableAsksForURL = true
+		}
+	})
+	if variableAsksForURL {
+		return true
+	}
+
 	for _, request := range template.RequestsHTTP {
 		if request == nil {
 			continue
@@ -297,7 +308,7 @@ func (template *Template) requiresInteractsh() bool {
 		for _, raw := range request.Raw {
 			// the annotation is read from the raw request only: it is a preamble
 			// line, and the same text in a body asks for nothing
-			if interactshMarkers(raw) || interactshSNIAnnotation.MatchString(raw) {
+			if interactshMarkers(raw) || interactshSNIAnnotation.MatchString(requestPreamble(raw)) {
 				return true
 			}
 		}
@@ -319,25 +330,8 @@ func (template *Template) requiresInteractsh() bool {
 				return true
 			}
 		}
-		for _, rule := range request.Fuzzing {
-			if rule == nil {
-				continue
-			}
-			for _, value := range rule.Fuzz.Value {
-				if interactshMarkers(value) {
-					return true
-				}
-			}
-			if rule.Fuzz.KV != nil {
-				var marked bool
-				rule.Fuzz.KV.Iterate(func(_ string, value string) bool {
-					marked = interactshMarkers(value)
-					return !marked
-				})
-				if marked {
-					return true
-				}
-			}
+		if fuzzingCarriesInteractsh(request.Fuzzing) {
+			return true
 		}
 		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
 			return true
@@ -377,6 +371,14 @@ func (template *Template) requiresInteractsh() bool {
 				}
 			}
 		}
+		for _, payload := range request.Payloads {
+			if interactshPayload(payload) {
+				return true
+			}
+		}
+		if fuzzingCarriesInteractsh(request.Fuzzing) {
+			return true
+		}
 		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
 			return true
 		}
@@ -399,6 +401,34 @@ func (template *Template) requiresInteractsh() bool {
 			}
 		}
 		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// fuzzingCarriesInteractsh reports whether a fuzzing rule substitutes a value
+// that asks for an interaction URL.
+func fuzzingCarriesInteractsh(rules []*fuzz.Rule) bool {
+	for _, rule := range rules {
+		if rule == nil {
+			continue
+		}
+		for _, value := range rule.Fuzz.Value {
+			if interactshMarkers(value) {
+				return true
+			}
+		}
+		if rule.Fuzz.KV == nil {
+			continue
+		}
+		var marked bool
+		rule.Fuzz.KV.Iterate(func(_ string, value string) bool {
+			marked = interactshMarkers(value)
+			return !marked
+		})
+		if marked {
 			return true
 		}
 	}
@@ -432,6 +462,21 @@ func interactshPayload(payload interface{}) bool {
 // interactshSNIAnnotation matches the raw-request annotation that asks for an
 // interaction URL as the TLS server name, the same contract the runtime reads.
 var interactshSNIAnnotation = regexp.MustCompile(`(?m)^[\t ]*@tls-sni:[\t ]*(?:https?://)?interactsh-url[\t ]*\r?$`)
+
+// requestLineEnd finds where a raw request stops being annotations and starts
+// being the request itself.
+var requestLineEnd = regexp.MustCompile(`(?m)^[A-Za-z]+ [^\r\n]+ HTTP/\d`)
+
+// requestPreamble returns the part of a raw request before its request line.
+// The runtime reads annotations only there: the same line in a body is body
+// text, not a directive.
+func requestPreamble(raw string) string {
+	if index := requestLineEnd.FindStringIndex(raw); index != nil {
+		return raw[:index[0]]
+	}
+
+	return ""
+}
 
 // interactshMarkers reports whether text asks for an interaction URL. The SNI
 // annotation is checked separately and only on a raw request: it is a preamble

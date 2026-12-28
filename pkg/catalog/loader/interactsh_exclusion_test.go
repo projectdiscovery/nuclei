@@ -251,6 +251,65 @@ headless:
 			enable:   func(options *types.Options) { options.Headless = true },
 		},
 		{
+			name: "raw-body-annotation.yaml",
+			content: `id: raw-body-annotation
+info:
+  name: Raw request whose body mentions the annotation
+  author: pdteam
+  severity: info
+http:
+  - raw:
+      - |
+        POST / HTTP/1.1
+        Host: {{Hostname}}
+        Content-Length: 25
+
+        @tls-sni: interactsh-url
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: false,
+		},
+		{
+			name: "variables.yaml",
+			content: `id: variable-marker
+info:
+  name: Marker behind a template variable
+  author: pdteam
+  severity: info
+variables:
+  callback: "{{interactsh-url}}"
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?c={{callback}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: true,
+		},
+		{
+			name: "headless-payload.yaml",
+			content: `id: headless-payload
+info:
+  name: Marker reached through a headless payload
+  author: pdteam
+  severity: info
+headless:
+  - steps:
+      - action: navigate
+        args:
+          url: "{{BaseURL}}/{{callback}}"
+    payloads:
+      callback:
+        - "{{interactsh-url}}"
+`,
+			excluded: true,
+			enable:   func(options *types.Options) { options.Headless = true },
+		},
+		{
 			name: "body-annotation-text.yaml",
 			content: `id: body-annotation
 info:
