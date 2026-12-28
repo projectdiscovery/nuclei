@@ -159,8 +159,14 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
-			name: "a mongo parse error that echoes E11000 from the input",
-			body: `MongoServerError: unknown operator: $ne in E11000`,
+			name:   "a mongo parse error that echoes E11000 from the input",
+			body:   `MongoServerError: unknown operator: $ne in E11000`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name: "a real duplicate-key write conflict is not parse evidence",
+			body: `E11000 duplicate key error collection: app.users index: _id_ dup key: { _id: 1 }`,
 			hit:  false,
 		},
 		{
@@ -210,6 +216,18 @@ func TestMatchEngineError(t *testing.T) {
 			name:   "a neo4j driver client exception with the parser message first",
 			body:   `{"message":"Invalid input '=': expected an expression","name":"org.neo4j.driver.exceptions.ClientException"}`,
 			engine: "Neo4j",
+			hit:    true,
+		},
+		{
+			name:   "a java exception whose evidence comes first",
+			body:   `{"message":"Command failed with error 9 (FailedToParse): invalid query","exception":"com.mongodb.MongoCommandException"}`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "a parse error that echoes a duplicate-key token",
+			body:   `MongoServerError: SyntaxError: unterminated string literal, value was in E11000`,
+			engine: "MongoDB",
 			hit:    true,
 		},
 		{

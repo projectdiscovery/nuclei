@@ -73,7 +73,11 @@ type engineError struct {
 	Regex  *regexp.Regexp
 }
 
-var duplicateKey = regexp.MustCompile(`(?i)E11000`)
+// duplicateKey matches a unique-index conflict, which is a write that collided
+// with a stored row rather than a query the engine could not parse. The token
+// alone is not enough: a parse error echoes the value it was given, and that
+// value can carry the token.
+var duplicateKey = regexp.MustCompile(`(?is)\bE11000\b.{0,120}?duplicate key|duplicate key.{0,120}?\bE11000\b`)
 
 var engineErrors = []engineError{
 	{"MongoDB", regexp.MustCompile(`(?i)\bMongoParseError\b`)},
@@ -88,7 +92,7 @@ var engineErrors = []engineError{
 	// authorization failures, so they count only with a parse error code
 	// (BadValue, FailedToParse, JSInterpreterFailure, invalid regex) or a syntax
 	// or regular expression message.
-	{"MongoDB", regexp.MustCompile(`(?is)com\.mongodb\.Mongo(Command|Query)Exception.{0,400}?(error( code)? (2|9|139|51091)\b|SyntaxError|Regular expression is invalid)`)},
+	{"MongoDB", regexp.MustCompile(`(?is)com\.mongodb\.Mongo(Command|Query)Exception.{0,400}?(error( code)? (2|9|139|51091)\b|SyntaxError|Regular expression is invalid)|(error( code)? (2|9|139|51091)\b|SyntaxError|Regular expression is invalid).{0,400}?com\.mongodb\.Mongo(Command|Query)Exception`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Unrecognized field .* in \$`)},
 	{"CouchDB", regexp.MustCompile(`(?i)\bquery_parse_error\b`)},
 	{"CouchDB", regexp.MustCompile(`(?i)invalid UTF-8 JSON`)},
