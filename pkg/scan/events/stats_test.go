@@ -60,5 +60,10 @@ func TestFailedEventWriteIsReportedAtClose(t *testing.T) {
 	require.NoError(t, defaultWorker.file.Close())
 
 	AddScanEvent(ScanEvent{Target: "example.com", EventType: ScanStarted})
-	require.Error(t, Close(), "the failed write is reported at close")
+	// the encode failure is what the worker keeps. Without this the close of the
+	// already-closed file supplies an error of its own below, and the test would
+	// pass even if the write error were dropped.
+	require.Error(t, defaultWorker.err, "the failed write is kept by the worker")
+	kept := defaultWorker.err
+	require.ErrorIs(t, Close(), kept, "close reports the write error it kept, not a close error of its own")
 }
