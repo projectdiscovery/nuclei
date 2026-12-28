@@ -555,7 +555,7 @@ func (request *Request) matchWithoutResponse(data map[string]interface{}, matche
 	}
 	var readable []string
 	for _, expression := range matcher.DSL {
-		if !dslEvaluates(data, expression) {
+		if !dslEvaluates(data, expression, request.options.EvalContext()) {
 			continue
 		}
 		readable = append(readable, expression)
@@ -581,7 +581,12 @@ func (request *Request) matchWithoutResponse(data map[string]interface{}, matche
 // negation turn it into a match. The evaluator's own short circuit decides the
 // rest: "interactsh_protocol == \"dns\" || stderr == \"x\"" evaluates when the
 // protocol is there, whether or not stderr is.
-func dslEvaluates(data map[string]interface{}, expression string) bool {
+//
+// The scan's evaluation context is passed through: without it the helpers that
+// read a file or the network - file(), resolve(), jarm(), public_ip() - are
+// denied, and an expression that uses one would be dropped as unreadable even
+// though the matcher itself binds them through the same context.
+func dslEvaluates(data map[string]interface{}, expression string, evalCtx *dsl.EvalContext) bool {
 	if matchers.DSLMentionsResponse([]string{expression}) {
 		return false
 	}
@@ -590,7 +595,7 @@ func dslEvaluates(data map[string]interface{}, expression string) bool {
 		// the matcher reports its own compile problems
 		return false
 	}
-	_, err = dsl.EvalWithContext(compiled, data, nil)
+	_, err = dsl.EvalWithContext(compiled, data, evalCtx)
 	return err == nil
 }
 
