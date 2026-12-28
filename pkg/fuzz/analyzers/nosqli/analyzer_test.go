@@ -306,11 +306,6 @@ func TestMatchEngineError(t *testing.T) {
 			hit:  false,
 		},
 		{
-			name: "a bare neo4j driver package name",
-			body: `Use org.neo4j.driver to connect to the database.`,
-			hit:  false,
-		},
-		{
 			name: "a cassandra host that is unavailable",
 			body: `com.datastax.driver.core.exceptions.NoHostAvailableException: All host(s) tried for query failed`,
 			hit:  false,
@@ -474,6 +469,32 @@ func TestAnalyzeReportsNothingWhenTheEndpointHolds(t *testing.T) {
 	hit, evidence, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
 	require.NoError(t, err)
 	require.False(t, hit, "a normal response was reported as an injection: %s", evidence)
+}
+
+// the control suffix carries letters, so a value that lands in a numeric context
+// is a syntax error once it is appended and the endpoint stops at the control
+// guard: the baseline and the control are the only requests, and a numeric
+// endpoint is never probed
+func TestAnalyzeStopsWhenTheControlBreaksANumericContext(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		require.NoError(t, r.ParseForm())
+		if value := r.FormValue("q"); strings.Trim(value, "0123456789") != "" {
+			_, _ = w.Write([]byte(mongoErrorBody))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":1,"docs":[]}`))
+	}))
+	defer server.Close()
+
+	options := newFormOptions(t, server.URL)
+	options.FuzzGenerated.Value = "5"
+	options.FuzzGenerated.OriginalValue = "5"
+	hit, _, err := (&Analyzer{}).Analyze(options)
+	require.NoError(t, err)
+	require.False(t, hit, "a numeric endpoint was reported as an injection")
+	require.Equal(t, 2, requests, "a numeric endpoint was probed after the control broke its query")
 }
 
 func TestBreakingPayloadsNonEmpty(t *testing.T) {

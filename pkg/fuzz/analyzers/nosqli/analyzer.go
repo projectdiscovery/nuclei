@@ -42,26 +42,37 @@ func (a *Analyzer) ApplyInitialTransformation(data string, params map[string]int
 	return analyzers.ApplyPayloadTransformations(data)
 }
 
-// breakingPayloads are tokens that end a value early, start a new clause, or
-// put an operator where a value was expected. A query engine builds its query
-// out of the value, so one of these turns a document that parses into one that
-// does not, and the engine names what it could not parse.
+// breakingPayloads are tokens that end a value early or start a new clause. A
+// query engine builds its query out of the value, so one of these turns a
+// document that parses into one that does not, and the engine names what it
+// could not parse.
+//
+// An operator is not one of them: appended to the original value it stays plain
+// text. A form or query sends q=value[$ne]=1, which decodes to the string
+// "value[$ne]=1", and a JSON encoder escapes {"$ne":null} into a string. Where a
+// value does reach an operator position, as a concatenated JSON string or a
+// numeric $where does, the quote above already broke the query, so the operator
+// payloads cost a request each and add no detection. An OR-based payload such as
+// '||'1'=='1 is left out for a different reason: the loop stops at the first
+// engine error, so it runs only where the quote produced none, it cannot raise an
+// error the quote did not, and on a delete or update endpoint it matches every
+// document.
 var breakingPayloads = []string{
 	"'",
 	"\"",
 	"\\",
 	"';",
 	"'\"",
-	"{\"$ne\":null}",
-	"{\"$gt\":\"\"}",
-	"{\"$where\":\"1\"}",
-	"[$ne]=1",
-	"'||'1'=='1",
 }
 
-// controlSuffix is appended to the original value for the control request. It
-// carries nothing that breaks a query, so an error it produces is about the
-// endpoint rather than about the injection.
+// controlSuffix is appended to the original value for the control request, and
+// it has to break the string contexts the payloads break, or the control would
+// pass while every probe errored. It carries letters for that, so a value that
+// lands in a numeric context, as "this.id == " + id does, is a syntax error once
+// they are appended, and that endpoint stops at the control guard without being
+// probed. A numeric suffix would keep the numeric context, but then a type error
+// such as "ERR value is not an integer" passes the control and a probe that
+// changed nothing reads as an injection.
 const controlSuffix = "zzqnosqliprobe"
 
 // engineError pairs a query engine with a pattern that matches one of its
