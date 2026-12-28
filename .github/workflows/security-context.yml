@@ -92,7 +92,7 @@ jobs:
           dropped_fixes="$(comm -23 <(fingerprints "$RUNNER_TEMP/security-context.prev.md") <(fingerprints SECURITY_CONTEXT.new.md))"
 
           if [ -n "$dropped$dropped_fixes" ]; then
-            echo "::error::The refreshed report drops entries the committed SECURITY_CONTEXT.md carries, so it was not applied."
+            echo "::error::The refreshed report drops entries the committed SECURITY_CONTEXT.md carries, so it was not applied. To accept the drop, remove those entries from SECURITY_CONTEXT.md on the default branch and rerun."
             if [ -n "$dropped" ]; then
               echo "Advisories missing from the new report:" >&2
               echo "$dropped" >&2
