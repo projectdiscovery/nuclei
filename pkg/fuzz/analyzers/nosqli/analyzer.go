@@ -73,12 +73,14 @@ type engineError struct {
 	Regex  *regexp.Regexp
 }
 
+var duplicateKey = regexp.MustCompile(`(?i)E11000`)
+
 var engineErrors = []engineError{
-	{"MongoDB", regexp.MustCompile(`(?i)\bMongo(Error|ServerError|NetworkError|ParseError|WriteError|BulkWriteError)\b`)},
+	{"MongoDB", regexp.MustCompile(`(?i)\bMongo(Error|ServerError|ParseError)\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)\bBSON(Type|Object)?Error\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Cast to ObjectId failed for value`)},
 	{"MongoDB", regexp.MustCompile(`(?i)unknown (top level )?operator: \$`)},
-	{"MongoDB", regexp.MustCompile(`(?i)com\.mongodb\.(Mongo|BSON)`)},
+	{"MongoDB", regexp.MustCompile(`(?i)com\.mongodb\.Mongo(Command|Query)Exception`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Unrecognized field .* in \$`)},
 	{"CouchDB", regexp.MustCompile(`(?i)\bquery_parse_error\b`)},
 	{"CouchDB", regexp.MustCompile(`(?i)invalid UTF-8 JSON`)},
@@ -91,10 +93,13 @@ var engineErrors = []engineError{
 	{"Elasticsearch", regexp.MustCompile(`(?i)\billegal_argument_exception\b`)},
 	{"Cassandra", regexp.MustCompile(`(?i)\bInvalidRequest: line \d+`)},
 	{"Cassandra", regexp.MustCompile(`(?i)\bCassandra\b.*\bSyntaxException\b`)},
-	{"Cassandra", regexp.MustCompile(`(?i)com\.datastax\.driver\.exceptions`)},
-	{"Neo4j", regexp.MustCompile(`(?i)\bNeo\.ClientError\b`)},
+	{"Cassandra", regexp.MustCompile(`(?i)com\.datastax\.driver\.(core\.)?exceptions\.(SyntaxError|InvalidQueryException)`)},
+	{"Neo4j", regexp.MustCompile(`(?i)\bNeo\.ClientError\.Statement\b`)},
 	{"Neo4j", regexp.MustCompile(`(?i)\bCypherSyntaxError\b`)},
-	{"Neo4j", regexp.MustCompile(`(?i)org\.neo4j\.driver\.[A-Za-z.]*(Exception|Error)`)},
+	// The driver's other exceptions cover an unreachable server, an expired
+	// session, a failed login and a constraint, none of which is a broken query,
+	// so its ClientException counts only beside the parser's "Invalid input".
+	{"Neo4j", regexp.MustCompile(`(?is)org\.neo4j\.driver\.[A-Za-z.]*ClientException.{0,400}?Invalid input|Invalid input.{0,400}?org\.neo4j\.driver\.[A-Za-z.]*ClientException`)},
 	{"Redis", regexp.MustCompile(`(?i)WRONGTYPE Operation against a key`)},
 	{"Redis", regexp.MustCompile(`(?i)ERR wrong number of arguments for`)},
 	{"Redis", regexp.MustCompile(`(?i)ERR value is not an integer or out of range`)},
@@ -104,6 +109,11 @@ var engineErrors = []engineError{
 // any. It is exported and pure so it can be unit-tested without network access.
 func MatchEngineError(body string) (string, bool) {
 	if body == "" {
+		return "", false
+	}
+	// A unique-index conflict is a write that collided with a stored row, not a
+	// query the engine could not parse, so no driver prefix makes it evidence.
+	if duplicateKey.MatchString(body) {
 		return "", false
 	}
 	for _, signature := range engineErrors {

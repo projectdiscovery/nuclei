@@ -72,6 +72,24 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
+			name:   "cassandra java driver syntax error",
+			body:   `com.datastax.driver.core.exceptions.SyntaxError: line 1:8 no viable alternative`,
+			engine: "Cassandra",
+			hit:    true,
+		},
+		{
+			name:   "cassandra java driver invalid query",
+			body:   `com.datastax.driver.core.exceptions.InvalidQueryException: unconfigured table users`,
+			engine: "Cassandra",
+			hit:    true,
+		},
+		{
+			name:   "mongo java query exception",
+			body:   `com.mongodb.MongoQueryException: Query failed with error code 2`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
 			name:   "redis wrong type",
 			body:   `WRONGTYPE Operation against a key holding the wrong kind of value`,
 			engine: "Redis",
@@ -101,6 +119,71 @@ func TestMatchEngineError(t *testing.T) {
 		{
 			name: "a syntax exception with no engine",
 			body: `System.SyntaxException: invalid expression`,
+			hit:  false,
+		},
+		{
+			name: "a unique-index conflict as the node driver prints it",
+			body: `MongoServerError: E11000 duplicate key error collection: app.users index: username_1 dup key: { username: "bob" }`,
+			hit:  false,
+		},
+		{
+			name: "a unique-index conflict from the legacy driver",
+			body: `MongoError: E11000 duplicate key error collection: app.users index: username_1 dup key: { username: "bob" }`,
+			hit:  false,
+		},
+		{
+			name: "a write error that names a duplicate key",
+			body: `MongoWriteError: E11000 duplicate key error collection: app.users`,
+			hit:  false,
+		},
+		{
+			name: "a bulk write error that names a duplicate key",
+			body: `MongoBulkWriteError: E11000 duplicate key error collection: app.users`,
+			hit:  false,
+		},
+		{
+			name: "a java write exception that names a duplicate key",
+			body: `com.mongodb.MongoWriteException: E11000 duplicate key error collection: app.users`,
+			hit:  false,
+		},
+		{
+			name: "a mongo network error",
+			body: `MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27017`,
+			hit:  false,
+		},
+		{
+			name: "a write error with no duplicate key",
+			body: `MongoWriteError: document failed validation`,
+			hit:  false,
+		},
+		{
+			name: "a bulk write error with no duplicate key",
+			body: `MongoBulkWriteError: document failed validation`,
+			hit:  false,
+		},
+		{
+			name: "a java driver error that is not a command or query error",
+			body: `com.mongodb.MongoSocketReadException: Prematurely reached end of stream`,
+			hit:  false,
+		},
+		{
+			name: "a neo4j constraint violation",
+			body: `Neo.ClientError.Schema.ConstraintValidationFailed: Node(1) already exists with label User`,
+			hit:  false,
+		},
+		{
+			name: "a bare neo4j driver package name",
+			body: `Use org.neo4j.driver to connect to the database.`,
+			hit:  false,
+		},
+		{
+			name: "a cassandra host that is unavailable",
+			body: `com.datastax.driver.core.exceptions.NoHostAvailableException: All host(s) tried for query failed`,
+			hit:  false,
+		},
+		{
+			name: "a cassandra read timeout",
+			body: `com.datastax.driver.core.exceptions.ReadTimeoutException: Cassandra timeout during read query`,
 			hit:  false,
 		},
 		{
@@ -216,7 +299,7 @@ func TestAnalyzeIgnoresADuplicateKeyTheBaselineCreated(t *testing.T) {
 			return -1
 		}, strings.ToLower(value))
 		if seen[slug] {
-			_, _ = w.Write([]byte(`{"errmsg":"E11000 duplicate key error collection: app.posts index: slug_1 dup key: { slug: \"` + slug + `\" }"}`))
+			_, _ = w.Write([]byte(`{"errmsg":"MongoServerError: E11000 duplicate key error collection: app.posts index: slug_1 dup key: { slug: \"` + slug + `\" }"}`))
 			return
 		}
 		seen[slug] = true
