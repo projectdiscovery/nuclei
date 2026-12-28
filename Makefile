@@ -199,6 +199,8 @@ discover-fuzz-packages:
 		printf '%s\n' "$$matrix"; \
 	fi
 
+# go-fuzz-build loads go-fuzz-dep from the main module, so it runs with a copy
+# of go.mod that also requires go-fuzz, at the version of go.tool.mod.
 build-fuzz: fuzz-tools
 	@if [ -z "$(GOFUZZ_PACKAGE)" ]; then echo "GOFUZZ_PACKAGE is required"; exit 1; fi
 	@PACKAGE_DIR="$$( $(GOCMD) list -f '{{.Dir}}' $(GOFUZZ_PACKAGE) 2>/dev/null )" || { \
@@ -219,7 +221,10 @@ build-fuzz: fuzz-tools
 	fi; \
 	mkdir -p "$$WORKDIR/corpus"; \
 	cp -f "$$CORPUS_DIR"/* "$$WORKDIR/corpus/"; \
-	GO111MODULE=on $(GOCMD) tool -modfile=go.tool.mod go-fuzz-build -o "$$BIN_PATH" $(GOFUZZ_PACKAGE)
+	GOFUZZ_VERSION="$$( $(GOCMD) list -modfile=go.tool.mod -m -f '{{.Version}}' github.com/dvyukov/go-fuzz )" || exit 1; \
+	$(GOCMD) mod edit -require="github.com/dvyukov/go-fuzz@$$GOFUZZ_VERSION" -print go.mod > "$$WORKDIR/fuzz.mod" || exit 1; \
+	cat go.sum go.tool.sum > "$$WORKDIR/fuzz.sum"; \
+	GO111MODULE=on GOFLAGS="$$GOFLAGS -mod=readonly '-modfile=$$WORKDIR/fuzz.mod'" $(GOCMD) tool -modfile=go.tool.mod go-fuzz-build -o "$$BIN_PATH" $(GOFUZZ_PACKAGE)
 
 fuzz: build-fuzz
 	@PACKAGE_DIR="$$( $(GOCMD) list -f '{{.Dir}}' $(GOFUZZ_PACKAGE) 2>/dev/null )" || { \
