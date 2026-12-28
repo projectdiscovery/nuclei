@@ -11,11 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// An element that carries only a namespace declaration is not a container: what
-// it holds is a comment, whitespace or nothing at all. Fuzzing a sibling used to
-// write its empty value over that content, so every request dropped the comment
-// and the element arrived as an empty pair of tags.
-func TestXMLBodyKeepsDeclarationOnlyElementContent(t *testing.T) {
+// Content the rule does not fuzz has to arrive as it was written: a comment, a
+// CDATA section with a tail, a processing instruction, whitespace. An element
+// that carries only a namespace declaration is the case that used to be lost,
+// because its empty value was written over its content on every request.
+func TestXMLBodyKeepsContentTheRuleDoesNotFuzz(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -24,6 +24,10 @@ func TestXMLBodyKeepsDeclarationOnlyElementContent(t *testing.T) {
 		{name: "comment", body: `<r><a xmlns="urn:x"><!-- keep --></a><b>1</b></r>`, want: `<r><a xmlns="urn:x"><!-- keep --></a><b>1z</b></r>`},
 		{name: "whitespace", body: `<r><a xmlns="urn:x">   </a><b>1</b></r>`, want: `<r><a xmlns="urn:x">   </a><b>1z</b></r>`},
 		{name: "self-closing", body: `<r><a xmlns="urn:x"/><b>1</b></r>`, want: `<r><a xmlns="urn:x"/><b>1z</b></r>`},
+		{name: "comment beside text", body: `<r><a>text<!--c--></a><b>1</b></r>`, want: `<r><a>text<!--c--></a><b>1z</b></r>`},
+		{name: "cdata with a tail", body: `<r><a><![CDATA[x]]>tail</a><b>1</b></r>`, want: `<r><a><![CDATA[x]]>tail</a><b>1z</b></r>`},
+		{name: "comment between elements", body: `<r><a>x</a><!-- between --><b>1</b></r>`, want: `<r><a>x</a><!-- between --><b>1z</b></r>`},
+		{name: "processing instruction", body: `<r><?pi go?><a>x</a><b>1</b></r>`, want: `<r><?pi go?><a>x</a><b>1z</b></r>`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
