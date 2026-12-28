@@ -3,12 +3,14 @@
 // times over for what is effectively the same target.
 //
 // Only differences that cannot change the response are removed: host case, the
-// fragment (never sent to the server), a default port, a trailing slash, and
-// well known tracking parameters. Path case is left alone, because paths are
-// case sensitive on most servers.
+// absolute form of a hostname, the spelling of an IPv6 literal, the fragment
+// (never sent to the server), a default port, a trailing slash, and well known
+// tracking parameters. Path case is left alone, because paths are case
+// sensitive on most servers.
 package normalize
 
 import (
+	"net/netip"
 	"strings"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -70,7 +72,7 @@ func URL(raw string) string {
 	}
 
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
-	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Host = canonicalizeHost(strings.ToLower(parsed.Host))
 	parsed.Fragment = ""
 
 	if host, port, ok := splitHostPort(parsed.Host); ok && isDefaultPort(parsed.Scheme, port) {
@@ -182,6 +184,27 @@ func stripTrackingParams(parsed *urlutil.URL) {
 }
 
 // splitHostPort separates a host and port, tolerating bracketed IPv6 literals.
+// canonicalizeHost folds the spellings that name one host. An IPv6 literal is
+// written in its compressed form, so "[0:0:0:0:0:0:0:1]" and "[::1]" name the
+// same host. A hostname written with the root label, as in "example.com.",
+// names the same host as the relative form, so the dot is dropped. A host that
+// does not parse is left as it was written.
+func canonicalizeHost(host string) string {
+	hostPart, port, hasPort := splitHostPort(host)
+	switch {
+	case strings.HasPrefix(hostPart, "[") && strings.HasSuffix(hostPart, "]"):
+		if addr, err := netip.ParseAddr(hostPart[1 : len(hostPart)-1]); err == nil {
+			hostPart = "[" + addr.String() + "]"
+		}
+	case strings.HasSuffix(hostPart, ".") && len(hostPart) > 1:
+		hostPart = strings.TrimSuffix(hostPart, ".")
+	}
+	if !hasPort {
+		return hostPart
+	}
+	return hostPart + ":" + port
+}
+
 func splitHostPort(host string) (string, string, bool) {
 	if strings.HasPrefix(host, "[") {
 		end := strings.LastIndex(host, "]")
@@ -243,7 +266,7 @@ func Origin(raw string) string {
 		return ""
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	host := strings.ToLower(parsed.Host)
+	host := canonicalizeHost(strings.ToLower(parsed.Host))
 	if h, port, ok := splitHostPort(host); ok && isOriginDefaultPort(scheme, port) {
 		host = h
 	}
