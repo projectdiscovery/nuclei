@@ -84,3 +84,57 @@ paths:
 	require.Equal(t, "GET /books/a%2Fb/x HTTP/1.1", strings.SplitN(got.Request.Raw, "\r\n", 2)[0])
 	require.Equal(t, map[string]string{"2": "first", "3": "second"}, got.PathParams)
 }
+
+// Escaping a path parameter must not escape the style separators between its
+// items. OAS 3.0.3 simple style keeps them literal, and RFC 3986 does not read
+// %2C as a comma, so an array would reach the server as one item named "a,b".
+func TestPathArrayParameterKeepsStyleSeparators(t *testing.T) {
+	url, raw := parsePathSpec(t, "/a/{p}", `{name: p, in: path, required: true, schema: {type: array, items: {type: string}, default: [a, b]}}`)
+	require.Equal(t, "http://example.com/a/a,b", url)
+	require.Equal(t, "GET /a/a,b HTTP/1.1", strings.SplitN(raw, "\r\n", 2)[0])
+}
+
+// A separator inside an item is escaped, so an item that holds a comma is still
+// read as one item.
+func TestPathArrayParameterEscapesSeparatorInsideItem(t *testing.T) {
+	_, raw := parsePathSpec(t, "/a/{p}", `{name: p, in: path, required: true, schema: {type: array, items: {type: string}, default: ["a,b"]}}`)
+	require.Equal(t, "GET /a/a%2Cb HTTP/1.1", strings.SplitN(raw, "\r\n", 2)[0])
+}
+
+// An object path parameter keeps its separators too, exploded or not.
+func TestPathObjectParameterKeepsStyleSeparators(t *testing.T) {
+	t.Run("not exploded", func(t *testing.T) {
+		req := requestOf(t, "/a/{p}", `{name: p, in: path, required: true, `+objectLocationSchema+`}`)
+		require.Equal(t, "GET /a/a,1,b,2 HTTP/1.1", strings.SplitN(req.Request.Raw, "\r\n", 2)[0])
+	})
+	t.Run("exploded", func(t *testing.T) {
+		req := requestOf(t, "/a/{p}", `{name: p, in: path, required: true, explode: true, `+objectLocationSchema+`}`)
+		require.Equal(t, "GET /a/a=1,b=2 HTTP/1.1", strings.SplitN(req.Request.Raw, "\r\n", 2)[0])
+	})
+}
+
+// A server URL with a percent-encoded path keeps its encoding, and a value
+// substituted into it is still escaped: the request target cannot fall back to
+// the decoded form, which would split the value on its slash.
+func TestPathParameterWithEncodedServerPath(t *testing.T) {
+	spec := `openapi: 3.0.0
+info: {title: t, version: "1"}
+servers: [{url: "http://example.com/my%20api"}]
+paths:
+  /users/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, example: "a/b"}}
+      responses:
+        "200": {description: ok}
+`
+	parser := New()
+	parser.SetOptions(formats.InputFormatOptions{})
+	var got *types.RequestResponse
+	require.NoError(t, parser.Parse(strings.NewReader(spec), func(rr *types.RequestResponse) bool {
+		got = rr
+		return false
+	}, "spec.yaml"))
+	require.NotNil(t, got)
+	require.Equal(t, "GET /my%20api/users/a%2Fb HTTP/1.1", strings.SplitN(got.Request.Raw, "\r\n", 2)[0])
+}

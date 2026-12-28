@@ -68,7 +68,10 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		}
 		baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
 		// A trailing slash, as in "https://host/", would double the slash in front of every path.
-		serverPath := strings.TrimSuffix(u.Path, "/")
+		// The escaped form is kept: a server path such as /my%20api would come back as
+		// "/my api", and a request target built from it loses the escapes of every
+		// value substituted into the path below.
+		serverPath := strings.TrimSuffix(u.EscapedPath(), "/")
 
 		paths := schema.Paths.Map()
 		for _, path := range slices.Sorted(maps.Keys(paths)) {
@@ -186,6 +189,37 @@ func objectParameterValue(value *openapi3.Parameter, object map[string]interface
 		parts = append(parts, key, types.ToString(object[key]))
 	}
 	return strings.Join(parts, ",")
+}
+
+// escapedPathParameterValue renders a path parameter's value for the request
+// target. Each item, or each object key and value, is escaped for a path
+// segment so a slash or a question mark in the data cannot change the target,
+// while the style separators between them stay literal: RFC 6570 keeps them and
+// RFC 3986 does not treat %2C as a comma, so escaping them would change the
+// value the server reads.
+func escapedPathParameterValue(value *openapi3.Parameter, paramValue interface{}) string {
+	if object, ok := paramValue.(map[string]interface{}); ok {
+		exploded := explodeObjectParameter(value)
+		parts := make([]string, 0, len(object)*2)
+		for _, key := range objectPropertyKeys(object) {
+			escapedKey := url.PathEscape(key)
+			escapedValue := url.PathEscape(types.ToString(object[key]))
+			if exploded {
+				parts = append(parts, escapedKey+"="+escapedValue)
+				continue
+			}
+			parts = append(parts, escapedKey, escapedValue)
+		}
+		return strings.Join(parts, ",")
+	}
+	if items, ok := paramValue.([]interface{}); ok {
+		parts := make([]string, 0, len(items))
+		for _, item := range items {
+			parts = append(parts, url.PathEscape(types.ToString(item)))
+		}
+		return strings.Join(parts, ",")
+	}
+	return url.PathEscape(types.ToString(paramValue))
 }
 
 // objectCookies returns the cookies an object parameter sends. Form is the only
@@ -477,13 +511,11 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				req.Header.Set(value.Name, parameterValueString(paramValue, ","))
 			}
 		case "path":
-			pathValue := parameterValueString(paramValue, ",")
-			if object, ok := paramValue.(map[string]interface{}); ok {
-				pathValue = objectParameterValue(value, object)
-			}
 			// A path parameter's value is data: a slash in it must stay inside one
-			// segment, so the request target is built from its escaped form below.
-			pathValue = url.PathEscape(pathValue)
+			// segment, so each item is escaped before the style separators join them.
+			// Escaping the joined form instead would turn those separators into %2C,
+			// which a server does not read as a comma.
+			pathValue := escapedPathParameterValue(value, paramValue)
 			opts.requestPath = strings.ReplaceAll(opts.requestPath, "{"+value.Name+"}", pathValue)
 			substitutedPathParams[value.Name] = pathValue
 		case "cookie":
