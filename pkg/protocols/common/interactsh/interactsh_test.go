@@ -723,21 +723,3 @@ func TestLiveUnmatchedInteractionMarksFuzzFailure(t *testing.T) {
 	require.True(t, options.FuzzParamsFrequency.IsParameterFrequent("a", request.String(), op.TemplateID),
 		"a live unmatched callback must count as a fuzzing failure")
 }
-
-func TestHasMatchersDetectsInteractshDSLExtractor(t *testing.T) {
-	dslOAST := &operators.Operators{
-		Extractors: []*extractors.Extractor{{
-			Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.DSLExtractor},
-			DSL:  []string{"interactsh_request"},
-		}},
-	}
-	require.True(t, HasMatchers(dslOAST))
-
-	nonOAST := &operators.Operators{
-		Extractors: []*extractors.Extractor{{
-			Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.DSLExtractor},
-			DSL:  []string{"body"},
-		}},
-	}
-	require.False(t, HasMatchers(nonOAST))
-}

@@ -408,10 +408,13 @@ func TestHeadlessUnusedInteractshVariableStillDeliversCallback(t *testing.T) {
 	require.Equal(t, []string{"abc123"}, gotEvent.OperatorsResult.DynamicValues["token"])
 	require.False(t, gotEvent.UsesInteractsh)
 
-	// When an interactsh matcher is present, callback still fires synchronously
-	// (delivering internal extractors) while Interactsh registration stays active.
+	// When an interactsh matcher is present with an internal extractor and
+	// stop-at-first-match enabled, callback still fires synchronously while
+	// Interactsh registration stays active, and the unmatched sync extractor
+	// must not stop the payload loop early.
 	oastReq := &Request{
-		ID: "headless-active-oast",
+		ID:               "headless-active-oast",
+		StopAtFirstMatch: true,
 		Operators: operators.Operators{
 			Matchers: []*matchers.Matcher{{
 				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
@@ -444,14 +447,15 @@ func TestHeadlessUnusedInteractshVariableStillDeliversCallback(t *testing.T) {
 			oastEvent = event
 		},
 	)
-	require.NoError(t, err)
+	require.NoError(t, err, "unmatched sync extractor must not return ErrNoMoreRequests on an OOB template")
 	require.NotNil(t, oastEvent)
 	require.True(t, oastEvent.UsesInteractsh)
 	require.NotNil(t, oastEvent.OperatorsResult)
 	require.False(t, oastEvent.OperatorsResult.Matched, "interactsh matcher must not match synchronously before OOB hit")
 	require.Equal(t, []string{"xyz789"}, oastEvent.OperatorsResult.DynamicValues["token"])
 
-	// A DSL extractor reading interactsh_request must also keep registration active.
+	// A DSL extractor reading interactsh_request must keep registration active,
+	// while a string literal containing "interactsh" must not.
 	dslExtractorReq := &Request{
 		ID: "headless-dsl-oast-extractor",
 		Operators: operators.Operators{
@@ -479,6 +483,18 @@ func TestHeadlessUnusedInteractshVariableStillDeliversCallback(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, dslEvent)
 	require.True(t, dslEvent.UsesInteractsh)
+
+	literalDSLReq := &Request{
+		ID: "headless-dsl-literal-interactsh",
+		Operators: operators.Operators{
+			Extractors: []*extractors.Extractor{{
+				Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.DSLExtractor},
+				DSL:  []string{"contains(body, 'interactsh')"},
+			}},
+		},
+	}
+	require.NoError(t, literalDSLReq.Compile(executerOpts))
+	require.False(t, hasInteractshOperators(literalDSLReq.CompiledOperators), "string literal must not count as an interactsh variable")
 }
 
 func TestHeadlessFuzzingForwardsPreparedInteractshURLs(t *testing.T) {

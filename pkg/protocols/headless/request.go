@@ -16,8 +16,11 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	useragent "github.com/projectdiscovery/nuclei/v3/pkg/model/types/userAgent"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -33,6 +36,7 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -300,7 +304,7 @@ func (request *Request) completeExecution(
 		request.options.Interactsh.MakePlaceholders(interactshURLs, outputEvent)
 	}
 
-	hasInteractMatchers := interactsh.HasMatchers(request.CompiledOperators)
+	hasInteractMatchers := hasInteractshOperators(request.CompiledOperators)
 	event := eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
 	if len(interactshURLs) > 0 && hasInteractMatchers {
 		event.UsesInteractsh = true
@@ -309,7 +313,7 @@ func (request *Request) completeExecution(
 	dumpResponse(event, request.options, responseBody, input.MetaInput.Input)
 	callback(event)
 
-	matched := event.HasOperatorResult()
+	matched := event.HasOperatorResult() && (len(interactshURLs) == 0 || !hasInteractMatchers || (event.OperatorsResult != nil && event.OperatorsResult.Matched))
 	if len(interactshURLs) > 0 && hasInteractMatchers && request.options.Interactsh != nil {
 		requestData := &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
@@ -327,6 +331,32 @@ func (request *Request) completeExecution(
 		return types.ErrNoMoreRequests
 	}
 	return nil
+}
+
+// hasInteractshOperators reports whether op has an Interactsh matcher/part or
+// a DSL extractor that references an interactsh* variable (ignoring string
+// literals such as contains(body, 'interactsh')).
+func hasInteractshOperators(op *operators.Operators) bool {
+	if interactsh.HasMatchers(op) {
+		return true
+	}
+	if op == nil {
+		return false
+	}
+	for _, extractor := range op.Extractors {
+		for _, expr := range extractor.DSL {
+			compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expr, dsl.HelperFunctions)
+			if err != nil {
+				continue
+			}
+			for _, name := range compiled.Vars() {
+				if stringsutil.HasPrefixI(name, "interactsh") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // stringOutput returns the string value of an action output, or "" when it is

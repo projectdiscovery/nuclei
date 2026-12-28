@@ -622,16 +622,17 @@ func TestJavascriptMultiPortEvaluatesTemplateVariablesPerPort(t *testing.T) {
 
 	templateVars := variables.Variable{
 		LazyEval:                  true,
-		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
 	}
 	templateVars.Set("endpoint", "{{Host}}:{{Port}}")
+	templateVars.Set("auth", "seed")
 	executorOptions.Variables = templateVars
 
 	request := &javascript.Request{
 		ID: "javascript-multiport-vars",
 		Args: map[string]interface{}{
 			"Port":         "8080,8443",
-			"endpoint_arg": "{{endpoint}}",
+			"endpoint_arg": "{{endpoint}}|{{auth}}",
 		},
 		Code: `template["endpoint_arg"];`,
 	}
@@ -639,7 +640,10 @@ func TestJavascriptMultiPortEvaluatesTemplateVariablesPerPort(t *testing.T) {
 
 	target := contextargs.NewWithInput(context.Background(), "example.com")
 	ctx := executorOptions.GetTemplateCtx(target.MetaInput)
-	stale := map[string]interface{}{"endpoint": "{{Host}}:{{Port}}"}
+	stale := map[string]interface{}{
+		"endpoint": "{{Host}}:{{Port}}",
+		"auth":     "seed",
+	}
 	ctx.Merge(stale)
 	ctx.MergeTemplateVariables(stale)
 
@@ -648,7 +652,11 @@ func TestJavascriptMultiPortEvaluatesTemplateVariablesPerPort(t *testing.T) {
 		if event != nil {
 			seen = append(seen, fmt.Sprint(event.InternalEvent["response"]))
 		}
+		// Simulate an internal extractor on port 1 updating auth in templateCtx.
+		if len(seen) == 1 {
+			ctx.Set("auth", "fresh")
+		}
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"example.com:8080", "example.com:8443"}, seen, "every port must evaluate template variables instead of falling back to the block snapshot")
+	require.Equal(t, []string{"example.com:8080|seed", "example.com:8443|fresh"}, seen, "every port must evaluate template variables and preserve values extracted by earlier ports")
 }

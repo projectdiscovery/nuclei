@@ -322,23 +322,38 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 	}
 
 	initialTemplateVars := request.options.TemplateVariables(target.MetaInput)
+	portDynamicValues := omitUnchangedTemplateValues(dynamicValues, initialTemplateVars)
 
 	// Get default port(s) if specified in template
 	ports := request.getPorts()
 	if len(ports) == 0 {
-		return request.executeWithResults("", target, dynamicValues, initialTemplateVars, previous, callback)
+		return request.executeWithResults("", target, portDynamicValues, previous, callback)
 	}
 
 	var errs []error
 
 	for _, port := range ports {
-		err := request.executeWithResults(port, target, dynamicValues, initialTemplateVars, previous, callback)
+		err := request.executeWithResults(port, target, portDynamicValues, previous, callback)
 		if err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	return errkit.Join(errs...)
+}
+
+func omitUnchangedTemplateValues(values output.InternalEvent, templateVars map[string]interface{}) output.InternalEvent {
+	if len(values) == 0 || len(templateVars) == 0 {
+		return values
+	}
+	filtered := make(output.InternalEvent, len(values))
+	for key, value := range values {
+		if templateValue, ok := templateVars[key]; ok && reflect.DeepEqual(value, templateValue) {
+			continue
+		}
+		filtered[key] = value
+	}
+	return filtered
 }
 
 // dialedAddressHost returns the host of a dialed address, without its port.
@@ -434,7 +449,7 @@ func targetHasScheme(input string) bool {
 }
 
 // executeWithResults executes the request
-func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues output.InternalEvent, initialTemplateVars map[string]interface{}, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	input := target.Clone()
 	targetIsURL := targetHasScheme(input.MetaInput.Input)
 	// use network port updates input with new port requested in template file
@@ -478,7 +493,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(optionVars)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	scope.AddDataIgnoringTemplate(dynamicValues, initialTemplateVars)
+	scope.AddData(dynamicValues)
 	scope.AddData(requestVars, hostnameVariables, request.options.Constants)
 
 	var interactshURLs []string
