@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"regexp"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -38,6 +39,9 @@ type capabilityDefinition struct {
 	stat         string
 	flag         string
 	templateKind string
+	// message overrides MissingFlagMessage for a capability whose flag is not
+	// the one that turns it on, such as -no-interactsh.
+	message      func(templatePath string) string
 	loadBlocking bool
 	enabled      func(*types.Options) bool
 	required     func(*Template) bool
@@ -112,8 +116,11 @@ var capabilityDefinitions = []capabilityDefinition{
 	{
 		capability:   CapabilityInteractsh,
 		stat:         ExcludedInteractshTemplateStats,
-		flag:         "-interactsh",
+		flag:         "-no-interactsh",
 		templateKind: "interactsh",
+		message: func(templatePath string) string {
+			return fmt.Sprintf("interactsh is turned off, so the interactsh template %q cannot run (remove -no-interactsh to run it).", templatePath)
+		},
 		loadBlocking: true,
 		enabled: func(options *types.Options) bool {
 			return !options.NoInteractsh
@@ -196,6 +203,10 @@ func (capability Capability) definition() (capabilityDefinition, bool) {
 
 // MissingFlagMessage returns a per-template message for a missing capability.
 func (capability Capability) MissingFlagMessage(templatePath string) string {
+	if definition, found := capability.definition(); found && definition.message != nil {
+		return definition.message(templatePath)
+	}
+
 	return fmt.Sprintf("%s flag is required for %s template %q.", capability.Flag(), capability.TemplateKind(), templatePath)
 }
 
@@ -269,36 +280,142 @@ func (template *Template) requiresGlobalMatchers() bool {
 // reads one. Either way it cannot run with -no-interactsh, where every request
 // of it fails before it leaves and the scan reports no results over a template
 // that never ran.
+//
+// The check covers every place a request can carry the marker: raw and path for
+// http, the body, header values and payload values of a structured request, the
+// data of a network input, and the arguments of a javascript request. The
+// @tls-sni annotation asks for the same URL without braces, and a DSL that names
+// interactsh_protocol or another interaction part reads one, so both count as a
+// dependency. A DSL string that merely contains the word, such as
+// contains(body, 'interactsh'), does not: it reads the response, not a client.
 func (template *Template) requiresInteractsh() bool {
 	for _, request := range template.RequestsHTTP {
 		if request == nil {
 			continue
 		}
 		for _, raw := range request.Raw {
-			if marker.HasInteractshURLMarker(raw) {
+			if interactshMarkers(raw) {
 				return true
 			}
 		}
 		for _, path := range request.Path {
-			if marker.HasInteractshURLMarker(path) {
+			if interactshMarkers(path) {
 				return true
 			}
 		}
-		for _, matcher := range request.Matchers {
-			if matcher == nil {
-				continue
-			}
-			for _, dsl := range matcher.DSL {
-				if stringsutil.ContainsAnyI(dsl, "interactsh") {
-					return true
-				}
-			}
-			if stringsutil.HasPrefixI(matcher.Part, "interactsh") {
+		if interactshMarkers(request.Body) {
+			return true
+		}
+		for _, value := range request.Headers {
+			if interactshMarkers(value) {
 				return true
 			}
 		}
-		for _, extractor := range request.Extractors {
-			if extractor != nil && stringsutil.HasPrefixI(extractor.Part, "interactsh") {
+		for _, payload := range request.Payloads {
+			if interactshPayload(payload) {
+				return true
+			}
+		}
+		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
+			return true
+		}
+	}
+
+	for _, request := range template.RequestsNetwork {
+		if request == nil {
+			continue
+		}
+		for _, input := range request.Inputs {
+			if input != nil && interactshMarkers(input.Data) {
+				return true
+			}
+		}
+	}
+
+	for _, request := range template.RequestsJavascript {
+		if request == nil {
+			continue
+		}
+		for _, argument := range request.Args {
+			if text, ok := argument.(string); ok && interactshMarkers(text) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// interactshPayload reports whether a payload value asks for an interaction URL.
+// A payload is a list of values or a single value, and both are rendered.
+func interactshPayload(payload interface{}) bool {
+	switch typed := payload.(type) {
+	case string:
+		return interactshMarkers(typed)
+	case []string:
+		for _, value := range typed {
+			if interactshMarkers(value) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, value := range typed {
+			if text, ok := value.(string); ok && interactshMarkers(text) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// interactshSNIAnnotation matches the raw-request annotation that asks for an
+// interaction URL as the TLS server name, the same contract the runtime reads.
+var interactshSNIAnnotation = regexp.MustCompile(`(?m)^[\t ]*@tls-sni:[\t ]*(?:https?://)?interactsh-url[\t ]*\r?$`)
+
+// interactshMarkers reports whether text asks for an interaction URL.
+func interactshMarkers(text string) bool {
+	return marker.HasInteractshURLMarker(text) || interactshSNIAnnotation.MatchString(text)
+}
+
+// interactshPartNames are the event parts that carry interaction data.
+var interactshPartNames = []string{"interactsh_protocol", "interactsh_ip", "interactsh_request", "interactsh_response"}
+
+// operatorsReadInteractsh reports whether a matcher or extractor reads
+// interaction data, by part or by naming a part in its DSL.
+func operatorsReadInteractsh(matchersList []*matchers.Matcher, extractorsList []*extractors.Extractor) bool {
+	for _, matcher := range matchersList {
+		if matcher == nil {
+			continue
+		}
+		if stringsutil.HasPrefixI(matcher.Part, "interactsh") {
+			return true
+		}
+		if namesInteractshPart(matcher.DSL) {
+			return true
+		}
+	}
+	for _, extractor := range extractorsList {
+		if extractor == nil {
+			continue
+		}
+		if stringsutil.HasPrefixI(extractor.Part, "interactsh") {
+			return true
+		}
+		if namesInteractshPart(extractor.DSL) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// namesInteractshPart reports whether a DSL expression reads one of the parts
+// that carry interaction data.
+func namesInteractshPart(dsl []string) bool {
+	for _, expression := range dsl {
+		for _, part := range interactshPartNames {
+			if stringsutil.ContainsAnyI(expression, part) {
 				return true
 			}
 		}

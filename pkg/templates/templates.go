@@ -771,6 +771,9 @@ func (template *Template) IsEnabledFor(caps Capabilities) bool {
 
 func (caps Capabilities) toCapabilitySet() CapabilitySet {
 	return CapabilitySet{
+		// the deprecated set cannot express interactsh, and a template that needs
+		// it was enabled before the capability existed
+		CapabilityInteractsh:    true,
 		CapabilityHeadless:      caps.Headless,
 		CapabilityCode:          caps.Code,
 		CapabilityDAST:          caps.DAST,

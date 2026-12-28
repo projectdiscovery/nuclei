@@ -84,3 +84,148 @@ func TestLoadSkipsATemplateThatOnlyReadsInteractionsWhenInteractshIsOff(t *testi
 		"a template that reads interactions cannot run without an interactsh client")
 	require.Equal(t, before+1, stats.GetValue(templates.ExcludedInteractshTemplateStats))
 }
+
+// TestLoadSkipsEveryShapeOfInteractshDependency covers the places a request can
+// carry the marker, and the one place it must not be read as one: a DSL string
+// that mentions the word but reads the response body.
+func TestLoadSkipsEveryShapeOfInteractshDependency(t *testing.T) {
+	fixtures := []struct {
+		name     string
+		content  string
+		excluded bool
+	}{
+		{
+			name: "body.yaml",
+			content: `id: oast-body
+info:
+  name: Body marker
+  author: pdteam
+  severity: info
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}"
+    body: "callback={{interactsh-url}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: true,
+		},
+		{
+			name: "header.yaml",
+			content: `id: oast-header
+info:
+  name: Header marker
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    headers:
+      X-Callback: "{{interactsh-url}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: true,
+		},
+		{
+			name: "payload.yaml",
+			content: `id: oast-payload
+info:
+  name: Payload marker
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?c={{p}}"
+    payloads:
+      p:
+        - "{{interactsh-url}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: true,
+		},
+		{
+			name: "annotation.yaml",
+			content: `id: oast-annotation
+info:
+  name: SNI annotation
+  author: pdteam
+  severity: info
+http:
+  - raw:
+      - |
+        @tls-sni: interactsh-url
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: true,
+		},
+		{
+			name: "dsl-literal.yaml",
+			content: `id: dsl-literal
+info:
+  name: DSL mentions the word
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: dsl
+        dsl:
+          - "contains(body, 'interactsh')"
+`,
+			excluded: false,
+		},
+		{
+			name: "plain.yaml",
+			content: `id: plain
+info:
+  name: Plain
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: false,
+		},
+	}
+
+	for _, fixture := range fixtures {
+		t.Run(fixture.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), fixture.name)
+			require.NoError(t, os.WriteFile(path, []byte(fixture.content), 0o600))
+
+			store, _ := newValidateStore(t, "loader-interactsh-"+fixture.name, path)
+			store.config.ExecutorOptions.Options.NoInteractsh = true
+			before := stats.GetValue(templates.ExcludedInteractshTemplateStats)
+			require.NoError(t, store.Load())
+
+			if fixture.excluded {
+				require.Empty(t, store.Templates(), "this template needs an interactsh client")
+				require.Equal(t, before+1, stats.GetValue(templates.ExcludedInteractshTemplateStats),
+					"the template has to be counted once as kept out")
+				return
+			}
+
+			require.Len(t, store.Templates(), 1, "this template does not need an interactsh client")
+			require.Equal(t, before, stats.GetValue(templates.ExcludedInteractshTemplateStats))
+		})
+	}
+}
