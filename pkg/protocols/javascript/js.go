@@ -250,6 +250,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if err != nil {
 			return errkit.Newf("could not execute pre-condition: %s", err)
 		}
+		result = withEncodedLists(result)
 		if types.ToString(result["error"]) != "" {
 			gologger.Warning().Msgf("[%s] Init failed with error %v\n", request.TemplateID, result["error"])
 			return nil
@@ -610,7 +611,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				outError = errkit.New("pre-condition not satisfied skipping template execution")
 			}
 
-			results := map[string]interface{}(result)
+			results := map[string]interface{}(withEncodedLists(result))
 			results["error"] = outError.Error()
 
 			// generate and return failed event
@@ -945,7 +946,7 @@ func (request *Request) executeRequestWithPayloads(
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(results))
+		msg := fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(withEncodedLists(results)))
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
 			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
 		}
@@ -974,7 +975,7 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	if len(listExports) > 0 && len(interactshURLs) == 0 {
-		return request.emitListEvents(data, payload, listExports, callback)
+		return request.emitListEvents(ctx, data, payload, listExports, callback)
 	}
 
 	var event *output.InternalWrappedEvent
@@ -1001,13 +1002,19 @@ func (request *Request) executeRequestWithPayloads(
 // the lists have to be the same length. An empty list emits no event: there is
 // no row to report. The keys are the caller's to check: the only caller refuses
 // a reserved one before it gets here.
-func (request *Request) emitListEvents(data map[string]interface{}, payload map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
+func (request *Request) emitListEvents(ctx context.Context, data map[string]interface{}, payload map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
 	length, err := listEventCount(lists)
 	if err != nil {
 		return request.emitListFailure(data, payload, err, callback)
 	}
+	// The callers check stop-at-first-match only after every row is emitted, so
+	// the rows check it themselves.
+	stopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch || request.options.StopAtFirstMatch
 
 	for i := range length {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// The payload keeps the precedence it has on the single-event path, so
 		// it is merged into the base event first. The element of an exported
 		// list is what the event is about, so it is assigned after the merge
@@ -1024,6 +1031,9 @@ func (request *Request) emitListEvents(data map[string]interface{}, payload map[
 			wrappedEvent.OperatorsResult.PayloadValues = payload
 		})
 		callback(event)
+		if stopAtFirstMatch && event.OperatorsResult != nil && event.OperatorsResult.Matched {
+			break
+		}
 	}
 	return nil
 }
@@ -1119,6 +1129,30 @@ func listString(list []interface{}) (string, error) {
 		return "", errkit.Wrap(err, "could not encode an exported list")
 	}
 	return encoded, nil
+}
+
+// withEncodedLists returns result with each exported list replaced by its
+// string form, and left out when the encoder refuses it, for the paths that
+// format a result instead of emitting one event per element: formatting a list
+// that holds a cycle never ends. A result without a list is returned as it is.
+func withEncodedLists(result compiler.ExecuteResult) compiler.ExecuteResult {
+	lists := result.ExportedLists()
+	if len(lists) == 0 {
+		return result
+	}
+	cleaned := make(compiler.ExecuteResult, len(result))
+	for key, value := range result {
+		cleaned[key] = value
+	}
+	for key, list := range lists {
+		encoded, err := listString(list)
+		if err != nil {
+			delete(cleaned, key)
+			continue
+		}
+		cleaned[key] = encoded
+	}
+	return cleaned
 }
 
 // encodeListJSON encodes an exported element or list without HTML escaping.

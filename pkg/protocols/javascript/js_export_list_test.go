@@ -2,7 +2,10 @@ package javascript_test
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -11,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	javascript "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,8 +22,32 @@ import (
 // and returns the events it emitted.
 func runJavascriptRequest(t *testing.T, request *javascript.Request) ([]*output.InternalWrappedEvent, error) {
 	t.Helper()
+	return runJavascriptRequestWithOptions(t, request, nil)
+}
+
+// runJavascriptRequestWithOptions is runJavascriptRequest with the scan options
+// changed by configure before the request runs.
+func runJavascriptRequestWithOptions(t *testing.T, request *javascript.Request, configure func(*types.Options)) ([]*output.InternalWrappedEvent, error) {
+	t.Helper()
+	return runJavascriptRequestWithContext(t, request, context.Background(), nil, configure)
+}
+
+// runJavascriptRequestWithContext is runJavascriptRequestWithOptions with the
+// scan context and a callback run on each emitted event.
+func runJavascriptRequestWithContext(t *testing.T, request *javascript.Request, ctx context.Context, onEvent func(*output.InternalWrappedEvent), configure func(*types.Options)) ([]*output.InternalWrappedEvent, error) {
+	t.Helper()
+	return runJavascriptRequestWithData(t, request, ctx, nil, onEvent, configure)
+}
+
+// runJavascriptRequestWithData is runJavascriptRequestWithContext with the
+// dynamic values passed to the request execution.
+func runJavascriptRequestWithData(t *testing.T, request *javascript.Request, ctx context.Context, dynamicValues output.InternalEvent, onEvent func(*output.InternalWrappedEvent), configure func(*types.Options)) ([]*output.InternalWrappedEvent, error) {
+	t.Helper()
 
 	options := testutils.DefaultOptions.Copy()
+	if configure != nil {
+		configure(options)
+	}
 	options.SetExecutionID(t.Name())
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
@@ -30,10 +58,13 @@ func runJavascriptRequest(t *testing.T, request *javascript.Request) ([]*output.
 	require.NoError(t, request.Compile(executorOptions))
 
 	var events []*output.InternalWrappedEvent
-	target := contextargs.NewWithInput(context.Background(), "https://example.com:443")
-	err := request.ExecuteWithResults(target, nil, nil, func(event *output.InternalWrappedEvent) {
+	target := contextargs.NewWithInput(ctx, "https://example.com:443")
+	err := request.ExecuteWithResults(target, dynamicValues, nil, func(event *output.InternalWrappedEvent) {
 		if event != nil {
 			events = append(events, event)
+			if onEvent != nil {
+				onEvent(event)
+			}
 		}
 	})
 	return events, err
@@ -332,4 +363,166 @@ func TestExportAsListEncodeErrorLeavesTheValueOut(t *testing.T) {
 	// has nothing to format
 	require.NotContains(t, events[0].InternalEvent, "items")
 	require.Equal(t, false, events[0].InternalEvent["success"])
+}
+
+// With stop-at-first-match, the first element that matches is the last event:
+// the rows after it are not emitted.
+func TestExportAsListStopsAtFirstMatch(t *testing.T) {
+	request := &javascript.Request{
+		ID:               "export-as-list-stop",
+		StopAtFirstMatch: true,
+		Code:             `ExportAsList("users", ["b1", "a1", "a2", "a3"]); Export("x");`,
+		Matchers: []*matchers.Matcher{{
+			Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+			DSL:  []string{`contains(users, "a")`},
+		}},
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	require.False(t, events[0].OperatorsResult != nil && events[0].OperatorsResult.Matched)
+	require.True(t, events[1].OperatorsResult.Matched)
+	require.Equal(t, "a1", events[1].InternalEvent["users"])
+}
+
+// A cancelled scan stops emitting the remaining rows of an exported list.
+func TestExportAsListHonorsCancelledScan(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request := &javascript.Request{
+		ID:   "export-as-list-cancelled",
+		Code: `ExportAsList("users", ["a", "b", "c"]); Export("ok");`,
+	}
+
+	events, err := runJavascriptRequestWithContext(t, request, ctx, func(*output.InternalWrappedEvent) {
+		cancel()
+	}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, events, 1)
+}
+
+// childEnv names the test a child process runs for runInChild.
+const childEnv = "NUCLEI_EXPORT_LIST_CHILD"
+
+// runInChild runs the calling test again in a child process, with childEnv set
+// to its name, and fails unless the child passes. A stack overflow cannot be
+// recovered, so a test that would die of one runs where it cannot take the
+// whole test binary with it. It reports whether this is the child.
+func runInChild(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(childEnv) == t.Name() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	cmd.Env = append(os.Environ(), childEnv+"="+t.Name())
+	out, err := cmd.CombinedOutput()
+	if len(out) > 4096 {
+		out = out[:4096]
+	}
+	require.NoError(t, err, "child process failed:\n%s", out)
+	return false
+}
+
+// cyclicList is a script that exports, under key, a list whose element refers
+// to itself.
+func cyclicList(key string) string {
+	return `
+		const ` + key + `Item = {name: "a"};
+		` + key + `Item.self = ` + key + `Item;
+		ExportAsList("` + key + `", [` + key + `Item]);
+	`
+}
+
+// debugAndStore turns on the response dump of -debug and -store-resp.
+func debugAndStore(options *types.Options) {
+	options.Debug = true
+	options.StoreResponse = true
+}
+
+// The response dump under -debug and -store-resp formats every value the script
+// exported, so a list the encoder refuses must not reach it either: a cycle
+// never ends and the stack overflow kills the scan.
+func TestExportAsListEncodeErrorLeavesTheResponseDump(t *testing.T) {
+	if !runInChild(t) {
+		return
+	}
+	request := &javascript.Request{
+		ID:   "export-as-list-cycle-dump",
+		Code: cyclicList("items") + `Export("ok");`,
+	}
+	events, err := runJavascriptRequestWithOptions(t, request, debugAndStore)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].InternalEvent["error"], "cycle")
+}
+
+// A precondition that fails emits an event with what the precondition script
+// exported, so a list it exported must not reach that event as the raw list.
+func TestExportAsListInAPreconditionLeavesItsEvent(t *testing.T) {
+	if !runInChild(t) {
+		return
+	}
+	request := &javascript.Request{
+		ID:           "export-as-list-cycle-precondition",
+		PreCondition: cyclicList("items") + `false;`,
+		Code:         `Export("ok");`,
+		Matchers: []*matchers.Matcher{{
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"a"},
+			Part:  "items",
+		}},
+	}
+	events, err := runJavascriptRequestWithOptions(t, request, debugAndStore)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.NotContains(t, events[0].InternalEvent, "items")
+}
+
+// The init script's error and response are formatted when the template
+// compiles, so a list it exported under either key must not reach them as the
+// raw list.
+func TestExportAsListInInitLeavesItsResult(t *testing.T) {
+	if !runInChild(t) {
+		return
+	}
+	request := &javascript.Request{
+		ID:   "export-as-list-cycle-init",
+		Init: cyclicList("error") + cyclicList("response"),
+		Code: `Export("ok");`,
+	}
+	events, err := runJavascriptRequestWithOptions(t, request, debugAndStore)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+}
+
+// The synthetic failure fields win over a payload key of the same name, so the
+// cause and cleared success still reach the event.
+func TestExportAsListFailureFieldsWinOverPayload(t *testing.T) {
+	for _, payloadKey := range []string{"error", "success"} {
+		t.Run(payloadKey, func(t *testing.T) {
+			request := &javascript.Request{
+				ID:       "export-as-list-failure-fields-payload",
+				Payloads: map[string]interface{}{payloadKey: []interface{}{"from-payload"}},
+				Code: `
+					ExportAsList("users", ["a"]);
+					ExportAsList("roles", ["x", "y"]);
+					Export("ok");
+				`,
+				Matchers: []*matchers.Matcher{{
+					Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+					DSL:  []string{`success == true`},
+				}},
+			}
+
+			events, err := runJavascriptRequest(t, request)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.Contains(t, events[0].InternalEvent["error"], "different lengths")
+			require.Equal(t, false, events[0].InternalEvent["success"])
+			require.False(t, events[0].OperatorsResult != nil && events[0].OperatorsResult.Matched)
+		})
+	}
 }
