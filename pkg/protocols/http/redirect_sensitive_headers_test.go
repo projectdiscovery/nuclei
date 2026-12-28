@@ -43,13 +43,15 @@ func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) 
 		_, _ = fmt.Fprint(w, "landed")
 	}))
 	server.Listener = listener
+	// Listen on both loopback spellings. macOS only assigns 127.0.0.1 to
+	// loopback by default, so the redirect target is 127.0.0.2 on every OS.
 	server.Start()
 	t.Cleanup(server.Close)
 
 	originURL := "http://127.0.0.1:" + port
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
-	options.CustomHeaders = []string{"X-CLI-Key: from-cli"}
+	options.CustomHeaders = []string{"User-Agent: custom-agent", "X-CLI-Key: from-cli"}
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
@@ -57,7 +59,7 @@ func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) 
 	t.Cleanup(executerOpts.RateLimiter.Stop)
 
 	secretFile := filepath.Join(t.TempDir(), "secrets.yaml")
-	secret := fmt.Sprintf("static:\n  - type: Header\n    domains:\n      - 127.0.0.1:%s\n    headers:\n      - key: X-Secret-Key\n        value: from-secret\n", port)
+	secret := fmt.Sprintf("static:\n  - type: Header\n    domains:\n      - 127.0.0.1:%s\n      - localhost:%s\n    headers:\n      - key: X-Secret-Key\n        value: from-secret\n", port, port)
 	require.NoError(t, os.WriteFile(secretFile, []byte(secret), 0o600))
 	provider, err := authprovider.NewFileAuthProvider(secretFile, nil)
 	require.NoError(t, err)
@@ -82,5 +84,6 @@ func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) 
 	defer mu.Unlock()
 	require.Empty(t, seen.Get("X-CLI-Key"), "-H header reached the redirect target")
 	require.Empty(t, seen.Get("X-Secret-Key"), "secrets-file header reached the redirect target")
+	require.Equal(t, "custom-agent", seen.Get("User-Agent"), "a non-secret custom User-Agent must not be replaced by Go's default")
 	require.Equal(t, "from-template", seen.Get("X-Template-Key"), "template header must stay on the request")
 }

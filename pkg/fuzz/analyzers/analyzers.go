@@ -12,6 +12,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -143,6 +144,10 @@ func SetValueAndRebuild(gr fuzz.GeneratedRequest, value string) (*retryablehttp.
 			}
 			rebuilt.Header[k] = vs
 		}
+		ctx := rebuilt.Context()
+		ctx = httpclientpool.WithRedirectSensitiveHeaders(ctx, httpclientpool.RedirectSensitiveHeaderNames(gr.Request))
+		ctx = httpclientpool.WithRedirectAuthProvider(ctx, httpclientpool.RedirectAuthProvider(gr.Request))
+		rebuilt = rebuilt.WithContext(ctx)
 	}
 	return rebuilt, nil
 }

@@ -3191,14 +3191,18 @@ func (request *Request) setCustomHeaders(req *generatedRequest) {
 			// lowercase?
 			if kk == "Host" {
 				req.request.Host = vv
-				req.markRedirectSensitiveHeader(k)
+				if shouldMarkCustomHeader(k) {
+					req.markRedirectSensitiveHeader(k)
+				}
 
 				continue
 			}
 
 			req.request.Header[kk] = []string{vv}
 		}
-		req.markRedirectSensitiveHeader(k)
+		if shouldMarkCustomHeader(k) {
+			req.markRedirectSensitiveHeader(k)
+		}
 	}
 }
 

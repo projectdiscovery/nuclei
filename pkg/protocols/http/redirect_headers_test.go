@@ -33,7 +33,7 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 
 	generated := &generatedRequest{request: req}
 	request := &Request{
-		customHeaders: map[string]string{"X-CLI-Header": "from-cli"},
+		customHeaders: map[string]string{"X-CLI-Header": "from-cli", "User-Agent": "custom-agent"},
 		options:       &protocols.ExecutorOptions{},
 	}
 	request.setCustomHeaders(generated)
@@ -52,6 +52,7 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	require.Contains(t, generated.redirectSensitiveHeaders, "x-secret-dup", "a secrets header is marked even when its value matches the template")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-template")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-probe", "template-only headers must stay unmarked")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "user-agent", "non-secret presentation headers are not credentials")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "X-Probe", "case variants of template-only headers must stay unmarked")
 
 	// No strategies means no marked headers, even when the template carries
