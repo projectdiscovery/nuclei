@@ -63,9 +63,8 @@ func emptyPayloadError(name string) error {
 // file is read the same way, so both spellings of a list give the same values.
 // A carriage return before the newline is stripped as a file read strips it.
 func inlinePayloadLines(text string) []string {
-	lines := strings.Split(text, "\n")
-	elements := make([]string, 0, len(lines))
-	for _, line := range lines {
+	var elements []string
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			continue
