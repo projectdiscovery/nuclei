@@ -26,6 +26,7 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/retryablehttp-go"
 )
 
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {
@@ -449,4 +450,105 @@ func TestHeadlessUnusedInteractshVariableStillDeliversCallback(t *testing.T) {
 	require.NotNil(t, oastEvent.OperatorsResult)
 	require.False(t, oastEvent.OperatorsResult.Matched, "interactsh matcher must not match synchronously before OOB hit")
 	require.Equal(t, []string{"xyz789"}, oastEvent.OperatorsResult.DynamicValues["token"])
+
+	// A DSL extractor reading interactsh_request must also keep registration active.
+	dslExtractorReq := &Request{
+		ID: "headless-dsl-oast-extractor",
+		Operators: operators.Operators{
+			Extractors: []*extractors.Extractor{{
+				Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.DSLExtractor},
+				DSL:  []string{"interactsh_request"},
+			}},
+		},
+	}
+	require.NoError(t, dslExtractorReq.Compile(executerOpts))
+
+	var dslEvent *output.InternalWrappedEvent
+	err = dslExtractorReq.completeExecution(
+		input,
+		input.MetaInput,
+		dslExtractorReq.responseToDSLMap("ok", "", "200", "", input.MetaInput.Input, input.MetaInput.Input, ""),
+		engine.ActionData{},
+		map[string]interface{}{"oast": oastURL},
+		[]string{oastURL},
+		"ok",
+		func(event *output.InternalWrappedEvent) {
+			dslEvent = event
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, dslEvent)
+	require.True(t, dslEvent.UsesInteractsh)
+}
+
+func TestHeadlessFuzzingForwardsPreparedInteractshURLs(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.InteractionsCoolDownPeriod = 0
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "headless-fuzz-oast-forward"})
+	executerOpts.Browser = &engine.Browser{}
+	executerOpts.Flow = "headless();"
+
+	templateVars := variables.Variable{
+		LazyEval:                  true,
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+	}
+	templateVars.Set("oast", "{{interactsh-url}}")
+	executerOpts.Variables = templateVars
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	executerOpts.Interactsh = client
+
+	rule := &fuzz.Rule{
+		Part: "query",
+		Type: "replace",
+		Mode: "single",
+		Fuzz: fuzz.SliceOrMapSlice{Value: []string{"{{oast}}"}},
+	}
+	request := &Request{
+		ID:      "headless-fuzz-oast-forward",
+		Fuzzing: []*fuzz.Rule{rule},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	target := contextargs.NewWithInput(context.Background(), "https://example.com?q=init")
+	ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+	stale := map[string]interface{}{"oast": "{{interactsh-url}}"}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+
+	preparedInput, _, vars, interactURLs, err := request.prepareVariables(target, output.InternalEvent(ctx.GetAll()))
+	require.NoError(t, err)
+	require.Len(t, interactURLs, 1)
+
+	baseReq, err := retryablehttp.NewRequest("GET", preparedInput.MetaInput.Input, nil)
+	require.NoError(t, err)
+
+	var gotURLs []string
+	err = rule.Execute(&fuzz.ExecuteRuleInput{
+		Input:        preparedInput,
+		InteractURLs: interactURLs,
+		Values:       vars,
+		BaseRequest:  baseReq,
+		Callback: func(gr fuzz.GeneratedRequest) bool {
+			gotURLs = append(gotURLs, gr.InteractURLs...)
+			return true
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, interactURLs, gotURLs)
 }

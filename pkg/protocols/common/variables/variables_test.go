@@ -736,4 +736,15 @@ paths:
 	got := templateVars.EvaluateScope(scope).Values
 	require.Equal(t, "Bearer abc123", got["auth"], "stale block-entry template value must not shadow re-evaluation")
 	require.Equal(t, "/admin", got["paths"], "changed slice expansion must stay data")
+
+	// When a response clears template ownership and stores an extracted list as
+	// terminal data, a branch scalar equal to the block-entry snapshot must
+	// still override that list rather than being skipped.
+	seedVars := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(`auth: "seed"`), &seedVars))
+	seedInitial := seedVars.EvaluateScope(NewScope()).TemplateValues
+	branchScope := NewScope().
+		AddData(map[string]interface{}{"auth": []string{"seed", "other"}}).
+		AddDataIgnoringTemplate(map[string]interface{}{"auth": "seed"}, seedInitial)
+	require.Equal(t, "seed", seedVars.EvaluateScope(branchScope).Values["auth"])
 }

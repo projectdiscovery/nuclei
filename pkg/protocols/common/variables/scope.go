@@ -91,7 +91,8 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 }
 
 // AddDataIgnoringTemplate adds terminal data values to the scope, skipping keys
-// whose value still matches the template-owned snapshot in templateValues.
+// whose value still matches the template-owned snapshot in templateValues when
+// the scope's current entry is still template-owned.
 func (s *Scope) AddDataIgnoringTemplate(values, templateValues map[string]interface{}) *Scope {
 	if s == nil {
 		return s
@@ -99,7 +100,9 @@ func (s *Scope) AddDataIgnoringTemplate(values, templateValues map[string]interf
 
 	for key, value := range values {
 		if templateValue, ok := templateValues[key]; ok && reflect.DeepEqual(value, templateValue) {
-			continue
+			if existing, exists := s.values[key]; !exists || existing.kind == scopeValueTemplate {
+				continue
+			}
 		}
 		s.AddDataValue(key, value)
 	}

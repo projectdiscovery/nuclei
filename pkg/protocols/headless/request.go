@@ -62,7 +62,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	}
 	// verify if fuzz elaboration was requested
 	if len(request.Fuzzing) > 0 {
-		return request.executeFuzzingRule(input, templateCtxInput, vars, previous, wrappedCallback)
+		return request.executeFuzzingRule(input, templateCtxInput, vars, previous, interactshURLs, wrappedCallback)
 	}
 	if request.generator != nil {
 		iterator := request.generator.NewIterator()
@@ -402,7 +402,7 @@ func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.
 }
 
 // executeFuzzingRule executes a fuzzing rule in the template request
-func (request *Request) executeFuzzingRule(input *contextargs.Context, templateCtxInput *contextargs.MetaInput, payloads map[string]interface{}, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+func (request *Request) executeFuzzingRule(input *contextargs.Context, templateCtxInput *contextargs.MetaInput, payloads map[string]interface{}, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
 	// check for operator matches by wrapping callback
 	gotmatches := false
 	fuzzRequestCallback := func(gr fuzz.GeneratedRequest) bool {
@@ -431,10 +431,11 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, templateC
 
 	for _, rule := range request.Fuzzing {
 		err := rule.Execute(&fuzz.ExecuteRuleInput{
-			Input:       input,
-			Callback:    fuzzRequestCallback,
-			Values:      payloads,
-			BaseRequest: baseRequest,
+			Input:        input,
+			Callback:     fuzzRequestCallback,
+			InteractURLs: interactshURLs,
+			Values:       payloads,
+			BaseRequest:  baseRequest,
 		})
 		if err == types.ErrNoMoreRequests {
 			return nil

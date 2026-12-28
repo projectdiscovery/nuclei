@@ -753,8 +753,13 @@ func HasMatchers(op *operators.Operators) bool {
 			return true
 		}
 	}
-	for _, matcher := range op.Extractors {
-		if stringsutil.HasPrefixI(matcher.Part, "interactsh") {
+	for _, extractor := range op.Extractors {
+		for _, dsl := range extractor.DSL {
+			if stringsutil.ContainsAnyI(dsl, "interactsh") {
+				return true
+			}
+		}
+		if stringsutil.HasPrefixI(extractor.Part, "interactsh") {
 			return true
 		}
 	}
