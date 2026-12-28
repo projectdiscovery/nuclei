@@ -1016,3 +1016,127 @@ func TestFileExecuteWithAndConditionReadErrorBeforeData(t *testing.T) {
 	require.Nil(t, event)
 	require.Empty(t, matches)
 }
+
+func TestFileExecuteWithArchiveDisabled(t *testing.T) {
+	newReq := func(t *testing.T, id string, archive bool, extensions []string, m *matchers.Matcher) *Request {
+		t.Helper()
+		options := testutils.DefaultOptions.Copy()
+		testutils.Init(options)
+		t.Cleanup(func() { testutils.Cleanup(options) })
+		executorOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   id,
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+		req := &Request{
+			ID:         id,
+			MaxSize:    "1Gb",
+			Extensions: extensions,
+			Archive:    archive,
+			Operators: operators.Operators{
+				Matchers: []*matchers.Matcher{m},
+			},
+		}
+		require.NoError(t, req.Compile(executorOpts))
+		return req
+	}
+
+	runMatchPaths := func(t *testing.T, req *Request, target string) []string {
+		t.Helper()
+		var (
+			mu      sync.Mutex
+			matched []string
+		)
+		err := req.ExecuteWithResults(contextargs.NewWithInput(t.Context(), target), nil, nil, func(event *output.InternalWrappedEvent) {
+			if event == nil || event.OperatorsResult == nil || !event.OperatorsResult.Matched {
+				return
+			}
+			mu.Lock()
+			if path, ok := event.InternalEvent["matched"].(string); ok {
+				matched = append(matched, path)
+			}
+			mu.Unlock()
+		})
+		require.NoError(t, err)
+		return matched
+	}
+
+	t.Run("plain text files with archive substrings in filename", func(t *testing.T) {
+		tempDir := t.TempDir()
+		names := []string{
+			"multi-user.target",
+			"deploy.target.yaml",
+			"notes.zip.txt",
+			"data.rare.json",
+			"sample.7z.txt",
+			"log.gz.txt",
+			"app.bridge.yaml",
+		}
+		var wantPaths []string
+		for _, name := range names {
+			p := filepath.Join(tempDir, name)
+			wantPaths = append(wantPaths, p)
+			require.NoError(t, os.WriteFile(p, []byte("SECRET_TOKEN_VALUE\n"), permissionutil.TempFilePermission))
+		}
+
+		req := newReq(t, "test-archive-false-substrings", false, []string{"all"}, &matchers.Matcher{
+			Name:  "token",
+			Part:  "raw",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"SECRET_TOKEN_VALUE"},
+		})
+		matched := runMatchPaths(t, req, tempDir)
+		require.ElementsMatch(t, wantPaths, matched, "plain-text files with archive substrings in their names must match when archive is false")
+	})
+
+	t.Run("raw docx and allowlisted zip match raw bytes when archive is false", func(t *testing.T) {
+		tempDir := t.TempDir()
+		secret := strings.Repeat("INNER_ARCHIVE_SECRET_", 8)
+		zipBytes := zipFile(t, "word/document.xml", []byte(secret))
+		require.NotContains(t, string(zipBytes), "INNER_ARCHIVE_SECRET_")
+
+		docxPath := filepath.Join(tempDir, "report.docx")
+		zipPath := filepath.Join(tempDir, "bundle.zip")
+		require.NoError(t, os.WriteFile(docxPath, zipBytes, permissionutil.TempFilePermission))
+		require.NoError(t, os.WriteFile(zipPath, zipBytes, permissionutil.TempFilePermission))
+
+		offset0 := 0
+		rawReq := newReq(t, "test-archive-false-raw-zip", false, []string{".docx", ".zip"}, &matchers.Matcher{
+			Name:   "pk-header",
+			Part:   "raw",
+			Type:   matchers.MatcherTypeHolder{MatcherType: matchers.BinaryMatcher},
+			Binary: []string{"504b0304"},
+			Offset: &offset0,
+		})
+		require.ElementsMatch(t, []string{docxPath, zipPath}, runMatchPaths(t, rawReq, tempDir))
+	})
+
+	t.Run("archives are not unpacked when archive is false and still unpack when true", func(t *testing.T) {
+		tempDir := t.TempDir()
+		secret := strings.Repeat("INNER_ARCHIVE_SECRET_", 8)
+		docxBytes := zipFile(t, "word/document.xml", []byte(secret))
+		gzBytes := gzipFile(t, []byte(secret))
+		require.NotContains(t, string(docxBytes), "INNER_ARCHIVE_SECRET_")
+		require.NotContains(t, string(gzBytes), "INNER_ARCHIVE_SECRET_")
+
+		require.NoError(t, os.WriteFile(filepath.Join(tempDir, "report.docx"), docxBytes, permissionutil.TempFilePermission))
+		require.NoError(t, os.WriteFile(filepath.Join(tempDir, "payload.dat"), gzBytes, permissionutil.TempFilePermission))
+
+		// Inner archive contents must NOT be unpacked or matched when archive is false.
+		noUnpackReq := newReq(t, "test-archive-false-no-unpack", false, []string{"all"}, &matchers.Matcher{
+			Name:  "inner-secret",
+			Part:  "raw",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"INNER_ARCHIVE_SECRET_"},
+		})
+		require.Empty(t, runMatchPaths(t, noUnpackReq, tempDir), "archive contents must not be unpacked when archive is false")
+
+		// Control: with archive enabled, both archives are unpacked and matched.
+		unpackReq := newReq(t, "test-archive-true-unpack", true, []string{"all"}, &matchers.Matcher{
+			Name:  "inner-secret",
+			Part:  "raw",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"INNER_ARCHIVE_SECRET_"},
+		})
+		require.Len(t, runMatchPaths(t, unpackReq, tempDir), 2, "archives must still be unpacked when archive is true")
+	})
+}

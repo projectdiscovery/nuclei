@@ -42,6 +42,9 @@ type Client struct {
 	// interactsh issues interaction URLs and delivers their interactions: an
 	// interactsh server registration, or a feed (see Options.FeedPath).
 	interactsh oastSource
+	// initErr is why the client could not be created, kept for every caller of
+	// URL: only the caller that runs the initialization would otherwise have it.
+	initErr error
 	// requests is a stored cache for interactsh-url->request-event data.
 	requests gcache.Cache[string, *RequestData]
 	// interactions is a stored cache for interactsh-interaction->interactsh-url data
@@ -478,13 +481,20 @@ func (c *Client) URL() (string, error) {
 	if c == nil {
 		return "", ErrInteractshClientNotInitialized
 	}
-	// first time initialization
-	var err error
+	// first time initialization. The error is kept on the client, not in a local:
+	// every caller that waits for the initialization has to be told why it
+	// failed, and a local is only set for the caller that ran it.
 	c.Do(func() {
-		err = c.poll()
+		c.initErr = c.poll()
 	})
-	if err != nil {
-		return "", errkit.Wrap(ErrInteractshClientNotInitialized, err.Error())
+	if c.initErr != nil {
+		// interactsh is switched off: poll reports the sentinel itself, and a
+		// caller asking for a URL is told exactly that rather than a wrapper
+		// around the sentinel, which carries no cause of its own.
+		if c.initErr == ErrInteractshClientNotInitialized {
+			return "", ErrInteractshClientNotInitialized
+		}
+		return "", errkit.Wrap(ErrInteractshClientNotInitialized, c.initErr.Error())
 	}
 
 	if c.interactsh == nil {

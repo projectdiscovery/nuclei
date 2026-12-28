@@ -376,6 +376,9 @@ func splitWords(s string) []string {
 // detects. They say nothing about the target, so they never select templates.
 var roleTags = map[string]struct{}{
 	"tech": {}, "waf": {}, "favicon": {}, "detect": {},
+	// a CVE id names the bug a template looks for, not the product: a template
+	// called CVE-2026-28318 carries cve without the target being "cve"
+	"cve": {},
 }
 
 // collectTags records what one detection template matched on a target: every
@@ -430,8 +433,10 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 				// a role tag names what the template does, not what it found
 				continue
 			}
-			// the word match only narrows what the substring test picks
-			if !strings.Contains(id, tag) && !strings.Contains(strings.ToLower(name), tag) {
+			// The substring test only narrows what the word test picks, and the
+			// case of the id does not decide it: "acme" is one of the words of
+			// "Acme-Detect" whatever the file calls itself.
+			if !strings.Contains(strings.ToLower(id), tag) && !strings.Contains(strings.ToLower(name), tag) {
 				continue
 			}
 			if !tagNamesTemplate(id, name, tag) {
