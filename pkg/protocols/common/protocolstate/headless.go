@@ -149,7 +149,7 @@ func IsHostAllowed(executionId string, targetUrl string) bool {
 
 	dialers.Lock()
 	np := dialers.NetworkPolicy
-	excludedTargets := append([]string(nil), dialers.ExcludeTargets...)
+	excludedTargets := dialers.excludedTargetsLocked()
 	dialers.Unlock()
 	if np == nil {
 		// no policy present: deny rather than allow.
@@ -215,7 +215,7 @@ func IsHostnameAllowed(executionId string, hostname string) bool {
 
 	dialers.Lock()
 	np := dialers.NetworkPolicy
-	excludedTargets := append([]string(nil), dialers.ExcludeTargets...)
+	excludedTargets := dialers.excludedTargetsLocked()
 	dialers.Unlock()
 	if np == nil {
 		// no policy present: deny rather than allow.
@@ -237,14 +237,62 @@ func IsHostnameAllowed(executionId string, hostname string) bool {
 	return true
 }
 
-func isExcludedTarget(excludedTargets []string, vals ...string) bool {
-	for _, excluded := range excludedTargets {
-		if ex := CanonicalizeHost(strings.TrimSpace(excluded)); ex != "" {
-			exTrimmed := strings.TrimSuffix(ex, ".")
-			for _, v := range vals {
-				if strings.EqualFold(v, ex) || (exTrimmed != "" && strings.EqualFold(strings.TrimSuffix(v, "."), exTrimmed)) {
-					return true
-				}
+// buildExcludedTargets puts the scan's excluded targets in the form the host
+// checks compare against, once: every host check would otherwise canonicalize
+// the whole list again, and a scan that excludes a few hundred hosts pays that
+// on every request.
+func buildExcludedTargets(entries []string) map[string]struct{} {
+	if len(entries) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(entries)*2)
+	for _, entry := range entries {
+		ex := CanonicalizeHost(strings.TrimSpace(entry))
+		if ex == "" {
+			continue
+		}
+		set[strings.ToLower(ex)] = struct{}{}
+		if trimmed := strings.TrimSuffix(ex, "."); trimmed != "" {
+			set[strings.ToLower(trimmed)] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+// excludedTargetsLocked returns the set a check compares against. Dialers is
+// exported, so a caller can build one by hand: the set is built here when it is
+// missing. A caller that replaces the list afterwards goes through Init, which
+// rebuilds both. The caller holds the dialers lock.
+func (d *Dialers) excludedTargetsLocked() map[string]struct{} {
+	if len(d.ExcludeTargets) == 0 {
+		return nil
+	}
+	if d.ExcludedTargets == nil {
+		return buildExcludedTargets(d.ExcludeTargets)
+	}
+	return d.ExcludedTargets
+}
+
+// isExcludedTarget reports whether any of vals names an excluded target. The
+// comparison is the one the list version made: case-insensitive, and blind to
+// one trailing root dot on either side.
+func isExcludedTarget(excludedTargets map[string]struct{}, vals ...string) bool {
+	if len(excludedTargets) == 0 {
+		return false
+	}
+	for _, v := range vals {
+		if v == "" {
+			continue
+		}
+		if _, ok := excludedTargets[strings.ToLower(v)]; ok {
+			return true
+		}
+		if trimmed := strings.TrimSuffix(v, "."); trimmed != "" {
+			if _, ok := excludedTargets[strings.ToLower(trimmed)]; ok {
+				return true
 			}
 		}
 	}
