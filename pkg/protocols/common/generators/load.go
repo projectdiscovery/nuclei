@@ -2,6 +2,7 @@ package generators
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -24,6 +25,9 @@ func (generator *PayloadGenerator) loadPayloads(payloads map[string]interface{},
 				if err != nil {
 					return nil, err
 				}
+				if len(filePayloads) == 0 {
+					return nil, fmt.Errorf("the payload %s does not contain enough elements", name)
+				}
 				loadedPayloads[name] = filePayloads
 				break
 			}
@@ -36,6 +40,9 @@ func (generator *PayloadGenerator) loadPayloads(payloads map[string]interface{},
 				filePayloads, err := generator.loadPayloadsFromFile(pt, templatePath)
 				if err != nil {
 					return nil, err
+				}
+				if len(filePayloads) == 0 {
+					return nil, fmt.Errorf("the payload %s does not contain enough elements", name)
 				}
 				loadedPayloads[name] = filePayloads
 			}
