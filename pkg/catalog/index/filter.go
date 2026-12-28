@@ -167,13 +167,9 @@ func (f *Filter) matchesIncludes(m *Metadata) bool {
 	}
 
 	// A template that declares no severity, or a protocol type that does not
-	// map, passes an inclusion filter, as the parse-time filter has always
-	// allowed (pkg/templates/tag_filter.go isSeverityMatch and
-	// isTemplateTypeMatch). The index is an optimisation in front of the same
-	// decision, so it must not drop what the scan would have run: dropping it
-	// here would change the result of -severity or -type for templates the
-	// index happens to see first. Exclusions stay strict, so such a template is
-	// never excluded by a severity or type it does not have.
+	// map, passes an inclusion filter, as the parse-time filter allows
+	// (pkg/templates/tag_filter.go isSeverityMatch and isTemplateTypeMatch).
+	// Exclusions stay strict.
 	if len(f.Severities) > 0 {
 		if m.Severity != severity.Undefined.String() && !slices.ContainsFunc(f.Severities, m.MatchesSeverity) {
 			return false
