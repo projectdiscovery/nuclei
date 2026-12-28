@@ -31,3 +31,21 @@ func TestCloseCommitsTheReplayCorpus(t *testing.T) {
 	// the other exit path finishes nothing twice
 	require.NoError(t, runner.closeRecorder())
 }
+
+// A shutdown that reaches Close while the scan is still loading has no recorder
+// to finish, and it must not spend the close the recorder needs once the scan
+// attaches one: the corpus would stay in Replace mode's temp file.
+func TestCloseBeforeARecorderIsAttachedKeepsTheClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "corpus.jsonl")
+	runner := &Runner{options: &types.Options{}, Logger: &gologger.Logger{}}
+	require.NoError(t, runner.Close())
+
+	recorder, err := replay.NewRecorder(path, nil)
+	require.NoError(t, err)
+	runner.setRecorder(recorder)
+
+	require.NoError(t, runner.closeRecorder())
+	require.FileExists(t, path, "the corpus is committed when a recorder is attached after the first close")
+	// the exit path that follows finishes nothing twice
+	require.NoError(t, runner.closeRecorder())
+}

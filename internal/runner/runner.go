@@ -132,7 +132,7 @@ type Runner struct {
 	// is a corpus the scan never wrote.
 	recorderMu   sync.Mutex
 	recorder     *replay.Recorder
-	recorderOnce sync.Once
+	recorderDone chan struct{}
 	recorderErr  error
 
 	// closeOnce makes Close run once: the scan's own exit and the signal
@@ -161,23 +161,41 @@ func (r *Runner) setRecorder(recorder *replay.Recorder) {
 	r.recorderMu.Lock()
 	defer r.recorderMu.Unlock()
 	r.recorder = recorder
+	r.recorderDone = make(chan struct{})
 }
 
 // closeRecorder commits the replay corpus once and reports what went wrong. A
 // second caller waits for the close the first one started instead of finding
 // the recorder detached and returning before the commit landed.
 func (r *Runner) closeRecorder() error {
-	r.recorderOnce.Do(func() {
-		r.recorderMu.Lock()
-		recorder := r.recorder
-		r.recorder = nil
+	r.recorderMu.Lock()
+	recorder := r.recorder
+	if recorder == nil {
+		// nothing is attached: a shutdown that runs while the scan is still
+		// loading must not spend the close the recorder will need later. If a
+		// close is in flight, wait for it and report what it found.
+		done := r.recorderDone
 		r.recorderMu.Unlock()
-
-		if recorder != nil {
-			r.recorderErr = recorder.Close()
+		if done != nil {
+			<-done
 		}
-	})
-	return r.recorderErr
+		r.recorderMu.Lock()
+		defer r.recorderMu.Unlock()
+		return r.recorderErr
+	}
+	r.recorder = nil
+	done := r.recorderDone
+	r.recorderMu.Unlock()
+
+	err := recorder.Close()
+
+	r.recorderMu.Lock()
+	r.recorderErr = err
+	if done != nil {
+		close(done)
+	}
+	r.recorderMu.Unlock()
+	return err
 }
 
 // New creates a new client for running the enumeration process.
