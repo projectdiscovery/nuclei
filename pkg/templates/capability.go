@@ -3,6 +3,9 @@ package templates
 import (
 	"fmt"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
+	stringsutil "github.com/projectdiscovery/utils/strings"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -24,6 +27,8 @@ const (
 	CapabilityGlobalMatchers Capability = "global-matchers"
 	// CapabilityFile requires the -file flag.
 	CapabilityFile Capability = "file"
+	// CapabilityInteractsh requires interactsh, which -no-interactsh turns off.
+	CapabilityInteractsh Capability = "interactsh"
 	// CapabilityLLM requires the -llm flag.
 	CapabilityLLM Capability = "llm"
 )
@@ -102,6 +107,19 @@ var capabilityDefinitions = []capabilityDefinition{
 		},
 		required: func(template *Template) bool {
 			return template.requiresGlobalMatchers()
+		},
+	},
+	{
+		capability:   CapabilityInteractsh,
+		stat:         ExcludedInteractshTemplateStats,
+		flag:         "-interactsh",
+		templateKind: "interactsh",
+		loadBlocking: true,
+		enabled: func(options *types.Options) bool {
+			return !options.NoInteractsh
+		},
+		required: func(template *Template) bool {
+			return template.requiresInteractsh()
 		},
 	},
 	{
@@ -240,6 +258,49 @@ func (template *Template) requiresGlobalMatchers() bool {
 	for _, request := range template.RequestsHTTP {
 		if request != nil && request.GlobalMatchers {
 			return true
+		}
+	}
+
+	return false
+}
+
+// requiresInteractsh reports whether the template needs an interactsh client:
+// one of its requests asks for an interaction URL, or a matcher or extractor
+// reads one. Either way it cannot run with -no-interactsh, where every request
+// of it fails before it leaves and the scan reports no results over a template
+// that never ran.
+func (template *Template) requiresInteractsh() bool {
+	for _, request := range template.RequestsHTTP {
+		if request == nil {
+			continue
+		}
+		for _, raw := range request.Raw {
+			if marker.HasInteractshURLMarker(raw) {
+				return true
+			}
+		}
+		for _, path := range request.Path {
+			if marker.HasInteractshURLMarker(path) {
+				return true
+			}
+		}
+		for _, matcher := range request.Matchers {
+			if matcher == nil {
+				continue
+			}
+			for _, dsl := range matcher.DSL {
+				if stringsutil.ContainsAnyI(dsl, "interactsh") {
+					return true
+				}
+			}
+			if stringsutil.HasPrefixI(matcher.Part, "interactsh") {
+				return true
+			}
+		}
+		for _, extractor := range request.Extractors {
+			if extractor != nil && stringsutil.HasPrefixI(extractor.Part, "interactsh") {
+				return true
+			}
 		}
 	}
 

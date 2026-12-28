@@ -85,6 +85,7 @@ func TestCapabilitiesFromOptions(t *testing.T) {
 		CapabilitySelfContained:  true,
 		CapabilityGlobalMatchers: true,
 		CapabilityFile:           true,
+		CapabilityInteractsh:     true,
 		CapabilityLLM:            true,
 	}, CapabilitiesFromOptions(options))
 }
@@ -112,6 +113,7 @@ func TestAllCapabilities(t *testing.T) {
 		CapabilityDAST,
 		CapabilitySelfContained,
 		CapabilityGlobalMatchers,
+		CapabilityInteractsh,
 		CapabilityLLM,
 		CapabilityFile,
 	}, AllCapabilities())
