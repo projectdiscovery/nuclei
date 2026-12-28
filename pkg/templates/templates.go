@@ -452,12 +452,13 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 
 	loadFile := func(source string) (string, bool) {
 		// A helper that sits next to the template is read from there. Without
-		// this the loader would resolve the reference as written, which without
-		// the sandbox means the process working directory, so a template whose
-		// helper sits beside it would load only when nuclei happened to be
-		// started from that directory. A reference with no sibling keeps the
+		// this the reference goes to the loader as written, and the loader's
+		// rule (GetValidAbsPath) looks in the templates directory and then the
+		// template's own directory: a sibling outside the templates directory is
+		// reached by that second rule, not by the process working directory,
+		// which no helper read uses. A reference with no sibling keeps the
 		// loader's own order, so a helper in the templates directory still wins
-		// over a same-named file in the working directory.
+		// over a same-named file beside the template.
 		helperPath := source
 		if sibling, ok := helperFileSibling(source, options.TemplatePath); ok {
 			helperPath = sibling
@@ -594,12 +595,14 @@ func helperFileSibling(source, templatePath string) (string, bool) {
 }
 
 // helperFileCandidates returns the paths a helper reference can name, in the
-// order they are looked up: relative to the template's own directory, then as
-// given. They are only probed for existence. A sibling found by the probe is
-// what loadFile then reads; with no sibling the reference goes to the loader as
-// written, and which file that names is the loader's rule: the templates
-// directory then the working directory in the sandbox, the working directory
-// alone with -allow-local-file-access.
+// order they are looked up: relative to the template's own directory, then in
+// the templates directory, then as given. They are only probed for existence. A
+// candidate found by the probe is what loadFile then reads; with none the
+// reference goes to the loader as written, and which file that names is the
+// loader's rule: the templates directory, then the template's own directory
+// (GetValidAbsPath). The process working directory is not one of them: a helper
+// is opened from there only with -allow-local-file-access, which skips the
+// resolution entirely.
 func helperFileCandidates(source, templatePath string) []string {
 	if filepath.IsAbs(source) {
 		return []string{source}
