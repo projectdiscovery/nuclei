@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -37,6 +39,18 @@ type listedTemplate struct {
 
 func (r *Runner) listAvailableStoreTemplates(store *loader.Store) {
 	r.listingHeader("templates")
+	// A listing returns before the scan summary that names the templates which
+	// did not load, so a duplicate template ID dropped while listing would
+	// otherwise leave no trace. The runner's logger hides a warning at the
+	// default verbosity, so these print at info level, and under -jsonl they go
+	// to stderr where every line of stdout still parses as JSON.
+	for _, failure := range store.LoadFailures() {
+		if r.options.JSONL {
+			fmt.Fprintf(os.Stderr, "[%v] Template not loaded: %v\n", "WRN", failure)
+			continue
+		}
+		r.Logger.Print().Msgf("[%v] Template not loaded: %v", "WRN", failure)
+	}
 	// order templates alphabetically by path
 	templates := store.Templates()
 	sort.Slice(templates, func(i, j int) bool {
