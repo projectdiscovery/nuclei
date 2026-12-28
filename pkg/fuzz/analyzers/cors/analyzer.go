@@ -91,10 +91,18 @@ func sameOrigin(value, origin string) bool {
 	if !strings.EqualFold(echoed.Scheme, sent.Scheme) {
 		return false
 	}
-	if !analyzers.SameHost(echoed.Hostname(), sent.Hostname()) {
+	if !sameHost(echoed.Hostname(), sent.Hostname()) {
 		return false
 	}
 	return originPort(echoed) == originPort(sent)
+}
+
+// sameHost reports whether two host names name the same host. A host name is
+// case insensitive, and a name written as an absolute one carries a trailing
+// dot, so a server that echoes the origin with either is echoing the origin it
+// was sent.
+func sameHost(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
 }
 
 // originPort is the port an origin reaches its host on: the one written, or the
