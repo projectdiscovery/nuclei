@@ -206,19 +206,23 @@ type Configuration struct {
 	Timeout time.Duration
 }
 
-// scanTimeout is the scan's -timeout, or the client default when it is not set,
-// so a scan that sets no timeout keeps the behaviour it had.
+// scanTimeout is the scan's -timeout expressed as a client timeout. It goes
+// through effectiveTimeout so the cap below lives in one place.
 func scanTimeout(options *types.Options) time.Duration {
+	configuration := &Configuration{}
 	if options != nil && options.Timeout > 0 {
-		return time.Duration(options.Timeout) * time.Second
+		configuration.Timeout = time.Duration(options.Timeout) * time.Second
 	}
-	return retryabledns.DefaultOptions.Timeout
+	return configuration.effectiveTimeout()
 }
 
-// effectiveTimeout returns the timeout to build the client with.
+// effectiveTimeout returns the timeout to build the client with. A scan's
+// -timeout can shorten a query, but it must not lengthen it: the flag defaults
+// to 10s and the SDK to 5s, so the scan timeout is never 0 on those paths and
+// every query would wait longer than the client default it had before.
 func (c *Configuration) effectiveTimeout() time.Duration {
 	if c != nil && c.Timeout > 0 {
-		return c.Timeout
+		return min(c.Timeout, retryabledns.DefaultOptions.Timeout)
 	}
 	return retryabledns.DefaultOptions.Timeout
 }
