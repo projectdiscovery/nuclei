@@ -1295,6 +1295,19 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 	if err := json.Unmarshal(file, resumeCfg); err != nil {
 		return nil, fmt.Errorf("decode resume file %s, which is not a checkpoint this version wrote: %w", path, err)
 	}
+	// an explicit null field leaves a nil map or a nil entry, which the compile
+	// pass and the scan would dereference
+	if resumeCfg.ResumeFrom == nil {
+		resumeCfg.ResumeFrom = make(map[string]*types.ResumeInfo)
+	}
+	if resumeCfg.Current == nil {
+		resumeCfg.Current = make(map[string]*types.ResumeInfo)
+	}
+	for id, resumeInfo := range resumeCfg.ResumeFrom {
+		if resumeInfo == nil {
+			return nil, fmt.Errorf("resume file %s has no progress entry for %q", path, id)
+		}
+	}
 
 	// The positions in the file are indexes into the list it was written for, and
 	// this run's list is not known yet: -uncover and preflight change the provider

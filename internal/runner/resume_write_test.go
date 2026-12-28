@@ -132,6 +132,27 @@ func TestLoadResumeCfgRejectsAnEmptyCheckpoint(t *testing.T) {
 	require.ErrorContains(t, err, emptyPath)
 }
 
+// TestLoadResumeCfgHandlesNullResumeFields guards a checkpoint with an explicit
+// null field: decoding leaves a nil map or a nil entry where the compile pass
+// and the scan expect one.
+func TestLoadResumeCfgHandlesNullResumeFields(t *testing.T) {
+	dir := t.TempDir()
+
+	nullMap := filepath.Join(dir, "nullmap.cfg")
+	require.NoError(t, os.WriteFile(nullMap, []byte(`{"resumeFrom":null}`), 0o600))
+	cfg, err := loadResumeCfg(nullMap)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ResumeFrom)
+	require.NotNil(t, cfg.Current)
+	cfg.ResumeFrom["template-id"] = &types.ResumeInfo{}
+
+	nullEntry := filepath.Join(dir, "nullentry.cfg")
+	require.NoError(t, os.WriteFile(nullEntry, []byte(`{"resumeFrom":{"template-id":null}}`), 0o600))
+	_, err = loadResumeCfg(nullEntry)
+	require.ErrorContains(t, err, nullEntry)
+	require.ErrorContains(t, err, "template-id")
+}
+
 // TestSaveResumeConfigFollowsASymlinkedCheckpoint guards a checkpoint reached
 // through a symlink: the file the link names is the one that is updated, rather
 // than the link being replaced by a regular file.
