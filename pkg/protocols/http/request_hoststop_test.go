@@ -3,10 +3,13 @@ package http
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
@@ -426,4 +430,190 @@ func TestHostStoppedDuringRetryAfterWaitIsNotResent(t *testing.T) {
 		refuse(w, hit, target)
 	})
 	require.Equal(t, int32(1), hits, "no resend follows the stop")
+}
+
+const accessDeniedRule = `
+- name: block-page
+  matchers:
+    - type: word
+      part: body
+      words: ["Access denied"]
+`
+
+// stopWriter records what -store-resp stores, besides the trace log lines.
+type stopWriter struct {
+	*detailWriter
+	mu     sync.Mutex
+	stored []string
+}
+
+func (w *stopWriter) WriteStoreDebugData(_, _, _ string, data string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stored = append(w.stored, data)
+}
+
+// runStopTemplate runs req against target with the stop cache in place and
+// returns the events that matched. setup, when given, runs before the requests
+// are sent.
+func runStopTemplate(t *testing.T, cache hosterrorscache.CacheInterface, req *Request, target string, setup ...func(*protocols.ExecutorOptions, *contextargs.Context)) ([]*output.InternalWrappedEvent, *contextargs.Context, *stopWriter) {
+	t.Helper()
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	if req.ID == "" {
+		req.ID = "stop-template"
+	}
+	if len(req.Operators.Matchers) == 0 {
+		req.Operators.Matchers = []*matchers.Matcher{{
+			Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+			Status: []int{403},
+		}}
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   req.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	writer := &stopWriter{detailWriter: &detailWriter{MockOutputWriter: testutils.NewMockOutputWriter(false)}}
+	executerOpts.Output = writer
+	executerOpts.HostErrorsCache = cache
+	require.NoError(t, req.Compile(executerOpts))
+
+	var events []*output.InternalWrappedEvent
+	ctxArgs := contextargs.NewWithInput(context.Background(), target)
+	for _, prepare := range setup {
+		prepare(executerOpts, ctxArgs)
+	}
+	err := req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+		if event.HasOperatorResult() {
+			events = append(events, event)
+		}
+	})
+	require.True(t, err == nil || errors.Is(err, hosterrorscache.ErrUnresponsiveHost), "unexpected error: %v", err)
+	return events, ctxArgs, writer
+}
+
+func threeGets() *Request {
+	return &Request{
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}/a", "{{BaseURL}}/b", "{{BaseURL}}/c"},
+	}
+}
+
+// A followed redirect that ends on another host's block page stops that host,
+// not the one the request was sent to.
+func TestHostStopAfterRedirectStopsTheBlockingHost(t *testing.T) {
+	cache := stopCacheWith(t, accessDeniedRule)
+	blocking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Access denied"))
+	}))
+	t.Cleanup(blocking.Close)
+	var originHits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
+		http.Redirect(w, r, blocking.URL+"/login", http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+
+	req := threeGets()
+	req.Redirects = true
+	req.MaxRedirects = 3
+	events, target, _ := runStopTemplate(t, cache, req, origin.URL)
+
+	require.Empty(t, events, "nothing is matched on the block page")
+	_, ok := cache.Stopped(target)
+	require.False(t, ok, "the host that only redirected is not stopped")
+	require.Equal(t, int32(3), originHits.Load(), "requests to it go on")
+	rule, ok := cache.Stopped(contextargs.NewWithInput(context.Background(), blocking.URL))
+	require.True(t, ok, "the host that served the block page is stopped")
+	require.Equal(t, "block-page", rule)
+}
+
+// With -project, a block page an earlier scan saved is replayed, not received:
+// it says nothing about the host now, so it does not stop the host.
+func TestHostStopIgnoresAProjectFileReplay(t *testing.T) {
+	project, err := projectfile.New(&projectfile.Options{Path: t.TempDir(), Cleanup: true})
+	require.NoError(t, err)
+	t.Cleanup(project.Close)
+	withProject := func(opts *protocols.ExecutorOptions, _ *contextargs.Context) { opts.ProjectFile = project }
+
+	var blocking atomic.Bool
+	blocking.Store(true)
+	var hits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if blocking.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("Access denied"))
+			return
+		}
+		_, _ = w.Write([]byte("welcome"))
+	}))
+	t.Cleanup(ts.Close)
+
+	// the first scan is blocked on /a and saves that page
+	first := stopCacheWith(t, accessDeniedRule)
+	_, target, _ := runStopTemplate(t, first, threeGets(), ts.URL, withProject)
+	_, ok := first.Stopped(target)
+	require.True(t, ok)
+	require.Equal(t, int32(1), hits.Load())
+
+	// the host no longer blocks; the next scan replays /a from the project file
+	blocking.Store(false)
+	hits.Store(0)
+	second := stopCacheWith(t, accessDeniedRule)
+	_, target, _ = runStopTemplate(t, second, threeGets(), ts.URL, withProject)
+	_, ok = second.Stopped(target)
+	require.False(t, ok, "a replayed block page does not stop the host")
+	require.Equal(t, int32(2), hits.Load(), "/b and /c are sent")
+}
+
+// In a flow or multi-protocol template, the block page that stops the host
+// never reaches the template context, so a later block cannot match on it.
+func TestHostStopKeepsTheBlockPageOutOfTheTemplateContext(t *testing.T) {
+	cache := stopCacheWith(t, accessDeniedRule)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Access denied"))
+	}))
+	t.Cleanup(ts.Close)
+
+	var templateCtx interface{ GetAll() map[string]interface{} }
+	_, target, _ := runStopTemplate(t, cache, threeGets(), ts.URL, func(opts *protocols.ExecutorOptions, target *contextargs.Context) {
+		opts.IsMultiProtocol = true
+		templateCtx = opts.GetTemplateCtx(target.MetaInput)
+	})
+
+	_, ok := cache.Stopped(target)
+	require.True(t, ok)
+	for name, value := range templateCtx.GetAll() {
+		require.NotContains(t, fmt.Sprint(value), "Access denied", "the template context holds %s from the block page", name)
+	}
+}
+
+// -store-resp (and -debug-resp) still show the response that stopped the host.
+func TestHostStopDumpsTheBlockPage(t *testing.T) {
+	options := testutils.DefaultOptions
+	previous := options.StoreResponse
+	options.StoreResponse = true
+	t.Cleanup(func() { options.StoreResponse = previous })
+
+	cache := stopCacheWith(t, accessDeniedRule)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Access denied"))
+	}))
+	t.Cleanup(ts.Close)
+
+	_, target, writer := runStopTemplate(t, cache, threeGets(), ts.URL)
+
+	_, ok := cache.Stopped(target)
+	require.True(t, ok)
+	var dumped bool
+	for _, data := range writer.stored {
+		if strings.Contains(data, "Dumped HTTP response") && strings.Contains(data, "Access denied") {
+			dumped = true
+		}
+	}
+	require.True(t, dumped, "the block page is stored: %q", writer.stored)
 }

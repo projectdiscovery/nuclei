@@ -193,8 +193,16 @@ func (c *Cache) Stopped(ctx *contextargs.Context) (string, bool) {
 	return rule.(string), true
 }
 
+// key is the input's host:port. An IP the input is pinned to (-sa) is left
+// out: a block page is one site's answer, and the other sites behind the same
+// address, such as a CDN's, are not stopped with it.
 func key(ctx *contextargs.Context) string {
-	return hostratelimit.NormalizeHostPort(ctx.MetaInput.Address())
+	meta := ctx.MetaInput
+	if meta.CustomIP != "" && meta.Hostname() != "" {
+		meta = meta.Clone()
+		meta.CustomIP = ""
+	}
+	return hostratelimit.NormalizeHostPort(meta.Address())
 }
 
 // SetVerbose implements hosterrorscache.CacheInterface.

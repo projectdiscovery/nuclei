@@ -127,6 +127,31 @@ func TestStopIsStickyAndPerHost(t *testing.T) {
 	require.True(t, cache.Check("http", other))
 }
 
+// With -sa an input is pinned to one of its IPs. A stop is the site's, so it
+// does not reach the other sites behind the same IP, such as a CDN's, and it
+// covers the site whichever of its IPs answered.
+func TestStopIsPerSiteWithAPinnedIP(t *testing.T) {
+	cache := New(nil, nil)
+	pinned := func(input, ip string) *contextargs.Context {
+		ctx := contextargs.NewWithInput(context.TODO(), input)
+		ctx.MetaInput.CustomIP = ip
+		return ctx
+	}
+	blocked := pinned("https://blocked.example", "203.0.113.7")
+	neighbour := pinned("https://neighbour.example", "203.0.113.7")
+	otherIP := pinned("https://blocked.example", "203.0.113.8")
+
+	cache.Stop(blocked, "challenge")
+	require.True(t, cache.Check("http", blocked))
+	require.False(t, cache.Check("http", neighbour), "another site on the same IP is not stopped")
+	require.True(t, cache.Check("http", otherIP), "the site is stopped on all its IPs")
+
+	// an input that is an IP is still keyed by it
+	ipInput := pinned("https://203.0.113.9", "203.0.113.9")
+	cache.Stop(ipInput, "challenge")
+	require.True(t, cache.Check("http", contextargs.NewWithInput(context.TODO(), "https://203.0.113.9")))
+}
+
 func TestWithoutHostErrorsCache(t *testing.T) {
 	cache := New(nil, nil)
 	ctx := contextargs.NewWithInput(context.TODO(), "https://example.com")

@@ -2915,12 +2915,36 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			outputEvent["raw_body"] = respChain.RawBodyString()
 			outputEvent["raw_response"] = respChain.RawFullResponseString()
 		}
-		// host stop rules read the response as received, before the template
-		// context (a flow's set("body", ...)) is merged over it
-		var stopped string
+		// the address the checks before sending use, which follows a @Host
+		// override and the request's scheme
+		target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
+		// A response that matches a host stop rule stops the host that served it:
+		// nothing more is sent to it, not even an analyzer's probes, nothing is
+		// matched on the block page, and none of it reaches the template context
+		// that later requests and protocols read. The rules read the response as
+		// received, before that context (a flow's set("body", ...)) is merged
+		// over it, and only a response the host gave now: a replay from the
+		// project file or the HTTP cache says nothing about the host today.
 		stopCache, stopRules := request.options.HostErrorsCache.(*hoststop.Cache)
-		if stopRules && finalResponse {
-			stopped = stopCache.Match(outputEvent, request.Match)
+		if stopRules && finalResponse && !(fromCache && !sent) && !httpcache.ServedFromCache(respChain.Response()) {
+			if stopped := stopCache.Match(outputEvent, request.Match); stopped != "" {
+				stopTarget := target
+				// after followed redirects the block page is the last host's
+				if final := respChain.Request(); final != nil && final.Response != nil && final.URL != nil {
+					stopTarget = hosterrorscache.TargetContextForURL(target, final.URL.String())
+				}
+				// in-flight responses that match too do not repeat the warning
+				if stopCache.Stop(stopTarget, stopped) {
+					gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, stopTarget.MetaInput.Address(), stopped)
+				}
+				// -debug-resp and -store-resp still show the page that stopped the host
+				dumpResponse(&output.InternalWrappedEvent{}, request, getFullResponse(), formedURL, respChain.Response().Header.Get("Content-Type"), respChain.Body().Len() >= maxBodylimit, input.MetaInput.Input)
+				if !traced {
+					traceRequest(resp, statusCode, respChain.Body().Len(), stopped, nil)
+					traced = true
+				}
+				return errx
+			}
 		}
 		// add response fields to template context and merge templatectx variables to output event
 		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
@@ -2932,24 +2956,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand
 
-		// the address the checks before sending use, which follows a @Host
-		// override and the request's scheme
-		target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
-		// a response that matches a host stop rule stops the host: nothing more is
-		// sent to it, not even an analyzer's probes, and nothing is matched on the
-		// block page
-		if stopped != "" {
-			// in-flight responses that match too do not repeat the warning
-			if stopCache.Stop(target, stopped) {
-				gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, target.MetaInput.Address(), stopped)
-			}
-		}
 		if !traced {
-			traceRequest(resp, statusCode, respChain.Body().Len(), stopped, nil)
+			traceRequest(resp, statusCode, respChain.Body().Len(), "", nil)
 			traced = true
-		}
-		if stopped != "" {
-			return errx
 		}
 
 		if request.Analyzer != nil {
