@@ -64,3 +64,29 @@ func TestIsDomainOrSubdomain(t *testing.T) {
 	require.False(t, isDomainOrSubdomain("2001:db8::1%.api.example.com", "api.example.com"))
 	require.False(t, isDomainOrSubdomain("::1%25.api.example.com", "api.example.com"))
 }
+
+// A hop from https to plain http drops the headers, also on the same host,
+// and they stay off when a later hop goes back to https. A chain that starts
+// on plain http was cleartext already and keeps them.
+func TestDropHeadersOnRedirectDowngrade(t *testing.T) {
+	check := DropHeadersOnCrossHostRedirect("X-Api-Key", "X-Team-Id")
+	run := func(chain ...string) string {
+		via := make([]*http.Request, 0, len(chain)-1)
+		for _, u := range chain[:len(chain)-1] {
+			r, err := http.NewRequest(http.MethodPost, u, nil)
+			require.NoError(t, err)
+			via = append(via, r)
+		}
+		next, err := http.NewRequest(http.MethodPost, chain[len(chain)-1], nil)
+		require.NoError(t, err)
+		next.Header.Set("X-Api-Key", "secret")
+		next.Header.Set("X-Team-Id", "team")
+		require.NoError(t, check(next, via))
+		return next.Header.Get("X-Api-Key") + "|" + next.Header.Get("X-Team-Id")
+	}
+	require.Equal(t, "|", run("https://api.projectdiscovery.io/a", "http://api.projectdiscovery.io/b"))
+	require.Equal(t, "|", run("https://api.projectdiscovery.io/a", "http://api.projectdiscovery.io/b", "https://api.projectdiscovery.io/c"))
+	require.Equal(t, "|", run("http://api.projectdiscovery.io/a", "https://api.projectdiscovery.io/b", "http://api.projectdiscovery.io/c"))
+	require.Equal(t, "secret|team", run("https://api.projectdiscovery.io/a", "https://v2.api.projectdiscovery.io/b"))
+	require.Equal(t, "secret|team", run("http://api.projectdiscovery.io/a", "http://api.projectdiscovery.io/b"))
+}

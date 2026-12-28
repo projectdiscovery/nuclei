@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -16,7 +17,7 @@ import (
 // any other header, such as the cloud API key, would follow a redirect to
 // another host. A redirect to the same host, or to a subdomain of it, keeps
 // the headers, as net/http does for its own sensitive headers, but only while
-// no earlier hop left that host: net/http copies the headers from the first
+// no earlier hop left that host or went from https to plain http: net/http copies the headers from the first
 // request again for each redirect, so a chain that leaves the host and comes
 // back would get them back. After 10 redirects it stops, as the default
 // policy does.
@@ -28,7 +29,7 @@ func DropHeadersOnCrossHostRedirect(names ...string) func(*http.Request, []*http
 		if len(via) == 0 || req.URL == nil || via[0].URL == nil {
 			return nil
 		}
-		if staysOnHost(via[0].URL.Hostname(), req, via[1:]) {
+		if staysOnHost(via[0].URL, req, via[1:]) {
 			return nil
 		}
 		for _, name := range names {
@@ -38,14 +39,21 @@ func DropHeadersOnCrossHostRedirect(names ...string) func(*http.Request, []*http
 	}
 }
 
-// staysOnHost reports whether req and every hop before it went to host or a
-// subdomain of it.
-func staysOnHost(host string, req *http.Request, hops []*http.Request) bool {
-	if !isDomainOrSubdomain(req.URL.Hostname(), host) {
-		return false
-	}
-	for _, hop := range hops {
+// staysOnHost reports whether every hop after origin, req last, went to
+// origin's host or a subdomain of it without going from https to plain
+// http. A downgrade anywhere in the chain counts, also one that a later hop
+// undoes, because net/http copies the headers from the first request again
+// for each redirect.
+func staysOnHost(origin *url.URL, req *http.Request, hops []*http.Request) bool {
+	host := origin.Hostname()
+	sawHTTPS := origin.Scheme == "https"
+	for _, hop := range append(hops[:len(hops):len(hops)], req) {
 		if hop.URL == nil || !isDomainOrSubdomain(hop.URL.Hostname(), host) {
+			return false
+		}
+		if hop.URL.Scheme == "https" {
+			sawHTTPS = true
+		} else if sawHTTPS {
 			return false
 		}
 	}
