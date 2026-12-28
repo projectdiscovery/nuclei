@@ -280,10 +280,7 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 	case <-timer.C:
 		// The same race applies after the wait: the timer and the cancellation
 		// can both be ready.
-		if l.isStopped() {
-			return ErrLimiterStopped
-		}
-		return nil
+		return l.admitAfterWait()
 	case <-ctx.Done():
 		reservation.Cancel()
 		return context.Cause(ctx)
@@ -291,6 +288,16 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 		reservation.Cancel()
 		return ErrLimiterStopped
 	}
+}
+
+// admitAfterWait decides whether a request whose budget has come due may go
+// through. The timer and a release can be ready at the same moment, so the
+// budget is checked once more after the wait rather than only before it.
+func (l *PerHostRateLimiter) admitAfterWait() error {
+	if l.isStopped() {
+		return ErrLimiterStopped
+	}
+	return nil
 }
 
 // Take waits for one request using a non-cancelable context.

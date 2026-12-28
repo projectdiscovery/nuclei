@@ -136,6 +136,22 @@ func TestStopDuringWaitDoesNotAdmit(t *testing.T) {
 	require.ErrorIs(t, <-waited, ErrLimiterStopped)
 }
 
+// TestAdmitAfterWaitRefusesAStoppedLimiter covers the check that follows the
+// wait for a budget: the timer and a release can be ready at the same moment, so
+// a request whose budget came due is refused when the limiter was stopped in
+// between. The wait test above cannot reach that moment, and this calls the
+// decision directly so removing the check fails here.
+func TestAdmitAfterWaitRefusesAStoppedLimiter(t *testing.T) {
+	limiter, err := newPerHostRateLimiter(&types.Options{RateLimit: 1, RateLimitDuration: time.Millisecond})
+	require.NoError(t, err)
+	require.NoError(t, limiter.admitAfterWait(), "a live limiter admits the request whose budget came due")
+
+	limiter.Stop()
+
+	require.ErrorIs(t, limiter.admitAfterWait(), ErrLimiterStopped,
+		"a request whose budget came due after the limiter was stopped has to be refused")
+}
+
 // A limiter with no budget to enforce is still refused once it is released: the
 // unlimited fast path used to return before the stopped check, so a held
 // reference to a released limiter admitted every request.
