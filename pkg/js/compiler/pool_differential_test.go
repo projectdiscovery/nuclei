@@ -101,3 +101,41 @@ func TestPooledAndPlainExecutionRecordNoValueTheSameWay(t *testing.T) {
 	require.Equal(t, false, plain["success"])
 	require.Equal(t, false, pooled["success"])
 }
+
+// A script that runs without the wrapper keeps its top-level let, const and class
+// bindings in the runtime's lexical stash, and swapping the global object back
+// does not reset it: the same script run again failed with "Identifier 'a' has
+// already been declared", and a later script could read the binding. The runtime
+// is not returned to the pool after such a run.
+func TestPooledRuntimeIsNotReusedAfterAnUnwrappedRun(t *testing.T) {
+	script := pooledSource("let a = 1; a")
+	for i := range 3 {
+		result := runScript(t, script)
+		require.Equal(t, "1", resultText(result["response"]), "run %d of the same script", i+1)
+	}
+
+	other := runScript(t, pooledSource(`typeof a`))
+	require.Equal(t, "undefined", resultText(other["response"]), "a later script must not see the binding")
+}
+
+// Whitespace or a comment between an export helper's name and its opening
+// parenthesis still makes the script one that calls the helper, so it takes the
+// wrapper: without it the completion value of the last statement is appended to
+// what the helper wrote, and `Export ("pre"); 1+1` reads back as "pre2".
+func TestExportHelperWithASpaceIsStillAnExportCall(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{name: "space", script: `Export ("pre"); 1+1`, want: "pre"},
+		{name: "newline", script: "Export\n(\"pre\"); 1+1", want: "pre"},
+		{name: "block comment", script: `Export/*gap*/("pre"); 1+1`, want: "pre"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := runScript(t, pooledSource(tt.script))
+			require.Equal(t, tt.want, resultText(result["response"]))
+		})
+	}
+}

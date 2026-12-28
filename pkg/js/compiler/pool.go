@@ -156,6 +156,11 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 
 	runtime := gojapool.Get().(*goja.Runtime)
 
+	// The mode the source was compiled in decides whether the runtime can be
+	// reused: a script that calls an export helper is wrapped, and the wrapper's
+	// scope is gone when the run ends.
+	runtimeIsReusable := opts.Source == nil || callsAnExportHelper(*opts.Source)
+
 	var buff bytes.Buffer
 	opts.exports = make(map[string]interface{})
 
@@ -183,6 +188,14 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			return runtime.ToValue(buff.String()), nil
 		},
 		returnRuntime: func(runtime *goja.Runtime) {
+			// A program that ran without the wrapper keeps its top-level let, const
+			// and class bindings in the runtime's lexical stash, and swapping the
+			// global object back does not reset that stash: the same script run again
+			// fails with "Identifier ... has already been declared", and another
+			// script could read the binding. Such a runtime is not reused.
+			if !runtimeIsReusable {
+				return
+			}
 			// a runtime that cannot be given a global object of its own cannot be
 			// cleaned either, so it is not reused.
 			if _, ok := pooledBaseline(runtime); ok {
