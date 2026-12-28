@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"sync/atomic"
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
@@ -14,6 +15,19 @@ import (
 )
 
 // Request contains a Headless protocol request to be made from a template
+// FuzzNoMatchReport records whether a template has already said that none of
+// its fuzzing rules matched a target. It is shared by the headless blocks of one
+// template and by nothing else.
+type FuzzNoMatchReport struct {
+	reported atomic.Bool
+}
+
+// SetFuzzNoMatchReport shares a report between the headless blocks of one
+// template.
+func (request *Request) SetFuzzNoMatchReport(report *FuzzNoMatchReport) {
+	request.fuzzNoMatch = report
+}
+
 type Request struct {
 	// ID is the optional id of the request
 	ID string `yaml:"id,omitempty" json:"id,omitempty" jsonschema:"title=id of the request,description=Optional ID of the headless request"`
@@ -58,6 +72,10 @@ type Request struct {
 
 	// Fuzzing describes schema to fuzz headless requests
 	Fuzzing []*fuzz.Rule `yaml:"fuzzing,omitempty" json:"fuzzing,omitempty" jsonschema:"title=fuzzin rules for http fuzzing,description=Fuzzing describes rule schema to fuzz headless requests"`
+	// fuzzNoMatch is shared by every headless block of one template, so a
+	// template whose fuzzing rules match nothing says so once. A pointer, so
+	// copying a Request stays valid.
+	fuzzNoMatch *FuzzNoMatchReport
 
 	// description: |
 	//   SelfContained specifies if the request is self-contained.

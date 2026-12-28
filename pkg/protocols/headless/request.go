@@ -401,6 +401,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 		return errors.Wrap(err, "could not create base request")
 	}
 
+	applicable := false
 	for _, rule := range request.Fuzzing {
 		err := rule.Execute(&fuzz.ExecuteRuleInput{
 			Input:       input,
@@ -412,7 +413,35 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 			return nil
 		}
 		if err != nil {
+			// A rule whose part this target's request does not hold sends nothing.
+			// That is not a failed execution, and wrapping it as one made the run
+			// report an error for a target the template simply cannot fuzz.
+			if fuzz.IsErrRuleNotApplicable(err) {
+				gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
+				continue
+			}
 			return errors.Wrap(err, "could not execute rule")
+		}
+		applicable = true
+	}
+
+	if !applicable && len(request.Fuzzing) > 0 {
+		// the template sent nothing for this target, which used to look like a
+		// clean scan: say it once per template, through the execution's logger, at
+		// the level that shows by default and drops under -silent
+		report := request.fuzzNoMatch
+		if report == nil {
+			report = &FuzzNoMatchReport{}
+			request.fuzzNoMatch = report
+		}
+		logger := request.options.Logger
+		if logger == nil {
+			logger = gologger.DefaultLogger
+		}
+		if !report.reported.Swap(true) {
+			logger.Info().Msgf("[%s] fuzz: no fuzzing rule matched %s, so no request was sent for it; further targets of this template report this only with -v\n", request.options.TemplateID, input.MetaInput.Input)
+		} else {
+			logger.Verbose().Msgf("[%s] fuzz: no rule was applicable for %s\n", request.options.TemplateID, input.MetaInput.Input)
 		}
 	}
 	return nil

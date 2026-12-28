@@ -22,6 +22,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/offlinehttp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
@@ -133,12 +134,15 @@ func updateRequestOptions(template *Template) {
 		template.RequestsFile[i] = rCopy
 		requests[r] = rCopy
 	}
+	// one report for every headless block of this template, as for HTTP above
+	headlessFuzzNoMatch := &headless.FuzzNoMatchReport{}
 	for i, r := range template.RequestsHeadless {
 		if i == 0 {
 			template.RequestsHeadless = append(template.RequestsHeadless[:0:0], template.RequestsHeadless...)
 		}
 		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
+		rCopy.SetFuzzNoMatchReport(headlessFuzzNoMatch)
 		template.RequestsHeadless[i] = rCopy
 		requests[r] = rCopy
 	}
