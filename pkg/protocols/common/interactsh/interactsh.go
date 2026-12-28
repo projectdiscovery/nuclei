@@ -438,7 +438,10 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 		matched, writeErr := writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient)
 		// the result never reached a sink, so the target it belongs to has to be
 		// kept for the next resume instead of being counted as done
-		if writeErr != nil && data.Input != "" && c.options.OnResultNotPersisted != nil {
+		// the input is only named in the warning: a request that carries none,
+		// which the code and network protocols build, still has to leave its
+		// target resumable
+		if writeErr != nil && c.options.OnResultNotPersisted != nil {
 			c.options.OnResultNotPersisted(data.Input)
 		}
 		if matched {

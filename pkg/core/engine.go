@@ -97,9 +97,14 @@ func (e *Engine) deferCompletion(commit func()) {
 // input to execution would cost memory on exactly the large scans it would help.
 func (e *Engine) InteractionResultNotPersisted(input string) {
 	e.interactionResultLost.Store(true)
-	if e.Logger != nil {
-		e.Logger.Warning().Msgf("Interaction result for %q could not be written; the targets of this scan stay resumable", input)
+	if e.Logger == nil {
+		return
 	}
+	if input == "" {
+		e.Logger.Warning().Msgf("An interaction result could not be written; the targets of this scan stay resumable")
+		return
+	}
+	e.Logger.Warning().Msgf("Interaction result for %q could not be written; the targets of this scan stay resumable", input)
 }
 
 // CommitPendingCompletions settles the completions held back for interaction

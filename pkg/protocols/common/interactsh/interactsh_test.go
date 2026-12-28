@@ -1,6 +1,7 @@
 package interactsh
 
 import (
+	stderrors "errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -413,4 +414,51 @@ func TestNotifyInteractionSkipsUnmatched(t *testing.T) {
 	if got != request {
 		t.Fatal("callback did not receive the matched request")
 	}
+}
+
+// failingResultWriter refuses every result, the way a full disk or a closed
+// file does.
+type failingResultWriter struct{ requestRoutingWriter }
+
+func (*failingResultWriter) Write(*output.ResultEvent) error {
+	return stderrors.New("could not write output event")
+}
+
+// An interaction whose result never reached a sink has to leave its target
+// resumable, and the code and network protocols build their request data
+// without an Input. The input is only named in the warning, so a request that
+// carries none must not be the reason the target is counted as done.
+func TestLostInteractionWithoutInputStillReportsTheFailure(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	client := &Client{options: DefaultOptions(&failingResultWriter{}, nil, &requestRoutingProgress{})}
+	client.initializeCaches()
+
+	var lost []string
+	client.SetResultNotPersistedHook(func(input string) { lost = append(lost, input) })
+
+	data := &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{
+			templateIdAttribute: "no-input-oob",
+		}},
+		Operators: op,
+		MatchFunc: func(_ map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+			return true, []string{"dns"}
+		},
+		ExtractFunc: func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil },
+		MakeResultFunc: func(*output.InternalWrappedEvent) []*output.ResultEvent {
+			return []*output.ResultEvent{{TemplateID: "no-input-oob", MatcherStatus: true}}
+		},
+		Progress: &requestRoutingProgress{},
+	}
+
+	client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data)
+
+	require.Equal(t, []string{""}, lost, "the failure is reported even when the request carries no input")
 }
