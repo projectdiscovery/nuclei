@@ -291,6 +291,46 @@ http:
 			excluded: true,
 		},
 		{
+			name: "variable-overridden.yaml",
+			content: `id: variable-overridden
+info:
+  name: Marker in a variable the command line replaces
+  author: pdteam
+  severity: info
+variables:
+  callback: "{{interactsh-url}}"
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?c={{callback}}"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: false,
+			enable: func(options *types.Options) {
+				_ = options.Vars.Set("callback=example.test")
+			},
+		},
+		{
+			name: "dsl-quoted-part.yaml",
+			content: `id: dsl-quoted-part
+info:
+  name: DSL that compares against a part name
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: dsl
+        dsl:
+          - "contains(body, 'interactsh_protocol')"
+`,
+			excluded: false,
+		},
+		{
 			name: "headless-payload.yaml",
 			content: `id: headless-payload
 info:

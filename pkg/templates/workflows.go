@@ -274,7 +274,7 @@ func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemp
 			continue
 		}
 
-		if missingCaps := template.MissingLoadCapabilities(caps); len(missingCaps) > 0 {
+		if missingCaps := template.MissingLoadCapabilitiesFor(caps, options.Options); len(missingCaps) > 0 {
 			for _, capability := range missingCaps {
 				stats.Increment(capability.Stat())
 				gologger.Warning().Msgf("Skipping workflow subtemplate: %s", capability.MissingFlagMessage(path))

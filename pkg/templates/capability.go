@@ -46,7 +46,7 @@ type capabilityDefinition struct {
 	message      func(templatePath string) string
 	loadBlocking bool
 	enabled      func(*types.Options) bool
-	required     func(*Template) bool
+	required     func(*Template, *types.Options) bool
 }
 
 var capabilityDefinitions = []capabilityDefinition{
@@ -59,7 +59,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.Headless
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.HasHeadlessRequest()
 		},
 	},
@@ -72,7 +72,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.EnableCodeTemplates
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.HasCodeRequest()
 		},
 	},
@@ -85,7 +85,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.DAST
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.IsFuzzableRequest()
 		},
 	},
@@ -98,7 +98,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.EnableSelfContainedTemplates
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.requiresSelfContained()
 		},
 	},
@@ -111,7 +111,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.EnableGlobalMatchersTemplates
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.requiresGlobalMatchers()
 		},
 	},
@@ -127,8 +127,8 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return !options.NoInteractsh
 		},
-		required: func(template *Template) bool {
-			return template.requiresInteractsh()
+		required: func(template *Template, options *types.Options) bool {
+			return template.requiresInteractsh(options)
 		},
 	},
 	{
@@ -140,7 +140,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.EnableLLM
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.requiresLLM()
 		},
 	},
@@ -153,7 +153,7 @@ var capabilityDefinitions = []capabilityDefinition{
 		enabled: func(options *types.Options) bool {
 			return options.EnableFileTemplates
 		},
-		required: func(template *Template) bool {
+		required: func(template *Template, _ *types.Options) bool {
 			return template.HasFileRequest()
 		},
 	},
@@ -235,7 +235,7 @@ func (template *Template) RequiredCapabilities() []Capability {
 	var required []Capability
 
 	for _, definition := range capabilityDefinitions {
-		if definition.required(template) {
+		if definition.required(template, nil) {
 			required = append(required, definition.capability)
 		}
 	}
@@ -290,9 +290,14 @@ func (template *Template) requiresGlobalMatchers() bool {
 // interactsh_protocol or another interaction part reads one, so both count as a
 // dependency. A DSL string that merely contains the word, such as
 // contains(body, 'interactsh'), does not: it reads the response, not a client.
-func (template *Template) requiresInteractsh() bool {
+func (template *Template) requiresInteractsh(options *types.Options) bool {
 	var variableAsksForURL bool
-	template.Variables.ForEach(func(_ string, value interface{}) {
+	template.Variables.ForEach(func(name string, value interface{}) {
+		// a -var on the command line replaces the template's own value, so the
+		// marker it carries never reaches the request
+		if overriddenByVars(name, options) {
+			return
+		}
 		if text, ok := value.(string); ok && interactshMarkers(text) {
 			variableAsksForURL = true
 		}
@@ -408,6 +413,17 @@ func (template *Template) requiresInteractsh() bool {
 	return false
 }
 
+// overriddenByVars reports whether a -var on the command line replaces the
+// template variable with this name.
+func overriddenByVars(name string, options *types.Options) bool {
+	if options == nil || options.Vars.IsEmpty() {
+		return false
+	}
+	_, ok := options.Vars.AsMap()[name]
+
+	return ok
+}
+
 // fuzzingCarriesInteractsh reports whether a fuzzing rule substitutes a value
 // that asks for an interaction URL.
 func fuzzingCarriesInteractsh(rules []*fuzz.Rule) bool {
@@ -518,17 +534,40 @@ func operatorsReadInteractsh(matchersList []*matchers.Matcher, extractorsList []
 }
 
 // namesInteractshPart reports whether a DSL expression reads one of the parts
-// that carry interaction data.
+// that carry interaction data. Quoted text is dropped first: a string literal
+// that happens to spell a part name is data to compare against, not a read of
+// the part itself, so contains(body, 'interactsh_protocol') reads the body.
 func namesInteractshPart(dsl []string) bool {
 	for _, expression := range dsl {
+		unquoted := stripQuotedLiterals(expression)
 		for _, part := range interactshPartNames {
-			if stringsutil.ContainsAnyI(expression, part) {
+			if stringsutil.ContainsAnyI(unquoted, part) {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+// stripQuotedLiterals removes single and double quoted text from an expression.
+func stripQuotedLiterals(expression string) string {
+	var builder strings.Builder
+	var quote rune
+	for _, char := range expression {
+		switch {
+		case quote != 0:
+			if char == quote {
+				quote = 0
+			}
+		case char == '\'' || char == '"':
+			quote = char
+		default:
+			builder.WriteRune(char)
+		}
+	}
+
+	return builder.String()
 }
 
 // requiresLLM reports whether any http matcher in the template is an llm
@@ -556,23 +595,30 @@ func (template *Template) requiresLLM() bool {
 
 // MissingCapabilities returns all disabled capabilities required by the template.
 func (template *Template) MissingCapabilities(caps CapabilitySet) []Capability {
-	return template.missingCapabilities(caps, false)
+	return template.missingCapabilities(caps, false, nil)
 }
 
 // MissingLoadCapabilities returns disabled capabilities that prevent a template
 // from being loaded into the execution store.
 func (template *Template) MissingLoadCapabilities(caps CapabilitySet) []Capability {
-	return template.missingCapabilities(caps, true)
+	return template.missingCapabilities(caps, true, nil)
 }
 
-func (template *Template) missingCapabilities(caps CapabilitySet, loadOnly bool) []Capability {
+// MissingLoadCapabilitiesFor is MissingLoadCapabilities with the scan's options,
+// for a capability whose requirement depends on them, such as a template
+// variable a -var on the command line overrides.
+func (template *Template) MissingLoadCapabilitiesFor(caps CapabilitySet, options *types.Options) []Capability {
+	return template.missingCapabilities(caps, true, options)
+}
+
+func (template *Template) missingCapabilities(caps CapabilitySet, loadOnly bool, options *types.Options) []Capability {
 	var missing []Capability
 
 	for _, definition := range capabilityDefinitions {
 		if loadOnly && !definition.loadBlocking {
 			continue
 		}
-		if definition.required(template) && !caps.Has(definition.capability) {
+		if definition.required(template, options) && !caps.Has(definition.capability) {
 			missing = append(missing, definition.capability)
 		}
 	}

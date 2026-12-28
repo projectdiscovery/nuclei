@@ -664,7 +664,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		}
 
 		if !isListOrDisplay {
-			if missingCaps := template.MissingLoadCapabilities(caps); len(missingCaps) > 0 {
+			if missingCaps := template.MissingLoadCapabilitiesFor(caps, store.config.ExecutorOptions.Options); len(missingCaps) > 0 {
 				store.noteMissingCapabilities(templatePath, missingCaps)
 				continue
 			}
@@ -1152,7 +1152,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 						return
 					}
 
-					if missingCaps := parsed.MissingLoadCapabilities(caps); len(missingCaps) > 0 {
+					if missingCaps := parsed.MissingLoadCapabilitiesFor(caps, store.config.ExecutorOptions.Options); len(missingCaps) > 0 {
 						store.noteMissingCapabilities(templatePath, missingCaps)
 						return
 					}
