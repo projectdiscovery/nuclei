@@ -25,6 +25,7 @@ func TestOpenAPIBodyMediaTypes(t *testing.T) {
 		{content: "text/plain; charset=UTF-8", contentType: "text/plain; charset=UTF-8", body: "map[a:x]"},
 		// The body is UTF-8, so it can't be sent as another charset.
 		{content: "application/json; charset=utf-16"},
+		{content: "application/json; charset=us-ascii"},
 		// A range is not a type a request can be sent with.
 		{content: "application/*+json"},
 		{content: "image/png"},

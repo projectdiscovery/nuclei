@@ -666,7 +666,7 @@ func bodyMediaType(content string) string {
 		return content
 	}
 	switch strings.ToLower(params["charset"]) {
-	case "", "utf-8", "us-ascii":
+	case "", "utf-8":
 	default:
 		return content
 	}
