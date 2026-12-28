@@ -889,7 +889,7 @@ func (request *Request) executeRequestWithPayloads(
 		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(request.debugRedactor.MaskValues(argsCopy.Args))))
 
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
-			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
+			gologger.Debug().Str("address", request.debugRedactor.Redact(input.MetaInput.Input)).Msg(msg)
 			var highlightFormatter = "terminal256"
 			if requestOptions.Options.NoColor {
 				highlightFormatter = "text"
@@ -1272,7 +1272,7 @@ func dumpScriptResults(request *Request, results map[string]interface{}, input s
 	masked := request.debugRedactor.MaskValues(results)
 	msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", request.options.TemplateID, input, vardump.DumpVariables(masked)))
 	if options.Debug || options.DebugRequests {
-		gologger.Debug().Str("address", input).Msg(msg)
+		gologger.Debug().Str("address", request.debugRedactor.Redact(input)).Msg(msg)
 	}
 	if options.StoreResponse {
 		request.options.Output.WriteStoreDebugData(input, request.options.TemplateID, request.Type().String(), msg)

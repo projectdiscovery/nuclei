@@ -432,7 +432,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	requestOptions.Progress.IncrementRequests()
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
-		gologger.Debug().Str("address", input).Msgf("[%s] Dumped Websocket request for %s", requestOptions.TemplateID, input)
+		gologger.Debug().Str("address", request.debugRedactor.Redact(input)).Msgf("[%s] Dumped Websocket request for %s", requestOptions.TemplateID, request.debugRedactor.Redact(input))
 		// the frame carries whatever the template sends, so the printed copy is
 		// masked; the event keeps the frame as written
 		gologger.Print().Msgf("%s", request.debugRedactor.Redact(requestOutput))
@@ -744,6 +744,6 @@ func dumpResponse(event *output.InternalWrappedEvent, request *Request, response
 		return
 	}
 	display := request.debugRedactor.Redact(response)
-	gologger.Debug().Msgf("[%s] Dumped Websocket response for %s", request.options.TemplateID, input)
+	gologger.Debug().Msgf("[%s] Dumped Websocket response for %s", request.options.TemplateID, request.debugRedactor.Redact(input))
 	gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, display, request.options.Options.NoColor, false))
 }

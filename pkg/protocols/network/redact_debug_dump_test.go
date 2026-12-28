@@ -64,5 +64,10 @@ func TestDumpedNetworkResponseMasksCredentials(t *testing.T) {
 	// pass even on the unredacted response; compare with the expected masked dump
 	masked := request.debugRedactor.Redact(response)
 	require.Contains(t, store.entries[0], hex.Dump([]byte(masked)), "the stored dump is not the masked response")
+	// the printed copy is asserted against the same masked dump, so a build that
+	// masks only what it stores cannot pass
+	// gologger trims the trailing newline of a message, so the printed dump is
+	// the masked one without its final line break
+	require.Contains(t, printed.text.String(), strings.TrimSpace(hex.Dump([]byte(masked))), "the printed dump is not the masked response")
 	require.NotContains(t, printed.text.String(), "S3CRET-TOKEN-VALUE", "the printed dump carries the credential")
 }

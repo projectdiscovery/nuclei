@@ -365,7 +365,7 @@ func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.
 		// a page can echo a token the template sent it, so the copy that is
 		// printed and stored is masked; the event keeps the page as read
 		responseBody = redactor.Redact(responseBody)
-		msg := fmt.Sprintf("[%s] Dumped Headless response for %s\n\n", requestOptions.TemplateID, input)
+		msg := fmt.Sprintf("[%s] Dumped Headless response for %s\n\n", requestOptions.TemplateID, redactor.Redact(input))
 		if requestOptions.Options.Debug || requestOptions.Options.DebugResponse {
 			resp := responsehighlighter.Highlight(event.OperatorsResult, responseBody, requestOptions.Options.NoColor, false)
 			gologger.Debug().Msgf("%s%s", msg, resp)

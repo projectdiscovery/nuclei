@@ -35,6 +35,8 @@ func TestDumpedScriptResultsMasksCredentials(t *testing.T) {
 	options.SetExecutionID(t.Name())
 	options.Debug = true
 	options.StoreResponse = true
+	// token is not one of the default keys, so the user's -redact list carries it
+	options.Redact = []string{"token"}
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
@@ -55,10 +57,14 @@ func TestDumpedScriptResultsMasksCredentials(t *testing.T) {
 	dumpScriptResults(request, map[string]interface{}{
 		"Authorization": "Bearer S3CRET-TOKEN-VALUE",
 		"status":        "ok",
-	}, "http://example.com/")
+	}, "http://example.com/?token=S3CRET-TOKEN-VALUE")
 
 	require.Len(t, store.entries, 1, "the results were not stored")
 	require.NotContains(t, store.entries[0], "S3CRET-TOKEN-VALUE", "the stored dump carries the credential")
 	require.NotContains(t, printed.text.String(), "S3CRET-TOKEN-VALUE", "the printed dump carries the credential")
 	require.Contains(t, printed.text.String(), "***")
+	// the dump is logged with the target as the address metadata, which the CLI
+	// formatter prints as key=value after the message, so a target whose query
+	// holds a credential has to be masked there too
+	require.Contains(t, printed.text.String(), "token=***", "the address line prints the query value unmasked")
 }

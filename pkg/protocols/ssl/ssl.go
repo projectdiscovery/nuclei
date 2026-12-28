@@ -529,9 +529,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	gologger.Verbose().Msgf("[%s] Sent SSL request to %s", request.options.TemplateID, hostPort)
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped SSL request for %s", requestOptions.TemplateID, input.MetaInput.Input)
+		msg := fmt.Sprintf("[%s] Dumped SSL request for %s", requestOptions.TemplateID, request.debugRedactor.Redact(input.MetaInput.Input))
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
-			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
+			gologger.Debug().Str("address", request.debugRedactor.Redact(input.MetaInput.Input)).Msg(msg)
 		}
 		if requestOptions.Options.StoreResponse {
 			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), msg)
@@ -738,7 +738,7 @@ func dumpResponse(event *output.InternalWrappedEvent, request *Request, response
 		return
 	}
 	display := request.debugRedactor.Redact(response)
-	msg := fmt.Sprintf("[%s] Dumped SSL response for %s", request.options.TemplateID, input)
+	msg := fmt.Sprintf("[%s] Dumped SSL response for %s", request.options.TemplateID, request.debugRedactor.Redact(input))
 	if request.options.Options.Debug || request.options.Options.DebugResponse {
 		gologger.Debug().Msg(msg)
 		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, display, request.options.Options.NoColor, false))

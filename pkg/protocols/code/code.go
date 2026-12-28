@@ -374,7 +374,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		gologger.Debug().MsgFunc(func() string {
 			dashes := strings.Repeat("-", 15)
 			sb := &strings.Builder{}
-			fmt.Fprintf(sb, "[%s] Dumped Executed Source Code for input/stdin: '%v'", request.options.TemplateID, input.MetaInput.Input)
+			fmt.Fprintf(sb, "[%s] Dumped Executed Source Code for input/stdin: '%v'", request.options.TemplateID, request.debugRedactor.Redact(input.MetaInput.Input))
 			fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Source Code:", dashes)
 			sb.WriteString(interpretEnvVars(request.Source, allvars))
 			sb.WriteString("\n")
@@ -750,7 +750,7 @@ func dumpExecution(event *output.InternalWrappedEvent, request *Request, dataOut
 		return
 	}
 	dataOutputString = request.debugRedactor.Redact(dataOutputString)
-	msg := fmt.Sprintf("[%s] Dumped Code Execution for %s\n\n", request.options.TemplateID, input)
+	msg := fmt.Sprintf("[%s] Dumped Code Execution for %s\n\n", request.options.TemplateID, request.debugRedactor.Redact(input))
 	if request.options.Options.Debug || request.options.Options.DebugResponse {
 		gologger.Debug().Msg(msg)
 		gologger.Print().Msgf("%s\n\n", responsehighlighter.Highlight(event.OperatorsResult, dataOutputString, request.options.Options.NoColor, false))

@@ -139,7 +139,11 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	decodeSavedBody(resp, int64(request.options.Options.ResponseReadSize))
 
 	dumpSavedResponse(request, data)
-	gologger.Verbose().Msgf("[%s] Sent OFFLINE-HTTP request to %s", request.options.TemplateID, request.debugRedactor.Redact(data))
+	// the saved response can be megabytes, and masking it is linear in its size, so
+	// the work waits until verbose logging is actually on
+	gologger.Verbose().MsgFunc(func() string {
+		return fmt.Sprintf("[%s] Sent OFFLINE-HTTP request to %s", request.options.TemplateID, request.debugRedactor.Redact(data))
+	})
 
 	dumpedResponse, err := httputil.DumpResponse(resp, true)
 	if err != nil {
