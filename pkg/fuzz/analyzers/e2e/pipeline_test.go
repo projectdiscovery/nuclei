@@ -119,6 +119,19 @@ func newDastApp() *httptest.Server {
 		}
 	})
 
+	// XXE in query param: the value is parsed as an XML document, and an entity
+	// that resolves is written into the field the endpoint reads. A document the
+	// target receives in pieces — split at the ampersand of the entity reference
+	// — never declares anything, so the endpoint answers with its own value.
+	mux.HandleFunc("/xxe", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if strings.Contains(q, `<!ENTITY xxe SYSTEM "file:///etc/passwd">`) && strings.Contains(q, "&xxe;") {
+			_, _ = fmt.Fprint(w, "<stockCheck><productId>root:x:0:0:root:/root:/bin/bash</productId></stockCheck>")
+			return
+		}
+		_, _ = fmt.Fprint(w, "<stockCheck><productId>1</productId></stockCheck>")
+	})
+
 	// CMDi in query param
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
 		if containsCmdi(r.URL.Query().Get("q")) {
@@ -283,6 +296,7 @@ func TestDastPipeline_AllAnalyzers_E2E(t *testing.T) {
 		{"crlf-query", "crlf", "query", app.URL + "/crlf?q=" + url.QueryEscape("/home"), []string{"q"}},
 		{"cors-query", "cors", "query", app.URL + "/cors?q=seed", []string{"q"}},
 		{"host_header_injection-query", "host_header_injection", "query", app.URL + "/host?q=seed", []string{"q"}},
+		{"xxe-query", "xxe", "query", app.URL + "/xxe?q=seed", []string{"q"}},
 	}
 
 	for _, tc := range cases {

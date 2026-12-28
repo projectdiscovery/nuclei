@@ -3,7 +3,6 @@ package xxe
 import (
 	"encoding/json"
 	"io"
-	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,26 +25,23 @@ func TestAnalyzerRegistered(t *testing.T) {
 // a response that carries the contents of the file the entity asked for is the
 // proof: the parser resolved the entity and read the file
 func TestMatchXXEFileContents(t *testing.T) {
-	evidence, matched := MatchXXE("r\nroot:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n", "file:///etc/passwd")
+	evidence, matched := MatchXXE("r\nroot:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n")
 	require.True(t, matched)
 	require.Contains(t, evidence, "local file")
 }
 
-// a parser that tried and failed to load the entity says so in its error, which
-// is proof the declaration was resolved rather than rejected
-func TestMatchXXEParserError(t *testing.T) {
+// a load failure is not evidence: libxml2 prints the same message when the
+// entity loader is turned off, so a hardened endpoint that shows warnings would
+// read as a finding, and only a file that came back can tell the two apart
+func TestMatchXXEDoesNotMatchALoadFailure(t *testing.T) {
 	for _, body := range []string{
 		`warning: failed to load external entity "file:///etc/passwd"`,
 		`error: unable to resolve external entity "file:///etc/passwd"`,
 		`failed to load external DTD http://xxe-canary.invalid/xxe.dtd`,
+		`<!DOCTYPE html><html><body><h1>500</h1><p>failed to load external entity file:///etc/passwd</p></body></html>`,
 	} {
-		entity := "file:///etc/passwd"
-		if strings.Contains(body, "xxe.dtd") {
-			entity = "http://xxe-canary.invalid/xxe.dtd"
-		}
-		evidence, matched := MatchXXE(body, entity)
-		require.True(t, matched, "a resolution error was not recognised: %s", body)
-		require.Contains(t, evidence, "parser tried")
+		_, matched := MatchXXE(body)
+		require.False(t, matched, "a load failure was reported as a resolved entity: %s", body)
 	}
 }
 
@@ -58,44 +54,22 @@ func TestMatchXXEDoesNotMatchARejection(t *testing.T) {
 		"External entity resolution is disabled for security reasons",
 		"entity is not defined",
 	} {
-		_, matched := MatchXXE(body, "file:///etc/passwd")
+		_, matched := MatchXXE(body)
 		require.False(t, matched, "a rejection was reported as a resolved entity: %s", body)
 	}
-}
-
-// an HTML error page that wraps a parser error is still a parser error
-func TestMatchXXEKeepsAParserErrorInsideAnHTMLPage(t *testing.T) {
-	body := "<!DOCTYPE html><html><body><h1>500</h1><p>failed to load external entity file:///etc/passwd</p></body></html>"
-	_, matched := MatchXXE(body, "file:///etc/passwd")
-	require.True(t, matched)
 }
 
 // an application that writes the document it was sent back to the page has not
 // resolved anything, and must not be reported
 func TestMatchXXEDoesNotMatchAReflectedPayload(t *testing.T) {
 	body := `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><r>&xxe;</r>`
-	_, matched := MatchXXE(body, "file:///etc/passwd")
+	_, matched := MatchXXE(body)
 	require.False(t, matched, "a reflected document was reported as a resolved entity")
-}
-
-// a parser error about another file is not this document's answer
-func TestMatchXXEDoesNotMatchAnErrorForAnotherEntity(t *testing.T) {
-	for _, body := range []string{
-		`warning: failed to load external entity "file:///etc/shadow"`,
-		`warning: failed to load external entity "file:///etc/passwd.bak"`,
-		`warning: failed to load external entity "file:///etc/passwd-backup"`,
-	} {
-		_, matched := MatchXXE(body, "file:///etc/passwd")
-		require.False(t, matched, "an error about another entity was reported for this document: %s", body)
-	}
-	// the entity followed by what ends a URI is still this document's answer
-	_, matched := MatchXXE(`failed to load external entity "file:///etc/passwd" (line 1)`, "file:///etc/passwd")
-	require.True(t, matched)
 }
 
 // an ordinary XML response is not a hit
 func TestMatchXXEKeepsAnOrdinaryResponse(t *testing.T) {
-	_, matched := MatchXXE(`<?xml version="1.0"?><response><status>ok</status></response>`, "file:///etc/passwd")
+	_, matched := MatchXXE(`<?xml version="1.0"?><response><status>ok</status></response>`)
 	require.False(t, matched)
 }
 
@@ -103,7 +77,7 @@ func TestMatchXXEKeepsAnOrdinaryResponse(t *testing.T) {
 // nothing about this request, so the analyzer reports nothing
 func TestAnalyzeIgnoresABaselineThatAlreadyShowsTheEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("failed to load external entity"))
+		_, _ = w.Write([]byte("root:x:0:0:root:/root:/bin/bash"))
 	}))
 	defer server.Close()
 
@@ -134,16 +108,18 @@ func TestAnalyzeReportsAResolvedEntity(t *testing.T) {
 	require.Contains(t, reason, "xxe:")
 	require.Contains(t, reason, "file:///etc/passwd")
 
-	// every probe is sent as a whole document: one that was placed inside the
-	// element the body component replaces is not a document a parser accepts
+	// the document the request already carries is kept, and only the field and
+	// the declaration are added: a target that reads one field never sees a
+	// document of the analyzer's own making
 	require.NotEmpty(t, transmitted)
 	for _, body := range transmitted {
-		if !strings.Contains(body, "<!ENTITY") && !strings.Contains(body, "<!DOCTYPE") {
+		if !strings.Contains(body, "<!ENTITY") {
 			continue
 		}
-		require.True(t, strings.HasPrefix(body, "<?xml version=\"1.0\""), "a document was sent nested inside the body: %s", body)
+		require.True(t, strings.HasPrefix(body, "<!DOCTYPE r ["), "the declaration was not inserted at the top of the document: %s", body)
+		require.Contains(t, body, "<r>&xxe;</r>", "the entity reference is not in the field the request carries: %s", body)
 		require.Equal(t, 1, strings.Count(body, "<!DOCTYPE"), "a document carried more than one DOCTYPE: %s", body)
-		require.Equal(t, 1, strings.Count(body, "<?xml"), "a document carried more than one declaration: %s", body)
+		require.Equal(t, 1, strings.Count(body, "&xxe;"), "a document carried more than one entity reference: %s", body)
 	}
 }
 
@@ -197,12 +173,10 @@ func TestAnalyzeKeepsFormFieldReplacement(t *testing.T) {
 	require.NotZero(t, documents, "no document was sent in the form field")
 }
 
-// a body that already declares an XML media type keeps it, and a charset it
-// declared is corrected to the one the probe bytes are in: an endpoint written
-// for text/xml can reject application/xml before it parses anything, and a
-// parser told to read UTF-16 rejects a UTF-8 document before it resolves an
-// entity
-func TestAnalyzeKeepsTheDeclaredXMLMediaType(t *testing.T) {
+// the media type and the charset are the target's own and are left as they are:
+// the probe is written into the document the request already carries, so nothing
+// about the request but the field and the declaration changes
+func TestAnalyzeKeepsTheDeclaredMediaTypeAndCharset(t *testing.T) {
 	type captured struct {
 		contentType string
 		body        string
@@ -224,23 +198,115 @@ func TestAnalyzeKeepsTheDeclaredXMLMediaType(t *testing.T) {
 	require.NoError(t, err)
 
 	close(requests)
+	documents := 0
+	for request := range requests {
+		if !strings.Contains(request.body, "<!ENTITY") {
+			continue
+		}
+		documents++
+		require.Equal(t, "text/xml; charset=utf-16", request.contentType, "the declared media type or charset was rewritten")
+	}
+	require.NotZero(t, documents, "no probe was captured")
+}
+
+// an application that reads one field of its own document still finds the
+// entity: the document is not replaced with one of the analyzer's making
+func TestAnalyzeKeepsTheTargetsDocumentStructure(t *testing.T) {
+	type captured struct{ body string }
+	requests := make(chan captured, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		select {
+		case requests <- captured{body: body}:
+		default:
+		}
+		// the application reads stockCheck.productId and echoes what it parsed
+		if strings.Contains(body, "<!DOCTYPE stockCheck") && strings.Contains(body, "<productId>&xxe;</productId>") {
+			_, _ = w.Write([]byte("<stockCheck><productId>root:x:0:0:root:/root:/bin/bash\n</productId></stockCheck>"))
+			return
+		}
+		_, _ = w.Write([]byte("<stockCheck><productId>1</productId></stockCheck>"))
+	}))
+	defer server.Close()
+
+	options := newBodyOptionsFor(t, server.URL, "<stockCheck><productId>1</productId></stockCheck>", "productId")
+	matched, reason, err := (&Analyzer{}).Analyze(options)
+	require.NoError(t, err)
+	require.True(t, matched, "a parser that read the file was not reported")
+	require.Contains(t, reason, "file:///etc/passwd")
+
+	close(requests)
+	seen := 0
+	for request := range requests {
+		if !strings.Contains(request.body, "&xxe;") {
+			continue
+		}
+		seen++
+		require.Contains(t, request.body, "<stockCheck><productId>&xxe;</productId></stockCheck>", "the target's own document was replaced: %s", request.body)
+		require.True(t, strings.HasPrefix(request.body, "<!DOCTYPE stockCheck ["), "the declaration does not name the document's own root: %s", request.body)
+	}
+	require.NotZero(t, seen, "no probe was captured")
+}
+
+// a query value is form-encoded, so the document has to be escaped before it is
+// written into it: unescaped, the target splits the value at the ampersand of
+// the entity reference and never receives a whole document
+func TestAnalyzeEscapesAQueryValue(t *testing.T) {
+	values := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		value := r.URL.Query().Get("q")
+		select {
+		case values <- value:
+		default:
+		}
+		if strings.Contains(value, "<!ENTITY") && strings.Contains(value, "&xxe;") {
+			_, _ = w.Write([]byte("root:x:0:0:root:/root:/bin/bash"))
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	matched, _, err := (&Analyzer{}).Analyze(newQueryOptions(t, server.URL))
+	require.NoError(t, err)
+	require.True(t, matched, "a document that arrived whole was not reported")
+
+	close(values)
 	sent := make(map[string]struct{}, len(probes))
 	for _, p := range probes {
 		sent[p.document] = struct{}{}
 	}
 	documents := 0
-	for request := range requests {
-		// the baseline request carries the fixture body, not a document: only a
-		// request that carries one says anything about the media type a probe is
-		// sent with
-		if _, isProbe := sent[request.body]; !isProbe {
+	for value := range values {
+		if !strings.HasPrefix(value, "<?xml") {
 			continue
 		}
 		documents++
-		require.Contains(t, request.contentType, "text/xml", "the declared media type was replaced: %s", request.contentType)
-		require.Contains(t, request.contentType, "charset=utf-8", "the charset does not match the probe bytes: %s", request.contentType)
+		_, known := sent[value]
+		require.True(t, known, "the query value decoded to something other than a whole document: %s", value)
 	}
-	require.NotZero(t, documents, "no probe was captured")
+	require.NotZero(t, documents, "no document was sent in the query value")
+}
+
+// withDeclaration places the declaration after the XML declaration of the
+// document it edits, and refuses a body it cannot declare an entity for
+func TestWithDeclaration(t *testing.T) {
+	declaration := `<!ENTITY xxe SYSTEM "file:///etc/passwd">`
+
+	got, ok := withDeclaration("<?xml version=\"1.0\"?>\n<stockCheck><productId>1</productId></stockCheck>", declaration)
+	require.True(t, ok)
+	require.True(t, strings.HasPrefix(got, "<?xml version=\"1.0\"?><!DOCTYPE stockCheck ["), "the declaration was not placed after the XML declaration: %s", got)
+	require.Contains(t, got, "<stockCheck><productId>1</productId></stockCheck>")
+
+	// a document that already declares a DOCTYPE keeps it: a second one is not
+	// well-formed, and rewriting the application's own changes what it parses
+	_, ok = withDeclaration(`<!DOCTYPE stockCheck><stockCheck/>`, declaration)
+	require.False(t, ok, "a document that already declares a DOCTYPE was edited")
+
+	// nothing to declare an entity for
+	_, ok = withDeclaration("value", declaration)
+	require.False(t, ok, "a body with no element was edited")
 }
 
 // a body the component parsed as JSON is escaped by the JSON encoder, so the
@@ -322,23 +388,6 @@ func TestIsXMLBodyRespectsADeclaredNonXMLType(t *testing.T) {
 	require.True(t, isXMLBody(build("", "<r>value</r>")), "a body with no declared type was not treated as an XML body")
 }
 
-// a charset parameter is rewritten in the parameter it is, not by matching the
-// text: another parameter can carry "charset=" in its value
-func TestWithUTF8CharsetKeepsTheOtherParameters(t *testing.T) {
-	rewritten, ok := withUTF8Charset(`application/soap+xml; action="https://example.com/?charset=foo"; charset=utf-16`)
-	require.True(t, ok)
-	require.NotContains(t, rewritten, "utf-16")
-
-	mediaType, params, err := mime.ParseMediaType(rewritten)
-	require.NoError(t, err, "the rewritten media type does not parse: %s", rewritten)
-	require.Equal(t, "application/soap+xml", mediaType)
-	require.Equal(t, "utf-8", params["charset"])
-	require.Equal(t, "https://example.com/?charset=foo", params["action"], "another parameter was rewritten")
-
-	_, ok = withUTF8Charset("text/xml")
-	require.False(t, ok, "a media type without a charset was rewritten")
-}
-
 // a body with no content type that the component reads as a form is escaped the
 // same way: the encoder still writes the value as it stands
 func TestAnalyzeEscapesAFormWithNoContentType(t *testing.T) {
@@ -391,6 +440,53 @@ func TestAnalyzeEscapesAFormWithNoContentType(t *testing.T) {
 		require.True(t, known, "a form with no content type sent a truncated document: %s", decoded)
 	}
 	require.NotZero(t, documents, "no document was sent in the form field")
+}
+
+// newBodyOptionsFor builds analyzer options for a request that carries document
+// in its body, fuzzing key.
+func newBodyOptionsFor(t *testing.T, target, document, key string) *analyzers.Options {
+	t.Helper()
+	raw, err := retryablehttp.NewRequest(http.MethodPost, target+"/", strings.NewReader(document))
+	require.NoError(t, err)
+	raw.Header.Set("Content-Type", "application/xml")
+	body := component.NewBody()
+	parsed, err := body.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed, "the body component must parse the request")
+
+	return &analyzers.Options{
+		HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       raw,
+			Component:     body,
+			Key:           key,
+			Value:         "1",
+			OriginalValue: "1",
+		},
+	}
+}
+
+// newQueryOptions builds analyzer options for a request whose query parameter is
+// fuzzed.
+func newQueryOptions(t *testing.T, target string) *analyzers.Options {
+	t.Helper()
+	raw, err := retryablehttp.NewRequest(http.MethodGet, target+"/?q=value", nil)
+	require.NoError(t, err)
+	query := component.NewQuery()
+	parsed, err := query.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed, "the query component must parse the request")
+
+	return &analyzers.Options{
+		HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       raw,
+			Component:     query,
+			Key:           "q",
+			Value:         "value",
+			OriginalValue: "value",
+		},
+	}
 }
 
 // newFormOptions builds analyzer options for a request whose form body is fuzzed.

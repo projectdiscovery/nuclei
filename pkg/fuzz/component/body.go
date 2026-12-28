@@ -50,18 +50,6 @@ func (b *Body) DataFormat() string {
 
 // Parse parses the component and returns the
 // parsed component
-// IsFormBody reports whether a body with this content type and this data is a
-// form: the content type says so, or there is no content type and the body
-// carries a key and a value ("a=1&b=2"). Without a content type there is nothing
-// to go on but the shape of the body, and "hello world" is a value, not a form.
-//
-// It is exported for the analyzers, which escape a payload for the encoder the
-// component chose: a form writes a value as it stands, so a payload that has to
-// survive as one value has to be escaped first.
-func IsFormBody(contentType, data string) bool {
-	return isFormContentType(contentType) || (contentType == "" && strings.Contains(data, "="))
-}
-
 func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 	if req.Body == nil {
 		return false, nil
@@ -110,7 +98,7 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 	// Without a content type there is nothing to go on but the shape of the
 	// body, so a body with no content type is a form only when it carries a
 	// key and a value ("a=1&b=2"); "hello world" is a value, not a form.
-	formBody := IsFormBody(contentType, dataStr)
+	formBody := isFormContentType(contentType) || (contentType == "" && strings.Contains(dataStr, "="))
 
 	if !tmp.IsNIL() {
 		return true, nil
