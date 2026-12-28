@@ -524,6 +524,9 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			ForceAttemptHTTP2: options.ForceAttemptHTTP2,
 			DialContext:       guardDialHost(trackDesync(dialers.Fastdialer.Dial)),
 			DialTLSContext: guardDialHost(trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if options.VerifyTLS {
+					return dialVerifiedTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig)
+				}
 				if options.TlsImpersonate {
 					return dialers.Fastdialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, impersonate.Random, nil)
 				}
@@ -1294,4 +1297,31 @@ func checkHTTPProxyRequestAllowed(executionID string, req *http.Request) error {
 		}
 	}
 	return nil
+}
+
+// dialVerifiedTLS connects with dial (the fastdialer: its resolver and its
+// network policy), then makes the TLS handshake with crypto/tls, verifying the
+// certificate chain against the system roots and the host name. It never falls
+// back to another TLS stack: a certificate that does not verify is a refused
+// connection.
+func dialVerifiedTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, base *tls.Config) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	config := base.Clone()
+	config.InsecureSkipVerify = false
+	if config.ServerName == "" {
+		config.ServerName = host
+	}
+	tlsConn := tls.Client(conn, config)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, errors.Wrap(err, "could not verify tls certificate")
+	}
+	return tlsConn, nil
 }

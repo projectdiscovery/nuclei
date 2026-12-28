@@ -401,6 +401,10 @@ type Options struct {
 	DisableRedirects bool
 	// SNI custom hostname
 	SNI string
+	// VerifyTLS verifies the target's TLS certificate (a chain to the system
+	// roots, the host name) for http requests, and refuses the connection
+	// otherwise
+	VerifyTLS bool
 	// InputFileMode specifies the mode of input file (jsonl, burp, openapi, swagger, etc)
 	InputFileMode string
 	// DialerKeepAlive sets the keep alive duration for network requests.
@@ -842,6 +846,7 @@ func (options *Options) Copy() *Options {
 		StoreResponseDir:               options.StoreResponseDir,
 		DisableRedirects:               options.DisableRedirects,
 		SNI:                            options.SNI,
+		VerifyTLS:                      options.VerifyTLS,
 		InputFileMode:                  options.InputFileMode,
 		DialerKeepAlive:                options.DialerKeepAlive,
 		Interface:                      options.Interface,
