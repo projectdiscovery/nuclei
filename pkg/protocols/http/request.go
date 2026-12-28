@@ -606,8 +606,8 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 			}
 		}
 
-		// break if stop at first match is found
-		if spmHandler.FoundFirstMatch() {
+		// break if stop at first match fired or the handler was cancelled
+		if spmHandler.FoundFirstMatch() || spmHandler.Cancelled() {
 			break
 		}
 

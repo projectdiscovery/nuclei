@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 )
 
 //nolint:paralleltest // testutils.Init state is shared
@@ -182,4 +183,62 @@ func TestPipelineStopAtFirstMatchPreservesInFlightCancelError(t *testing.T) {
 	)
 	require.Zero(t, matches.Load())
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+//nolint:paralleltest // testutils.Init state is shared
+func TestParallelStopAtFirstMatchDoesNotWaitForBudgetAfterCancel(t *testing.T) {
+	const size = httpbody.MinBudgetedBody
+
+	addr := closedAddress(t)
+	req := &httpprotocol.Request{
+		ID:               "spm-parallel-cancel-budget",
+		Method:           httpprotocol.HTTPMethodTypeHolder{MethodType: httpprotocol.HTTPPost},
+		Path:             []string{skipPathPayload},
+		Body:             `{{repeat("A", 1048576)}}`,
+		Payloads:         map[string]any{"v": numberedPayloads(2)},
+		Threads:          1,
+		StopAtFirstMatch: true,
+		Operators:        matchStatusOK(),
+	}
+
+	budget := httpbody.NewBudget(size)
+	progress := compileWithBudget(t, req, newDownHostErrorsCache(true), budget)
+
+	// On the second iteration, acquire the entire budget. That blocks until the
+	// worker finishes the first request against the closed address, marks it
+	// unresponsive (calling spmHandler.Cancel), and releases its reservation.
+	// Holding the budget simulates an unrelated block occupying it when the
+	// producer reaches its pre-reservation guard.
+	var holdRelease func()
+	t.Cleanup(func() {
+		if holdRelease != nil {
+			holdRelease()
+		}
+	})
+	progress.onRequest = func(count int64) {
+		if count != 2 {
+			return
+		}
+		release, err := budget.Acquire(t.Context(), size)
+		require.NoError(t, err)
+		holdRelease = release
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	var matches atomic.Int32
+	err := req.ExecuteWithResults(
+		contextargs.NewWithInput(ctx, "http://"+addr),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event != nil && event.HasOperatorResult() {
+				matches.Add(1)
+			}
+		},
+	)
+	require.Zero(t, matches.Load())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
 }
