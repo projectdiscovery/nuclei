@@ -3,6 +3,7 @@ package templates
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -294,7 +295,9 @@ func (template *Template) requiresInteractsh() bool {
 			continue
 		}
 		for _, raw := range request.Raw {
-			if interactshMarkers(raw) {
+			// the annotation is read from the raw request only: it is a preamble
+			// line, and the same text in a body asks for nothing
+			if interactshMarkers(raw) || interactshSNIAnnotation.MatchString(raw) {
 				return true
 			}
 		}
@@ -330,6 +333,9 @@ func (template *Template) requiresInteractsh() bool {
 				return true
 			}
 		}
+		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
+			return true
+		}
 	}
 
 	for _, request := range template.RequestsJavascript {
@@ -337,9 +343,14 @@ func (template *Template) requiresInteractsh() bool {
 			continue
 		}
 		for _, argument := range request.Args {
-			if text, ok := argument.(string); ok && interactshMarkers(text) {
+			// the runtime renders an argument only when it carries a brace, so an
+			// encoded marker is used as written and asks for nothing
+			if text, ok := argument.(string); ok && strings.Contains(text, "{") && interactshMarkers(text) {
 				return true
 			}
+		}
+		if operatorsReadInteractsh(request.Matchers, request.Extractors) {
+			return true
 		}
 	}
 
@@ -373,9 +384,11 @@ func interactshPayload(payload interface{}) bool {
 // interaction URL as the TLS server name, the same contract the runtime reads.
 var interactshSNIAnnotation = regexp.MustCompile(`(?m)^[\t ]*@tls-sni:[\t ]*(?:https?://)?interactsh-url[\t ]*\r?$`)
 
-// interactshMarkers reports whether text asks for an interaction URL.
+// interactshMarkers reports whether text asks for an interaction URL. The SNI
+// annotation is checked separately and only on a raw request: it is a preamble
+// line, while the same words in a body are just body text.
 func interactshMarkers(text string) bool {
-	return marker.HasInteractshURLMarker(text) || interactshSNIAnnotation.MatchString(text)
+	return marker.HasInteractshURLMarker(text)
 }
 
 // interactshPartNames are the event parts that carry interaction data.

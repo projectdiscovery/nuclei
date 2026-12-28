@@ -171,6 +171,44 @@ http:
 			excluded: true,
 		},
 		{
+			name: "network-matcher.yaml",
+			content: `id: net-matcher
+info:
+  name: Network matcher on an interaction part
+  author: pdteam
+  severity: info
+tcp:
+  - inputs:
+      - data: "PING\r\n"
+    host:
+      - "{{Hostname}}"
+    matchers:
+      - type: word
+        part: interactsh_protocol
+        words:
+          - "dns"
+`,
+			excluded: true,
+		},
+		{
+			name: "body-annotation-text.yaml",
+			content: `id: body-annotation
+info:
+  name: Body that mentions the annotation
+  author: pdteam
+  severity: info
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}"
+    body: "@tls-sni: interactsh-url"
+    matchers:
+      - type: status
+        status: [200]
+`,
+			excluded: false,
+		},
+		{
 			name: "dsl-literal.yaml",
 			content: `id: dsl-literal
 info:
