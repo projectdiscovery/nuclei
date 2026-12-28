@@ -54,6 +54,7 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		missingVarMap[param.Name] = struct{}{}
 	}
 
+	usableServers := 0
 	for _, serverURL := range schema.Servers {
 		// A null entry in the `servers:` list decodes to a nil *Server, so skip
 		// it rather than dereferencing it.
@@ -66,6 +67,16 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		if err != nil {
 			return errors.Wrap(err, "could not parse server url")
 		}
+		// OAS allows a relative server URL such as "/v1", which only resolves
+		// against the location the document is served from. A document read from
+		// a file has no such location, so every request built from it would carry
+		// no host: skip that server and say so, instead of generating nothing and
+		// reporting success.
+		if u.Scheme == "" || u.Host == "" {
+			gologger.Warning().Msgf("openapi: skipping server %q: it is relative and names no host to send requests to\n", pathURL)
+			continue
+		}
+		usableServers++
 		baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
 		// A trailing slash, as in "https://host/", would double the slash in front of every path.
 		serverPath := strings.TrimSuffix(u.Path, "/")
@@ -101,6 +112,12 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 				}
 			}
 		}
+	}
+
+	if usableServers == 0 {
+		// A document whose only servers are relative names no host at all, which
+		// is the same dead end as a document without servers.
+		return errors.New("no servers with a host found in openapi schema")
 	}
 
 	if len(missingVarMap) > 0 && !opts.SkipFormatValidation {

@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"net"
 	"testing"
@@ -26,7 +27,7 @@ func TestReadExactlyWaitsForTheWholePrompt(t *testing.T) {
 		_, _ = server.Write([]byte("ready\r\n"))
 	}()
 
-	got, err := readExactly(client, 11, 2*time.Second)
+	got, err := readExactly(context.Background(), client, 11, 2*time.Second)
 	require.NoError(t, err)
 	require.Equal(t, "220-ready\r\n", string(got),
 		"a step that asks for 11 bytes has to get all 11, not the first segment")
@@ -48,7 +49,7 @@ func TestReadExactlyReturnsAShortReplyWithoutWaitingForTheTimeout(t *testing.T) 
 	}()
 
 	started := time.Now()
-	got, err := readExactly(client, 1024, 5*time.Second)
+	got, err := readExactly(context.Background(), client, 1024, 5*time.Second)
 	elapsed := time.Since(started)
 
 	require.NoError(t, err)
@@ -69,7 +70,7 @@ func TestReadExactlyRejectsAReadAboveTheCompileLimit(t *testing.T) {
 		_ = server.Close()
 	})
 
-	_, err := readExactly(client, maxReadSize+1, time.Second)
+	_, err := readExactly(context.Background(), client, maxReadSize+1, time.Second)
 	require.ErrorContains(t, err, "invalid read")
 }
 
@@ -83,7 +84,7 @@ func TestReadExactlyKeepsAPromptFollowedByAConnectionFailure(t *testing.T) {
 		err:     errors.New("connection reset by peer"),
 	}
 
-	got, err := readExactly(conn, 1024, time.Second)
+	got, err := readExactly(context.Background(), conn, 1024, time.Second)
 	require.NoError(t, err)
 	require.Equal(t, "220 ready\r\n", string(got))
 }
@@ -132,7 +133,7 @@ func TestReadExactlyDoesNotExtendTheStepDeadline(t *testing.T) {
 	}()
 
 	started := time.Now()
-	got, err := readExactly(client, 64, 300*time.Millisecond)
+	got, err := readExactly(context.Background(), client, 64, 300*time.Millisecond)
 	elapsed := time.Since(started)
 
 	require.NoError(t, err, "the prompt read so far is kept")
