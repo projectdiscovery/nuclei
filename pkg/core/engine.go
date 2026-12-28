@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -56,6 +57,65 @@ type Engine struct {
 	planRun                   PlanRun
 	resultHook                ResultHook
 	Logger                    *gologger.Logger
+
+	// A completion an execution held back because it produced interaction
+	// traffic. The interactions arrive from the poll loop after the execution
+	// returned, so the decision waits for them to drain.
+	pendingCompletionsMu sync.Mutex
+	pendingCompletions   []func()
+	// interactionResultLost records that an interaction result never reached a
+	// sink. A resume must then rerun the templates that produced interaction
+	// traffic, so no held completion is committed.
+	interactionResultLost atomic.Bool
+}
+
+// interactshRegistered reports how many interaction requests the scan has
+// registered so far. An execution samples it before and after its work: an
+// execution that registered nothing produced no interaction traffic and
+// completes exactly as it always has.
+func (e *Engine) interactshRegistered() int64 {
+	if e == nil || e.executerOpts == nil || e.executerOpts.Interactsh == nil {
+		return 0
+	}
+	return e.executerOpts.Interactsh.Registered()
+}
+
+// deferCompletion holds a completion decision until the scan's interactions have
+// drained. The commit runs from CommitPendingCompletions, or never when an
+// interaction result was lost.
+func (e *Engine) deferCompletion(commit func()) {
+	e.pendingCompletionsMu.Lock()
+	e.pendingCompletions = append(e.pendingCompletions, commit)
+	e.pendingCompletionsMu.Unlock()
+}
+
+// InteractionResultNotPersisted records that an interaction result never reached
+// a sink. The target it belonged to stays resumable: every completion this scan
+// held back is dropped instead of committed, so a resume reruns the templates
+// that produced interaction traffic rather than only the affected target. The
+// poll loop cannot say which execution owned the interaction, and an index from
+// input to execution would cost memory on exactly the large scans it would help.
+func (e *Engine) InteractionResultNotPersisted(input string) {
+	e.interactionResultLost.Store(true)
+	if e.Logger != nil {
+		e.Logger.Warning().Msgf("Interaction result for %q could not be written; the targets of this scan stay resumable", input)
+	}
+}
+
+// CommitPendingCompletions settles the completions held back for interaction
+// traffic. It runs once the interactsh client has closed and drained.
+func (e *Engine) CommitPendingCompletions() {
+	e.pendingCompletionsMu.Lock()
+	held := e.pendingCompletions
+	e.pendingCompletions = nil
+	e.pendingCompletionsMu.Unlock()
+
+	if e.interactionResultLost.Load() {
+		return
+	}
+	for _, commit := range held {
+		commit()
+	}
 }
 
 // ResultHook observes the results of a template run on a target.

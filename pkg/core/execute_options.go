@@ -190,6 +190,9 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	// A result that could not be persisted keeps its target in flight and keeps
 	// the scan from being marked complete.
 	var writeFailed atomic.Bool
+	// sampled before any target runs, to tell whether this scan produced
+	// interaction traffic at all
+	interactshBefore := e.interactshRegistered()
 
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		select {
@@ -240,9 +243,18 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	// complete. Neither is one that lost a result: a completed entry would make
 	// the next resume skip the target the finding belonged to.
 	if ctx.Err() == nil && !writeFailed.Load() {
-		currentInfo.Lock()
-		currentInfo.Completed = true
-		currentInfo.Unlock()
+		commit := func() {
+			currentInfo.Lock()
+			currentInfo.Completed = true
+			currentInfo.Unlock()
+		}
+		// the same hold as the template spray: interaction traffic settles after
+		// the loop, and a lost result has to leave the scan resumable
+		if e.interactshRegistered() > interactshBefore {
+			e.deferCompletion(commit)
+		} else {
+			commit()
+		}
 	}
 
 	return results

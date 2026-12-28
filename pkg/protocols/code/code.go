@@ -430,6 +430,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		event.UsesInteractsh = true
 		request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
+			Input:          input.MetaInput.Input,
 			Event:          event,
 			Operators:      request.CompiledOperators,
 			MatchFunc:      request.Match,

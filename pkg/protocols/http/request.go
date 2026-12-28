@@ -517,6 +517,7 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 						if (t.hasInteractMarkers || needsRequestEvent) && request.options.Interactsh != nil {
 							requestData := &interactsh.RequestData{
 								MakeResultFunc: request.MakeResultEvent,
+								Input:          input.MetaInput.Input,
 								Event:          event,
 								Operators:      request.CompiledOperators,
 								MatchFunc:      request.Match,
@@ -1052,6 +1053,7 @@ executionLoop:
 				if (hasInteractMarkers || needsRequestEvent) && request.options.Interactsh != nil {
 					requestData := &interactsh.RequestData{
 						MakeResultFunc: request.MakeResultEvent,
+						Input:          input.MetaInput.Input,
 						Event:          event,
 						Operators:      request.CompiledOperators,
 						MatchFunc:      request.Match,

@@ -50,6 +50,11 @@ type Client struct {
 	// interactshURLs is a stored cache to track multiple interactsh markers
 	interactshURLs gcache.Cache[string, string]
 
+	// registered counts the interaction requests registered on this client. An
+	// execution samples it before and after its work: a loop that registered
+	// nothing produced no interaction traffic and completes as it always has.
+	registered atomic.Int64
+
 	eviction         time.Duration
 	pollDuration     time.Duration
 	cooldownDuration time.Duration
@@ -430,7 +435,13 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 		issuesClient = c.options.IssuesClient
 	}
 	if !data.Event.InteractshMatched.Load() {
-		if matched, _ := writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient); matched {
+		matched, writeErr := writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient)
+		// the result never reached a sink, so the target it belongs to has to be
+		// kept for the next resume instead of being counted as done
+		if writeErr != nil && data.Input != "" && c.options.OnResultNotPersisted != nil {
+			c.options.OnResultNotPersisted(data.Input)
+		}
+		if matched {
 			data.Event.InteractshMatched.Store(true)
 			c.matched.Store(true)
 			if requestShouldStopAtFirstMatch(data) || c.options.StopAtFirstMatch {
@@ -440,6 +451,26 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 	}
 
 	return true
+}
+
+// Registered returns how many interaction requests have been registered on this
+// client, which is what tells an execution whether it produced interaction
+// traffic at all.
+func (c *Client) Registered() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.registered.Load()
+}
+
+// SetResultNotPersistedHook installs the callback the poll loop calls with the
+// input of an interaction whose result could not be written. The execution that
+// has to keep that target is gone by then, so the hook is how it hears about it.
+func (c *Client) SetResultNotPersistedHook(hook func(input string)) {
+	if c == nil || c.options == nil {
+		return
+	}
+	c.options.OnResultNotPersisted = hook
 }
 
 func (c *Client) AlreadyMatched(data *RequestData) bool {
@@ -583,6 +614,11 @@ type RequestData struct {
 	Parameter string
 	Request   *retryablehttp.Request
 
+	// Input is the target the request that registered this interaction ran for.
+	// The event does not carry it, and a delayed result that cannot be written
+	// has to name the target the execution must keep.
+	Input string
+
 	// These fields route delayed results back to the execution that registered
 	// the request when the Interactsh client is shared concurrently.
 	Output              output.Writer
@@ -597,6 +633,7 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 	if len(interactshURLs) == 0 {
 		return
 	}
+	c.registered.Add(1)
 	c.initializeCaches()
 	c.dropExpiredRequests()
 	for _, interactshURL := range interactshURLs {

@@ -66,6 +66,13 @@ type Options struct {
 	FuzzParamsFrequency *frequency.Tracker
 	StopAtFirstMatch    bool
 	HTTPClient          *retryablehttp.Client
+
+	// OnResultNotPersisted is called with the input of a request whose
+	// interaction result could not be written to the sink. The interaction
+	// arrives from the poll loop after the request that owned it returned, so
+	// the execution that has to keep the target is no longer on the stack and
+	// is told here instead.
+	OnResultNotPersisted func(input string)
 }
 
 // The cache values a caller gets when it leaves the matching Options field at

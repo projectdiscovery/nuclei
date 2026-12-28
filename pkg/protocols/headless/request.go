@@ -283,6 +283,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		event = &output.InternalWrappedEvent{InternalEvent: outputEvent}
 		request.options.RegisterInteractshRequest(page.InteractshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
+			Input:          input.MetaInput.Input,
 			Event:          event,
 			Operators:      request.CompiledOperators,
 			MatchFunc:      request.Match,

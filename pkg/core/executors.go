@@ -115,6 +115,9 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	var writeFailed atomic.Bool
 
 	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
+	// sampled before any target runs, to tell whether this template produced
+	// interaction traffic at all
+	interactshBefore := e.interactshRegistered()
 
 	// A checkpoint's positions are indexes into the input list it was written for,
 	// so a window that starts past this run's last input describes another list.
@@ -274,10 +277,20 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 		return
 	}
 
-	// on completion marks the template as completed
-	currentInfo.Lock()
-	currentInfo.Completed = true
-	currentInfo.Unlock()
+	// A template that produced interaction traffic holds its completion: the
+	// interactions arrive from the poll loop after this loop returned, and one
+	// whose result never reached a sink has to leave the template resumable.
+	// A template that registered nothing completes here, exactly as before.
+	commit := func() {
+		currentInfo.Lock()
+		currentInfo.Completed = true
+		currentInfo.Unlock()
+	}
+	if e.interactshRegistered() > interactshBefore {
+		e.deferCompletion(commit)
+		return
+	}
+	commit()
 }
 
 // resumeWindowOrNone drops a saved resume window that starts past the last

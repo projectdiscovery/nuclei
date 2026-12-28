@@ -853,6 +853,12 @@ func (r *Runner) RunEnumeration() error {
 	}
 
 	executorEngine := core.New(r.options)
+	// the poll loop reports a lost interaction result here: the execution that
+	// registered it has returned, and the engine is what keeps the target
+	// resumable
+	if r.interactsh != nil {
+		r.interactsh.SetResultNotPersistedHook(executorEngine.InteractionResultNotPersisted)
+	}
 	executorEngine.SetExecuterOptions(executorOpts)
 
 	workflowLoader, err := parsers.NewLoader(executorOpts)
@@ -1056,6 +1062,9 @@ func (r *Runner) RunEnumeration() error {
 		if matched {
 			results.CompareAndSwap(false, true)
 		}
+		// the client has drained: settle the completions held back for
+		// interaction traffic, unless a result was lost
+		executorEngine.CommitPendingCompletions()
 	}
 	if executorOpts.InputHelper != nil {
 		_ = executorOpts.InputHelper.Close()
