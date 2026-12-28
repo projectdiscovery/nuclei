@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
+	yamlutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 )
 
@@ -104,6 +106,43 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	return nil
 }
+
+
+// stepNamesWorkflowFile reports whether the file a step names declares workflow
+// steps. A step runs templates, and the loader never offers a workflow as one,
+// so such a step selects nothing; the caller reports that instead of leaving a
+// workflow that runs nothing and says nothing.
+func stepNamesWorkflowFile(options *protocols.ExecutorOptions, workflowPath, stepPath string) bool {
+	if options == nil || options.Catalog == nil {
+		return false
+	}
+	resolved := WorkflowStepPath(options.Catalog, workflowPath, stepPath)
+	reader, err := utils.ReaderFromPathOrURL(resolved, options.Catalog)
+	if err != nil {
+		return false
+	}
+	defer func() {
+		_ = reader.Close()
+	}()
+
+	data, err := io.ReadAll(io.LimitReader(reader, maxWorkflowStepProbeBytes))
+	if err != nil {
+		return false
+	}
+
+	var holder struct {
+		Workflows []map[string]interface{} `yaml:"workflows"`
+	}
+	if err := yamlutil.Unmarshal(data, &holder); err != nil {
+		return false
+	}
+
+	return len(holder.Workflows) > 0
+}
+
+// maxWorkflowStepProbeBytes bounds the file the workflow-step probe reads. A
+// workflow file is small; a large file is not one, and is not read to find out.
+const maxWorkflowStepProbeBytes = 1 << 20
 
 // stepPathFromWorkflow returns the path of a step's template resolved against
 // the directory of the workflow that names it. A rooted path, a template URL, a
@@ -208,6 +247,13 @@ func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemp
 		paths = loader.GetTemplatePaths([]string{WorkflowStepPath(options.Catalog, workflowPath, workflow.Template)}, noValidate)
 	}
 	if len(paths) == 0 {
+		// A step that names a workflow file selects no template: the loader
+		// never offers a workflow as a step's template, because a workflow
+		// cannot run as one. Saying so is the difference between a scan that
+		// reports no results and one that says why it reported none.
+		if workflow.Template != "" && workflow.Tags.IsEmpty() && stepNamesWorkflowFile(options, workflowPath, workflow.Template) {
+			gologger.Warning().Msgf("Workflow step %q in %s names the workflow %s, and a workflow cannot run as a step, so this step runs nothing\n", workflow.Template, workflowPath, workflow.Template)
+		}
 		return nil
 	}
 
@@ -247,6 +293,15 @@ func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemp
 		}
 
 		if template == nil {
+			continue
+		}
+
+		// A step runs templates, so a step that names another workflow file is
+		// parsed as one, finds no request, and leaves the step with nothing to
+		// run. Saying so is the difference between a workflow that reports no
+		// results and a workflow that says why it reported none.
+		if len(template.Workflows) > 0 {
+			gologger.Warning().Msgf("Workflow step %q in %s names the workflow %s: a step runs templates, not another workflow, so this step runs nothing\n", workflow.Template, workflowPath, path)
 			continue
 		}
 
