@@ -66,7 +66,7 @@ func TestIsDomainOrSubdomain(t *testing.T) {
 }
 
 // A hop from https to plain http drops the headers, also on the same host,
-// and they stay off when a later hop goes back to https. A chain that starts
+// and they stay off when a later hop goes back to https. A chain that stays
 // on plain http was cleartext already and keeps them.
 func TestDropHeadersOnRedirectDowngrade(t *testing.T) {
 	check := DropHeadersOnCrossHostRedirect("X-Api-Key", "X-Team-Id")

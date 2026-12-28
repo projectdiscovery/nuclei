@@ -17,10 +17,11 @@ import (
 // any other header, such as the cloud API key, would follow a redirect to
 // another host. A redirect to the same host, or to a subdomain of it, keeps
 // the headers, as net/http does for its own sensitive headers, but only while
-// no earlier hop left that host or went from https to plain http: net/http copies the headers from the first
-// request again for each redirect, so a chain that leaves the host and comes
-// back would get them back. After 10 redirects it stops, as the default
-// policy does.
+// every hop so far, this one included, stayed on that host and none went from
+// https to plain http. net/http copies the headers from the first request
+// again for each redirect, so a chain that leaves the host and comes back
+// would get them back. After 10 redirects it stops, as the default policy
+// does.
 func DropHeadersOnCrossHostRedirect(names ...string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
