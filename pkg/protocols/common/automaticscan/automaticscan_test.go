@@ -14,8 +14,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
-	httpproto "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	httpproto "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -257,8 +257,8 @@ func TestCollectTagsLowersTheMatcherNames(t *testing.T) {
 // than the detected product.
 func TestCollectTagsDropsTheTemplatesProtocol(t *testing.T) {
 	template := &templates.Template{
-		ID:          "tomcat-http-detect",
-		Info:        model.Info{Name: "tomcat http detect", Tags: stringslice.StringSlice{Value: []string{"tomcat", "http", "detect"}}},
+		ID:           "tomcat-http-detect",
+		Info:         model.Info{Name: "tomcat http detect", Tags: stringslice.StringSlice{Value: []string{"tomcat", "http", "detect"}}},
 		RequestsHTTP: []*httpproto.Request{{}},
 	}
 	event := &output.InternalWrappedEvent{
@@ -271,4 +271,20 @@ func TestCollectTagsDropsTheTemplatesProtocol(t *testing.T) {
 	require.Contains(t, tags, "tomcat", "the product the template detects is kept")
 	require.NotContains(t, tags, "http", "the protocol the template runs over says nothing about the target")
 	require.NotContains(t, tags, "detect")
+}
+
+// A template that matches in one block and does not match in a later block
+// reports one result per block, and the operator result belongs to the last
+// one. A later block that does not match does not take back what an earlier
+// block found.
+func TestCollectTagsKeepsAnEarlierBlocksResult(t *testing.T) {
+	template := &templates.Template{ID: "two-blocks-detect", Info: model.Info{Name: "two blocks detect"}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{MatcherName: "wordpress", Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: false, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress", "the earlier block matched")
 }

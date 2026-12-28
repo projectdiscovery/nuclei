@@ -398,14 +398,20 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		return
 	}
 	// A partial operator result keeps the names of the matchers that matched
-	// before another one failed, and a synthetic failure event carries a result
-	// of its own, so only a detection that succeeded selects templates.
+	// before the condition failed, and a result is generated for each of them
+	// even though the detection did not succeed. Those names belong to the
+	// operator result itself; a name outside them comes from an earlier block
+	// that did match, which a later block's failure does not take back.
+	failedNames := make(map[string]struct{})
 	if !event.OperatorsResult.Matched {
-		return
-	}
-	for name := range event.OperatorsResult.Matches {
-		if name := normalizeTagName(name); name != "" {
-			tags[name] = struct{}{}
+		for name := range event.OperatorsResult.Matches {
+			failedNames[normalizeTagName(name)] = struct{}{}
+		}
+	} else {
+		for name := range event.OperatorsResult.Matches {
+			if name := normalizeTagName(name); name != "" {
+				tags[name] = struct{}{}
+			}
 		}
 	}
 	if template == nil {
@@ -418,8 +424,13 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		}
 		// The operator result holds the names of one block only, and a template
 		// that matches in several blocks reports one result per block.
-		if name := normalizeTagName(result.MatcherName); name != "" {
-			tags[name] = struct{}{}
+		matcherName := normalizeTagName(result.MatcherName)
+		if _, failed := failedNames[matcherName]; failed {
+			// this result is the failed detection's own, not an earlier block's
+			continue
+		}
+		if matcherName != "" {
+			tags[matcherName] = struct{}{}
 		}
 		// A clustered detection reports the cluster wrapper as the template, so
 		// the id and name have to come from the result: the wrapper is named
