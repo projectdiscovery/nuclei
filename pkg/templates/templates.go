@@ -517,10 +517,12 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		resolved[source] = struct{}{}
 
 		// simple test to check if source is a file or a snippet. The probe only
-		// decides that the reference names a file at all; loadFile reads it from
-		// the template's own directory when a sibling exists, and leaves the
-		// reference as written otherwise, so a helper in the templates directory
-		// still wins over a same-named file in the working directory.
+		// decides that the reference names a file at all; loadFile reads the
+		// sibling when the template has one, and otherwise hands the reference to
+		// the loader as written: in the sandbox that resolves it against the
+		// templates directory and then the working directory, and with
+		// -allow-local-file-access the loader opens it from the working directory
+		// alone.
 		if !helperFile(*source) {
 			return
 		}
@@ -590,7 +592,9 @@ func helperFileSibling(source, templatePath string) (string, bool) {
 // order they are looked up: relative to the template's own directory, then as
 // given. They are only probed for existence. A sibling found by the probe is
 // what loadFile then reads; with no sibling the reference goes to the loader as
-// written, so the templates directory comes before the working directory.
+// written, and which file that names is the loader's rule: the templates
+// directory then the working directory in the sandbox, the working directory
+// alone with -allow-local-file-access.
 func helperFileCandidates(source, templatePath string) []string {
 	if filepath.IsAbs(source) {
 		return []string{source}
