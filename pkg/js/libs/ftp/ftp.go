@@ -322,8 +322,10 @@ func isCompleteReply(code int) bool {
 }
 
 // maxPreliminaryReplies bounds the preliminary replies a server may send before
-// its final answer. RFC 959 gives no limit, and a server that only ever sends 1yz
-// replies would otherwise hold the client until its deadline expires.
+// its final answer. RFC 959 section 4.2 allows one 1yz reply per command, so this
+// bound is leniency towards servers that send more, not a limit the RFC sets: it
+// is here because a server that only ever sends 1yz replies would otherwise hold
+// the client until its deadline expires.
 const maxPreliminaryReplies = 8
 
 // readFinalResponse reads replies until one is not preliminary, so every caller
