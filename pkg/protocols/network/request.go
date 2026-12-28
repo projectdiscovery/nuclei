@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1033,18 +1032,12 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	if n > maxReadSize {
 		return nil, fmt.Errorf("invalid read size %d: maximum is %d bytes", n, maxReadSize)
 	}
-	b := make([]byte, n)
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-	count, err := conn.Read(b)
-	_ = conn.SetDeadline(time.Time{})
-	if err != nil && os.IsTimeout(err) && count > 0 {
-		// in case of timeout with some value read, return the value
-		return b[:count], nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return b[:count], nil
+	// A reply arrives in segments, and one Read returns only what one segment
+	// carried: a service that writes its banner in two pieces would otherwise be
+	// matched against the first half. readExactly already collects a step's
+	// prompt that way, with a short idle window after the first segment so a peer
+	// that has finished talking does not hold the step for its whole timeout.
+	return readExactly(conn, n, timeout)
 }
 
 // markHostError checks if the error is a unreponsive host error and marks it
