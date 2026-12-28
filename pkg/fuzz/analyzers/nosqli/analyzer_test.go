@@ -187,6 +187,32 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
+			name: "a neo4j driver exception for an unreachable server",
+			body: `org.neo4j.driver.exceptions.ServiceUnavailableException: Unable to connect to localhost:7687`,
+			hit:  false,
+		},
+		{
+			name: "a neo4j driver exception for an expired session",
+			body: `org.neo4j.driver.exceptions.SessionExpiredException: Connection to the database terminated`,
+			hit:  false,
+		},
+		{
+			name: "a neo4j driver exception for a failed login",
+			body: `org.neo4j.driver.exceptions.AuthenticationException: The client is unauthorized due to authentication failure`,
+			hit:  false,
+		},
+		{
+			name: "a neo4j driver client exception for a constraint",
+			body: `org.neo4j.driver.exceptions.ClientException: Node(1) already exists with label User and property username`,
+			hit:  false,
+		},
+		{
+			name:   "a neo4j driver client exception with the parser message first",
+			body:   `{"message":"Invalid input '=': expected an expression","name":"org.neo4j.driver.exceptions.ClientException"}`,
+			engine: "Neo4j",
+			hit:    true,
+		},
+		{
 			name: "a page that tells you to use the neo4j driver",
 			body: `Use org.neo4j.driver to connect to the database.`,
 			hit:  false,
