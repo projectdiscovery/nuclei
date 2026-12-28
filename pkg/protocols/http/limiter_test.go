@@ -123,3 +123,26 @@ func TestAdmitWithoutLimiter(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, ticket)
 }
+
+// Under the queue scheduler the per-host limit is the only adaptive limit an
+// http request waits on.
+func TestAdmitSkipsEndpointLimitUnderQueue(t *testing.T) {
+	limit := hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	r := &Request{options: &protocols.ExecutorOptions{
+		Options:        &types.Options{},
+		HostLimit:      limit,
+		QueueHostLimit: hostlimit.NewController(hostlimit.Config{MaxLimit: 2}),
+	}}
+	held, err := limit.Acquire(context.Background(), "example.com:80")
+	require.NoError(t, err)
+	t.Cleanup(func() { held.Release(hostlimit.Outcome{}) })
+
+	rr, err := retryablehttp.NewRequestWithContext(context.Background(), nethttp.MethodGet, "http://example.com/", nil)
+	require.NoError(t, err)
+	ticket, err := r.admitToEndpoint(&generatedRequest{request: rr, original: &Request{}})
+	require.NoError(t, err)
+	require.Nil(t, ticket)
+	ticket, err = r.admitURLToEndpoint(context.Background(), nil, "http://example.com/")
+	require.NoError(t, err)
+	require.Nil(t, ticket)
+}

@@ -16,9 +16,11 @@ import (
 // concurrency is on. The wait ends with the worker that built the request, or
 // with the request's own context when no worker did, and happens before the
 // send timeout is applied so a queued request does not time out before it is
-// sent. Race requests are exempt: they must leave together.
+// sent. Race requests are exempt: they must leave together. Under the queue
+// scheduler the per-host limit already holds the request, so no second
+// limit applies.
 func (request *Request) admitToEndpoint(req *generatedRequest) (*hostlimit.Ticket, error) {
-	if request.options == nil || request.options.HostLimit == nil || req == nil || req.request == nil || req.request.Request == nil {
+	if request.options == nil || request.options.HostLimit == nil || request.options.QueueHostLimit != nil || req == nil || req.request == nil || req.request.Request == nil {
 		return nil, nil
 	}
 	if req.original != nil && req.original.Race {
@@ -35,7 +37,7 @@ func (request *Request) admitToEndpoint(req *generatedRequest) (*hostlimit.Ticke
 // parsed into a request object, such as an unsafe raw request. Race requests
 // are exempt for the same reason.
 func (request *Request) admitURLToEndpoint(ctx context.Context, req *generatedRequest, rawURL string) (*hostlimit.Ticket, error) {
-	if request.options == nil || request.options.HostLimit == nil {
+	if request.options == nil || request.options.HostLimit == nil || request.options.QueueHostLimit != nil {
 		return nil, nil
 	}
 	if req != nil {
