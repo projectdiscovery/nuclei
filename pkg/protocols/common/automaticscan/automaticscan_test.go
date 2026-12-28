@@ -10,6 +10,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -347,4 +348,45 @@ func TestCollectTagsKeepsAnExtractorOnlyDetection(t *testing.T) {
 			require.Empty(t, tags, c.name)
 		}
 	}
+}
+
+// The tag a template carries is compared by words, not by bytes, so the case of
+// the template's own id does not decide it.
+func TestCollectTagsMatchesATagTheIDCarriesInCapitals(t *testing.T) {
+	template := &templates.Template{
+		ID:   "Acme-Detect",
+		Info: model.Info{Name: "Detector", Tags: stringslice.StringSlice{Value: []string{"acme"}}},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "acme", "the id names the product, whatever its case")
+}
+
+// The severity a result reports is one of the template's tags, and it says what
+// the finding is, not what the target runs: "info" is a whole word of
+// "acme-info-detect", so the word test keeps it unless the severity is dropped
+// first, and it would select every template of that severity.
+func TestCollectTagsDropsTheSeverityTag(t *testing.T) {
+	template := &templates.Template{
+		ID: "acme-info-detect",
+		Info: model.Info{
+			Name:           "acme info detect",
+			SeverityHolder: severity.Holder{Severity: severity.Info},
+			Tags:           stringslice.StringSlice{Value: []string{"acme", "info", "detect"}},
+		},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "acme")
+	require.NotContains(t, tags, "info", "the severity the result reports says nothing about the target")
 }
