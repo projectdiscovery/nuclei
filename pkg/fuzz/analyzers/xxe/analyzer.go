@@ -11,6 +11,7 @@ package xxe
 
 import (
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -129,7 +130,7 @@ func MatchXXE(body, entity string) (string, bool) {
 	}
 	// the error has to be about the entity this document named: a parser error
 	// about some other file, or a page that prints its own, is not this request's
-	if entity != "" && !strings.Contains(body, entity) {
+	if entity != "" && !namesEntity(body, entity) {
 		return "", false
 	}
 	lower := strings.ToLower(body)
@@ -139,6 +140,33 @@ func MatchXXE(body, entity string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// namesEntity reports whether body names entity as a whole: an error about
+// file:///etc/passwd.bak is about another file, and a substring match would
+// report it as this document's answer.
+func namesEntity(body, entity string) bool {
+	for offset := 0; ; {
+		index := strings.Index(body[offset:], entity)
+		if index < 0 {
+			return false
+		}
+		end := offset + index + len(entity)
+		if end == len(body) || !isPathByte(body[end]) {
+			return true
+		}
+		offset = end
+	}
+}
+
+// isPathByte reports whether b continues a path or a host name, which makes the
+// entity that ends before it a different one.
+func isPathByte(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	}
+	return strings.IndexByte("./-_~:@%", b) >= 0
 }
 
 // Analyze sends XXE documents and reports whether the response shows an
@@ -188,7 +216,14 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 func (a *Analyzer) send(options *analyzers.Options, document string) (string, error) {
 	gr := options.FuzzGenerated
 	if !isXMLBody(gr) {
-		return analyzers.SendValueAndReadBody(options, document)
+		// a form encoder writes a value as it stands, so the ampersand of an
+		// entity reference would split the field: the document is escaped here,
+		// and the field the target decodes is the whole document again
+		value := document
+		if isFormBody(gr) {
+			value = url.QueryEscape(document)
+		}
+		return analyzers.SendValueAndReadBody(options, value)
 	}
 
 	request, err := documentRequest(gr.Request, document)
@@ -198,6 +233,15 @@ func (a *Analyzer) send(options *analyzers.Options, document string) (string, er
 	options.RateLimit()
 	_, body, err := analyzers.DoAndReadBodyWithin(options.HttpClient, request, options.ProbeTimeout)
 	return body, err
+}
+
+// isFormBody reports whether the fuzzed component is a form body, whose encoder
+// writes a value without escaping it.
+func isFormBody(gr fuzz.GeneratedRequest) bool {
+	if gr.Component == nil || gr.Component.Name() != component.RequestBodyComponent || gr.Request == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(gr.Request.Header.Get("Content-Type")), "x-www-form-urlencoded")
 }
 
 // isXMLBody reports whether the fuzzed component is a body that holds an XML
@@ -228,7 +272,12 @@ func documentRequest(request *retryablehttp.Request, document string) (*retryabl
 	}
 	cloned := request.Clone(request.Context())
 	httpbody.SetString(cloned, document)
-	cloned.Header.Set("Content-Type", "application/xml")
+	// an endpoint can require the media type it was written for, and text/xml or
+	// application/soap+xml is as much XML as application/xml: only a body without
+	// one gets the generic type
+	if contentType := strings.ToLower(cloned.Header.Get("Content-Type")); !strings.Contains(contentType, "xml") {
+		cloned.Header.Set("Content-Type", "application/xml")
+	}
 	cloned.Header.Set("Content-Length", strconv.Itoa(len(document)))
 	return cloned, nil
 }

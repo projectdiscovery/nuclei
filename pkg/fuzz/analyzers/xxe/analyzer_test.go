@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -76,9 +77,17 @@ func TestMatchXXEDoesNotMatchAReflectedPayload(t *testing.T) {
 
 // a parser error about another file is not this document's answer
 func TestMatchXXEDoesNotMatchAnErrorForAnotherEntity(t *testing.T) {
-	body := `warning: failed to load external entity "file:///etc/shadow"`
-	_, matched := MatchXXE(body, "file:///etc/passwd")
-	require.False(t, matched, "an error about another entity was reported for this document")
+	for _, body := range []string{
+		`warning: failed to load external entity "file:///etc/shadow"`,
+		`warning: failed to load external entity "file:///etc/passwd.bak"`,
+		`warning: failed to load external entity "file:///etc/passwd-backup"`,
+	} {
+		_, matched := MatchXXE(body, "file:///etc/passwd")
+		require.False(t, matched, "an error about another entity was reported for this document: %s", body)
+	}
+	// the entity followed by what ends a URI is still this document's answer
+	_, matched := MatchXXE(`failed to load external entity "file:///etc/passwd" (line 1)`, "file:///etc/passwd")
+	require.True(t, matched)
 }
 
 // an ordinary XML response is not a hit
@@ -162,8 +171,50 @@ func TestAnalyzeKeepsFormFieldReplacement(t *testing.T) {
 	_, _, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
 	require.NoError(t, err)
 	require.NotEmpty(t, transmitted)
+
+	// the field the target decodes is the whole document, not the part of it that
+	// survives an unescaped ampersand
+	sent := make(map[string]struct{}, len(probes))
+	for _, p := range probes {
+		sent[p.document] = struct{}{}
+	}
+	documents := 0
 	for _, body := range transmitted {
 		require.True(t, strings.HasPrefix(body, "r="), "a form body was replaced whole: %s", body)
+		values, parseErr := url.ParseQuery(body)
+		require.NoError(t, parseErr, "the transmitted form does not decode: %s", body)
+		decoded := values.Get("r")
+		if !strings.HasPrefix(decoded, "<?xml") {
+			continue
+		}
+		documents++
+		_, known := sent[decoded]
+		require.True(t, known, "the field decoded to something other than a whole probe document: %s", decoded)
+	}
+	require.NotZero(t, documents, "no document was sent in the form field")
+}
+
+// a body that already declares an XML media type keeps it: an endpoint written
+// for text/xml can reject application/xml before it parses anything
+func TestAnalyzeKeepsTheDeclaredXMLMediaType(t *testing.T) {
+	contentTypes := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case contentTypes <- r.Header.Get("Content-Type"):
+		default:
+		}
+		_, _ = w.Write([]byte("<r>ok</r>"))
+	}))
+	defer server.Close()
+
+	options := newBodyOptions(t, server.URL)
+	options.FuzzGenerated.Request.Header.Set("Content-Type", "text/xml; charset=utf-8")
+	_, _, err := (&Analyzer{}).Analyze(options)
+	require.NoError(t, err)
+
+	close(contentTypes)
+	for contentType := range contentTypes {
+		require.Contains(t, contentType, "text/xml", "the declared media type was replaced: %s", contentType)
 	}
 }
 
