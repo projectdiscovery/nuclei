@@ -1090,13 +1090,14 @@ func (r *Runner) RunEnumeration() error {
 		}
 	}
 
-	// A request that could not run for want of an interaction URL is counted
+	// A template that could not run for want of an interaction URL is counted
 	// while the scan runs, so it is reported here rather than with the startup
 	// statistics: "no results found" must not stand in for "did not run". The
-	// cause goes with it, once, because the per-request warning is hidden at the
-	// default verbosity.
+	// cause goes with it, once, at the level the count below is printed at, so
+	// -silent shows both lines or neither: the per-request warning is hidden at
+	// the default verbosity.
 	if cause := tmplexecutils.InteractshUnavailableCause(); cause != "" {
-		gologger.Print().Msgf("[%v] Could not get an interaction URL, so templates that need one cannot run: %s", "WRN", cause)
+		gologger.Error().Label("WRN").Msgf("Could not get an interaction URL, so templates that need one cannot run: %s", cause)
 	}
 	stats.Display(templates.InteractshUnavailableStats)
 

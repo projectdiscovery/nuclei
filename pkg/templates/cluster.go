@@ -351,26 +351,15 @@ func (e *ClusterExecuter) TemplateIDs(selection protocols.TemplateSelection) []s
 	return ids
 }
 
-// MemberTemplateIDs returns the IDs of the templates that share this cluster.
-// The cluster itself has no template ID, so a report that names templates has to
-// name the members.
-func (e *ClusterExecuter) MemberTemplateIDs() []string {
-	ids := make([]string, 0, len(e.operators))
-	for _, operator := range e.operators {
-		ids = append(ids, operator.templateID)
-	}
-	return ids
-}
-
-// noteInteractshUnavailable records every member under its own template ID when
-// the error says the scan had no interactsh client, unless the user turned
-// interactsh off (-ni): then it is what they asked for.
-func (e *ClusterExecuter) noteInteractshUnavailable(err error) {
+// noteInteractshUnavailable records every operator this target ran under its own
+// template ID when the error says the scan had no interactsh client, unless the
+// user turned interactsh off (-ni): then it is what they asked for.
+func (e *ClusterExecuter) noteInteractshUnavailable(err error, operators []*clusteredOperator) {
 	if e.options != nil && e.options.Options != nil && e.options.Options.NoInteractsh {
 		return
 	}
-	for _, memberID := range e.MemberTemplateIDs() {
-		utils.NoteInteractshUnavailable(memberID, err)
+	for _, operator := range operators {
+		utils.NoteInteractshUnavailable(operator.templateID, err)
 	}
 }
 
@@ -489,7 +478,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// interaction URL. Each member is recorded under its own template ID: the
 	// summary names templates, and the cluster has no ID of its own.
 	if err != nil {
-		e.noteInteractshUnavailable(err)
+		e.noteInteractshUnavailable(err, clusterOperators)
 	}
 
 	// Fallback: if callback was never called and matcher-status is enabled,
@@ -593,7 +582,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 		// a clustered request runs the protocol directly, so it never reaches the
 		// runner that records a template which could not run for want of an
 		// interaction URL; each member is recorded under its own template ID
-		e.noteInteractshUnavailable(err)
+		e.noteInteractshUnavailable(err, clusterOperators)
 	}
 
 	// The skip is logged on ctx above, so the caller does not warn about it as

@@ -18,10 +18,11 @@ import (
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
-// interactshUnavailableStats counts requests that could not run because the scan
-// had no interactsh client. The key matches templates.InteractshUnavailableStats,
-// which carries the description shown in the summary; templates cannot be
-// imported here, it reaches this package through tmplexec and would cycle.
+// interactshUnavailableStats counts templates that could not run because the scan
+// had no interactsh client, so their requests never left. The key matches
+// templates.InteractshUnavailableStats, which carries the description shown in
+// the summary; templates cannot be imported here, it reaches this package
+// through tmplexec and would cycle.
 const interactshUnavailableStats = "interactsh-unavailable-requests"
 
 // interactshUnavailableTemplates holds the templates whose requests could not
@@ -122,21 +123,17 @@ func HasOfflineHTTPResponse(meta *contextargs.MetaInput, proto templateTypes.Pro
 // A skip for an unresponsive address gets no warning, like the engine's own
 // skip of a target.
 func LogRequestError(ctx *scan.ScanContext, templateID string, err error) {
-	logRequestError(ctx, templateID, err, false)
+	logRequestError(ctx, templateID, err)
 }
 
-// logRequestError is LogRequestError for a scan whose user may have turned
-// interactsh off (-ni): a request without an interaction URL is then what they
-// asked for, not an unreachable OAST server, so it is not reported as one.
-func logRequestError(ctx *scan.ScanContext, templateID string, err error, interactshDisabled bool) {
+// logRequestError warns about a request that failed. Whether a block that could
+// not run for want of an interaction URL is recorded is decided by the runner
+// that ran it, once, in Run.
+func logRequestError(ctx *scan.ScanContext, templateID string, err error) {
 	ctx.LogError(err)
 
 	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		return
-	}
-
-	if !interactshDisabled {
-		NoteInteractshUnavailable(templateID, err)
 	}
 
 	gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n",

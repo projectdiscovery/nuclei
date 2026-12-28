@@ -81,7 +81,7 @@ func (s *Storage) Increment(name string) {
 	data.value.Add(1)
 }
 
-// Reset sets the value for a name back to zero
+// Reset sets the value for a name back to zero, keeping its description.
 func (s *Storage) Reset(name string) {
 	data, ok := s.data.Get(name)
 	if !ok {

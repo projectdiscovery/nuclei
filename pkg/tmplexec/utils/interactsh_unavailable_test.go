@@ -32,24 +32,23 @@ func interactshUnavailableError() error {
 	return fmt.Errorf("could not evaluate helper expressions: %w", cause)
 }
 
-// TestLogRequestErrorCountsATemplateWithoutAnInteractshClient covers the count:
-// a request that could not get an interaction URL never left, so its template
-// ran less than it was asked to. Without the count a scan against an
+// TestNoteInteractshUnavailableCountsATemplateWithoutAnInteractshClient covers
+// the count: a block that could not get an interaction URL never left, so its
+// template ran less than it was asked to. Without the count a scan against an
 // unreachable OAST server reads as "no results found". A template counts once,
-// however many of its requests fail, because one failed block can stand for
+// however many of its blocks fail, because one failed block can stand for
 // several paths.
-func TestLogRequestErrorCountsATemplateWithoutAnInteractshClient(t *testing.T) {
+func TestNoteInteractshUnavailableCountsATemplateWithoutAnInteractshClient(t *testing.T) {
 	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
 	ResetInteractshUnavailable()
 
-	ctx := newInteractshTestContext()
-	LogRequestError(ctx, "oast-template", interactshUnavailableError())
-	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	NoteInteractshUnavailable("oast-template", interactshUnavailableError())
+	NoteInteractshUnavailable("oast-template", interactshUnavailableError())
 
 	require.Equal(t, int64(1), stats.GetValue(interactshStatKey),
 		"a template that could not run without an interactsh client has to be counted once")
 
-	LogRequestError(ctx, "another-oast-template", interactshUnavailableError())
+	NoteInteractshUnavailable("another-oast-template", interactshUnavailableError())
 
 	require.Equal(t, int64(2), stats.GetValue(interactshStatKey),
 		"a second template that could not run has to be counted too")
@@ -75,16 +74,15 @@ func TestNoteInteractshUnavailableKeepsTheFullestCause(t *testing.T) {
 	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
 	ResetInteractshUnavailable()
 
-	ctx := newInteractshTestContext()
-	LogRequestError(ctx, "oast-template", fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized))
+	NoteInteractshUnavailable("oast-template", fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized))
 	short := InteractshUnavailableCause()
 	require.NotEmpty(t, short)
 
-	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	NoteInteractshUnavailable("oast-template", interactshUnavailableError())
 	require.Greater(t, len(InteractshUnavailableCause()), len(short),
 		"a later error that carries more has to replace the shorter one")
 
-	LogRequestError(ctx, "oast-template", fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized))
+	NoteInteractshUnavailable("oast-template", fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized))
 	require.Greater(t, len(InteractshUnavailableCause()), len(short),
 		"a later error that carries less must not replace the fuller one")
 }
@@ -96,8 +94,7 @@ func TestResetInteractshUnavailableClearsTheReport(t *testing.T) {
 	stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
 	ResetInteractshUnavailable()
 
-	ctx := newInteractshTestContext()
-	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	NoteInteractshUnavailable("oast-template", interactshUnavailableError())
 	require.Equal(t, int64(1), stats.GetValue(interactshStatKey))
 
 	ResetInteractshUnavailable()
@@ -105,7 +102,7 @@ func TestResetInteractshUnavailableClearsTheReport(t *testing.T) {
 		"a new scan must not inherit the previous scan's failures")
 
 	// the same template counts again in the new scan: the report is per scan
-	LogRequestError(ctx, "oast-template", interactshUnavailableError())
+	NoteInteractshUnavailable("oast-template", interactshUnavailableError())
 	require.Equal(t, int64(1), stats.GetValue(interactshStatKey))
 }
 

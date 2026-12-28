@@ -50,7 +50,6 @@ func TestClusterReportsEveryMemberWithoutAnInteractshClient(t *testing.T) {
 	require.Equal(t, int64(2), stats.GetValue(interactshUnavailableStatKey),
 		"both members are counted, and the cluster is not counted as a third")
 	require.NotEmpty(t, tmplexecutils.InteractshUnavailableCause(), "the cause reaches the summary")
-	require.ElementsMatch(t, []string{"a", "b"}, cluster.MemberTemplateIDs())
 }
 
 // With -ni the user turned interactsh off, so a clustered request without an
