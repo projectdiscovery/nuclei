@@ -1,11 +1,15 @@
 package nuclei
 
 import (
+	"context"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRestoreBaseExcludeTags(t *testing.T) {
@@ -85,4 +89,21 @@ func TestRestoreBaseExcludeTagsDoesNotMutateCallerSlice(t *testing.T) {
 
 	assert.Equal(t, []string{"custom"}, shared[:1])
 	assert.Equal(t, make([]string, 7), shared[1:cap(shared)])
+}
+
+// A per-execution RateLimitMinute is folded into the rate limit before the
+// queue's per-host limit is built, so each host gets one request a second.
+func TestEphemeralQueueHostLimitFollowsRateLimitMinute(t *testing.T) {
+	base := &NucleiEngine{executerOpts: &protocols.ExecutorOptions{}}
+	opts := types.DefaultOptions()
+	opts.ScanStrategy = "queue"
+	opts.RateLimitMinute = 60
+	u, err := createEphemeralObjects(context.Background(), base, opts, nil)
+	require.NoError(t, err)
+	require.NotNil(t, u.executerOpts.QueueHostLimit)
+
+	require.NoError(t, u.executerOpts.QueueHostLimit.WaitRate(context.Background(), "example.com"))
+	start := time.Now()
+	require.NoError(t, u.executerOpts.QueueHostLimit.WaitRate(context.Background(), "example.com"))
+	require.GreaterOrEqual(t, time.Since(start), 500*time.Millisecond)
 }

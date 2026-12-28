@@ -48,8 +48,6 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 		Parser:            base.parser,
 		Browser:           base.browserInstance,
 		DoNotCache:        opts.DoNotCacheTemplates,
-		// the queue scheduler keeps each host to what it copes with
-		QueueHostLimit: hostlimit.ForOptions(opts),
 		// secrets from WithAuthProvider or LoadSecretsFromFile, built
 		// (and prefetched) once by the base engine
 		AuthProvider: base.executerOpts.AuthProvider,
@@ -68,6 +66,9 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	if opts.RateLimit > 0 && opts.RateLimitDuration == 0 {
 		opts.RateLimitDuration = time.Second
 	}
+	// the queue scheduler keeps each host to what it copes with, at the
+	// rate the normalized options give
+	u.executerOpts.QueueHostLimit = hostlimit.ForOptions(opts)
 	u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, opts.RateLimit, opts.RateLimitDuration)
 	return u, nil
 }
