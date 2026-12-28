@@ -942,6 +942,14 @@ func (store *Store) cachedOrRemoteTemplate(templatePath string, templatesCache *
 	if templatesCache == nil {
 		return nil
 	}
+	// The cached parse is taken under this run's syntax rules: a lax entry is
+	// not a strict one, and an entry whose includes are not expanded is not a
+	// template a scan can run. Both lookups that ignore this are the reason a
+	// strict run could accept a template its reader refuses.
+	if parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser); ok && parser != nil {
+		template, _, _ := templatesCache.HasForSyntax(templatePath, parser.NoStrictSyntax)
+		return template
+	}
 	template, _, _ := templatesCache.Has(templatePath)
 	return template
 }
