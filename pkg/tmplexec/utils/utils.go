@@ -122,13 +122,22 @@ func HasOfflineHTTPResponse(meta *contextargs.MetaInput, proto templateTypes.Pro
 // A skip for an unresponsive address gets no warning, like the engine's own
 // skip of a target.
 func LogRequestError(ctx *scan.ScanContext, templateID string, err error) {
+	logRequestError(ctx, templateID, err, false)
+}
+
+// logRequestError is LogRequestError for a scan whose user may have turned
+// interactsh off (-ni): a request without an interaction URL is then what they
+// asked for, not an unreachable OAST server, so it is not reported as one.
+func logRequestError(ctx *scan.ScanContext, templateID string, err error, interactshDisabled bool) {
 	ctx.LogError(err)
 
 	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		return
 	}
 
-	NoteInteractshUnavailable(templateID, err)
+	if !interactshDisabled {
+		NoteInteractshUnavailable(templateID, err)
+	}
 
 	gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n",
 		templateID, ctx.Input.MetaInput.PrettyPrint(), err)

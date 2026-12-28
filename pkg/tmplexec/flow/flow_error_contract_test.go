@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -18,9 +19,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	tmplexecutils "github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 )
 
 // flowOneRequestFailsTemplate runs a request that cannot connect and then a
@@ -97,4 +101,71 @@ func TestFlowReportsFailedRequestOnce(t *testing.T) {
 	require.Error(t, err, "the flow reports the failed request once, as its own error")
 	require.Contains(t, err.Error(), "got following errors while executing flow")
 	require.NotContains(t, logged.String(), "Could not execute request", "a flow does not warn per request")
+}
+
+// flowNeedsInteractshTemplate sends one request that needs an interaction URL.
+const flowNeedsInteractshTemplate = `id: flow-needs-interactsh
+
+info:
+  name: flow needs interactsh
+  author: test
+  severity: info
+
+flow: |
+  http(1);
+
+http:
+  - method: GET
+    path:
+      - "%s/hit?cb={{interactsh-url}}"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+
+// A flow template whose request needs an interaction URL is counted as one that
+// could not run, unless the user turned interactsh off with -ni: then it is what
+// they asked for and the summary must not tell them to check -iserver.
+//
+//nolint:paralleltest // setup() fills a package-level executerOpts and the stats are process global
+func TestFlowCountsInteractshUnavailableUnlessDisabled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(server.Close)
+
+	// http() runs every request of the protocol, http(1) the one with that id
+	for _, call := range []string{"http()", "http(1)"} {
+		for _, disabled := range []bool{true, false} {
+			setup()
+			tmplexecutils.ResetInteractshUnavailable()
+
+			opts := interactsh.DefaultOptions(nil, nil, nil)
+			opts.NoInteractsh = true
+			client, err := interactsh.New(opts)
+			require.NoError(t, err)
+			executerOpts.Interactsh = client
+			executerOpts.Options.NoInteractsh = disabled
+
+			body := strings.Replace(flowNeedsInteractshTemplate, "http(1);", call+";", 1)
+			path := filepath.Join(t.TempDir(), "flow-needs-interactsh.yaml")
+			require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, body, server.URL), 0o600))
+
+			template, err := templates.Parse(path, nil, executerOpts)
+			require.NoError(t, err)
+			require.NoError(t, template.Executer.Compile())
+
+			ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), server.URL))
+			_, _ = template.Executer.Execute(ctx)
+
+			want := int64(1)
+			if disabled {
+				want = 0
+			}
+			require.Equal(t, want, stats.GetValue(templates.InteractshUnavailableStats), "%s NoInteractsh=%v", call, disabled)
+			require.Equal(t, disabled, tmplexecutils.InteractshUnavailableCause() == "",
+				"the cause is recorded only when interactsh was not turned off, %s NoInteractsh=%v", call, disabled)
+		}
+	}
+
+	executerOpts.Options.NoInteractsh = false
 }

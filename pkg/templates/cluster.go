@@ -22,8 +22,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
-	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 	cryptoutil "github.com/projectdiscovery/utils/crypto"
 )
 
@@ -351,7 +351,6 @@ func (e *ClusterExecuter) TemplateIDs(selection protocols.TemplateSelection) []s
 	return ids
 }
 
-// TemplatePaths returns the paths of every member.
 // MemberTemplateIDs returns the IDs of the templates that share this cluster.
 // The cluster itself has no template ID, so a report that names templates has to
 // name the members.
@@ -363,6 +362,19 @@ func (e *ClusterExecuter) MemberTemplateIDs() []string {
 	return ids
 }
 
+// noteInteractshUnavailable records every member under its own template ID when
+// the error says the scan had no interactsh client, unless the user turned
+// interactsh off (-ni): then it is what they asked for.
+func (e *ClusterExecuter) noteInteractshUnavailable(err error) {
+	if e.options != nil && e.options.Options != nil && e.options.Options.NoInteractsh {
+		return
+	}
+	for _, memberID := range e.MemberTemplateIDs() {
+		utils.NoteInteractshUnavailable(memberID, err)
+	}
+}
+
+// TemplatePaths returns the paths of every member.
 func (e *ClusterExecuter) TemplatePaths() []string {
 	paths := make([]string, 0, len(e.operators))
 	for _, operator := range e.operators {
@@ -477,9 +489,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// interaction URL. Each member is recorded under its own template ID: the
 	// summary names templates, and the cluster has no ID of its own.
 	if err != nil {
-		for _, memberID := range e.MemberTemplateIDs() {
-			utils.NoteInteractshUnavailable(memberID, err)
-		}
+		e.noteInteractshUnavailable(err)
 	}
 
 	// Fallback: if callback was never called and matcher-status is enabled,
@@ -583,9 +593,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 		// a clustered request runs the protocol directly, so it never reaches the
 		// runner that records a template which could not run for want of an
 		// interaction URL; each member is recorded under its own template ID
-		for _, memberID := range e.MemberTemplateIDs() {
-			utils.NoteInteractshUnavailable(memberID, err)
-		}
+		e.noteInteractshUnavailable(err)
 	}
 
 	// The skip is logged on ctx above, so the caller does not warn about it as

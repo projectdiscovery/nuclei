@@ -6,9 +6,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/stretchr/testify/require"
@@ -134,5 +136,38 @@ func TestNoteInteractshUnavailableKeepsTheFullestCauseUnderConcurrency(t *testin
 
 		require.Equal(t, full.Error(), InteractshUnavailableCause(),
 			"run %d kept the shorter message", i+1)
+	}
+}
+
+// TestRunnerDoesNotCountWhenInteractshIsDisabled: with -ni every request that
+// needs an interaction URL fails the same way, but the user turned interactsh
+// off, so neither the count nor the cause is recorded and the summary does not
+// tell them to check -iserver.
+//
+//nolint:paralleltest // the logger and the stats are process global
+func TestRunnerDoesNotCountWhenInteractshIsDisabled(t *testing.T) {
+	_ = captureLogs(t)
+
+	err := interactshUnavailableError()
+
+	for _, disabled := range []bool{true, false} {
+		stats.NewEntry(interactshStatKey, "Found %d template[s] that could not run without an interactsh client")
+		ResetInteractshUnavailable()
+
+		req := &fakeRequest{protocolType: templateTypes.HTTPProtocol, err: err}
+		runner := newTestRunner(t, true, req)
+		runner.options.Options.NoInteractsh = disabled
+
+		ctx := newInteractshTestContext()
+		require.ErrorIs(t, runner.Run(ctx, req, output.InternalEvent{}, func(*output.InternalWrappedEvent) {}), err)
+		require.ErrorIs(t, ctx.GenerateErrorMessage(), err, "the request error is still logged on the scan")
+
+		want := int64(1)
+		if disabled {
+			want = 0
+		}
+		require.Equal(t, want, stats.GetValue(interactshStatKey), "NoInteractsh=%v", disabled)
+		require.Equal(t, disabled, InteractshUnavailableCause() == "",
+			"the cause is recorded only when interactsh was not turned off, NoInteractsh=%v", disabled)
 	}
 }

@@ -81,7 +81,7 @@ func (s *Storage) Increment(name string) {
 	data.value.Add(1)
 }
 
-// Display displays the stats for a name
+// Reset sets the value for a name back to zero
 func (s *Storage) Reset(name string) {
 	data, ok := s.data.Get(name)
 	if !ok {
@@ -90,6 +90,7 @@ func (s *Storage) Reset(name string) {
 	data.value.Store(0)
 }
 
+// Display displays the stats for a name
 func (s *Storage) Display(name string) {
 	data, ok := s.data.Get(name)
 	if !ok {

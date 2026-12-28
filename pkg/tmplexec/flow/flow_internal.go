@@ -17,6 +17,15 @@ import (
 
 // contains all internal/unexported methods of flow
 
+// noteInteractshUnavailable records that a request of the template could not run
+// for want of an interaction URL, unless the user turned interactsh off (-ni):
+// then it is what they asked for.
+func (f *FlowExecutor) noteInteractshUnavailable(err error) {
+	if f.options.Options == nil || !f.options.Options.NoInteractsh {
+		utils.NoteInteractshUnavailable(f.options.TemplateID, err)
+	}
+}
+
 // requestExecutor executes a protocol/request and returns true if any matcher was found
 func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Map[string, protocols.Request], opts *ProtoOptions) bool {
 	defer func() {
@@ -53,7 +62,7 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			// a flow template does not go through LogRequestError, and the loop
 			// that runs every block of a protocol is the common case: without
 			// this, a template using http() reports nothing when it could not run
-			utils.NoteInteractshUnavailable(f.options.TemplateID, err)
+			f.noteInteractshUnavailable(err)
 			if errors.Is(err, utils.ErrNoInput) {
 				// this block has nothing to send for this target; the requests
 				// after it still run, and the scan still records the block it
@@ -109,7 +118,7 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 		err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
 		// a flow template does not go through LogRequestError, so the report of a
 		// template that could not run for want of an interaction URL is recorded here
-		utils.NoteInteractshUnavailable(f.options.TemplateID, err)
+		f.noteInteractshUnavailable(err)
 		if errors.Is(err, utils.ErrNoInput) {
 			// this block has nothing to send for this target; the next id still
 			// runs, and the scan still records the block it could not run, as it

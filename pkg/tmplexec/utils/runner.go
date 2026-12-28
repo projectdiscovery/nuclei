@@ -137,7 +137,7 @@ func (r *Runner) Run(
 	// A cancelled scan is not a failed request: the engine reports the context
 	// error the caller returns, and a warning here would print it twice.
 	if err != nil && r.logFailures && ctx.Context().Err() == nil {
-		LogRequestError(ctx, r.options.TemplateID, err)
+		logRequestError(ctx, r.options.TemplateID, err, r.options.Options != nil && r.options.Options.NoInteractsh)
 	}
 
 	return err

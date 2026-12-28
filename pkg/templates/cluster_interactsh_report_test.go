@@ -52,3 +52,33 @@ func TestClusterReportsEveryMemberWithoutAnInteractshClient(t *testing.T) {
 	require.NotEmpty(t, tmplexecutils.InteractshUnavailableCause(), "the cause reaches the summary")
 	require.ElementsMatch(t, []string{"a", "b"}, cluster.MemberTemplateIDs())
 }
+
+// With -ni the user turned interactsh off, so a clustered request without an
+// interaction URL is what they asked for: no member is counted and no cause is
+// recorded, and the request error is still returned.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults
+func TestClusterRecordsNothingWhenInteractshIsDisabled(t *testing.T) {
+	stats.NewEntry(interactshUnavailableStatKey, "Found %d template[s] that could not run without an interactsh client")
+	tmplexecutils.ResetInteractshUnavailable()
+
+	failure := fmt.Errorf("could not evaluate helper expressions: %w",
+		commoninteractsh.ErrInteractshClientNotInitialized)
+	cluster := &ClusterExecuter{
+		requests:     failingRequest{err: failure},
+		templateType: templateTypes.HTTPProtocol,
+		operators:    []*clusteredOperator{{templateID: "a"}, {templateID: "b"}},
+		options: &protocols.ExecutorOptions{
+			Options: &types.Options{NoInteractsh: true},
+			Output:  testutils.NewMockOutputWriter(false),
+		},
+	}
+	input := contextargs.NewWithInput(context.Background(), "http://127.0.0.1")
+
+	_, err := cluster.Execute(scan.NewScanContext(context.Background(), input))
+	require.Error(t, err)
+	require.True(t, errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized))
+
+	require.Equal(t, int64(0), stats.GetValue(interactshUnavailableStatKey), "nothing is counted with -ni")
+	require.Empty(t, tmplexecutils.InteractshUnavailableCause(), "no cause is recorded with -ni")
+}
