@@ -1014,3 +1014,64 @@ func TestFTPConnectBoundsPreliminaryReplies(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "preliminary replies")
 }
+
+// The other side of the bound: a server that sends exactly the number of
+// preliminary replies the client allows and then answers still connects, so a
+// later change to the comparison or to the starting count fails here instead of
+// rejecting a server that sends a few extra 1yz replies.
+func TestFTPConnectAcceptsThePreliminaryReplyLimit(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for i := 0; i < maxPreliminaryReplies; i++ {
+			if _, err := fmt.Fprint(conn, "120 Service ready in 2 minutes.\r\n"); err != nil {
+				return
+			}
+		}
+		_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-preliminary-limit")
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	t.Cleanup(func() { _ = client.Close() })
+}
+
+// One reply past the limit is refused even though the server does answer
+// afterwards: together with the test above this pins the bound on both sides, so
+// a change to the comparison or to the starting count fails a test rather than
+// quietly accepting one more 1yz reply.
+func TestFTPConnectRejectsOneReplyPastTheLimit(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for i := 0; i <= maxPreliminaryReplies; i++ {
+			if _, err := fmt.Fprint(conn, "120 Service ready in 2 minutes.\r\n"); err != nil {
+				return
+			}
+		}
+		_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-preliminary-past-limit")
+	client := &Client{}
+	_, err = client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "preliminary replies")
+}
