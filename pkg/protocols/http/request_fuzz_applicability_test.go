@@ -11,7 +11,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	inputtypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +32,7 @@ func (w *fuzzLogRecorder) Write(data []byte, level levels.Level) {
 func (w *fuzzLogRecorder) reportedNoMatch() []fuzzLogRecord {
 	var lines []fuzzLogRecord
 	for _, record := range w.records {
-		if strings.Contains(record.message, "no fuzzing rule matched") {
+		if strings.Contains(record.message, "no fuzzing rule matched") || strings.Contains(record.message, "fuzz pre-condition did not match") {
 			lines = append(lines, record)
 		}
 	}
@@ -39,7 +41,7 @@ func (w *fuzzLogRecorder) reportedNoMatch() []fuzzLogRecord {
 
 // newUnmatchedFuzzRequest compiles a request whose only fuzzing rule names a
 // query key the targets do not carry, so the rule cannot apply to any of them.
-func newUnmatchedFuzzRequest(t *testing.T, recorder *fuzzLogRecorder) *Request {
+func newUnmatchedFuzzRequest(t *testing.T, recorder *fuzzLogRecorder) (*Request, *protocols.ExecutorOptions) {
 	t.Helper()
 
 	options := testutils.DefaultOptions.Copy()
@@ -63,7 +65,7 @@ func newUnmatchedFuzzRequest(t *testing.T, recorder *fuzzLogRecorder) *Request {
 		},
 	}
 	require.NoError(t, request.Compile(executorOptions))
-	return request
+	return request, executorOptions
 }
 
 // A fuzzing rule whose part the target's request does not hold sends nothing,
@@ -73,7 +75,7 @@ func newUnmatchedFuzzRequest(t *testing.T, recorder *fuzzLogRecorder) *Request {
 // target; further targets of the same template stay verbose.
 func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
 	recorder := &fuzzLogRecorder{}
-	request := newUnmatchedFuzzRequest(t, recorder)
+	request, _ := newUnmatchedFuzzRequest(t, recorder)
 	// the compile paths hand every block of a template one report; a request
 	// built directly keeps its own and may say it once per target
 	request.SetFuzzNoMatchReport(&FuzzNoMatchReport{})
@@ -94,7 +96,7 @@ func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
 // match nothing say it once between them rather than once each.
 func TestFuzzingNoMatchIsReportedOncePerTemplate(t *testing.T) {
 	recorder := &fuzzLogRecorder{}
-	first := newUnmatchedFuzzRequest(t, recorder)
+	first, _ := newUnmatchedFuzzRequest(t, recorder)
 
 	shared := &FuzzNoMatchReport{}
 	first.SetFuzzNoMatchReport(shared)
@@ -114,7 +116,7 @@ func TestFuzzingNoMatchIsReportedOncePerTemplate(t *testing.T) {
 // instead: the line used to carry the whole request.
 func TestFuzzingNoMatchNamesTheURLForARawRequestInput(t *testing.T) {
 	recorder := &fuzzLogRecorder{}
-	request := newUnmatchedFuzzRequest(t, recorder)
+	request, _ := newUnmatchedFuzzRequest(t, recorder)
 	request.SetFuzzNoMatchReport(&FuzzNoMatchReport{})
 
 	const target = "http://127.0.0.1:1/one"
@@ -130,4 +132,28 @@ func TestFuzzingNoMatchNamesTheURLForARawRequestInput(t *testing.T) {
 	require.Len(t, lines, 1)
 	require.Contains(t, lines[0].message, target, "the line names the target URL")
 	require.NotContains(t, lines[0].message, "HTTP/1.1", "the line must not carry the serialized request")
+}
+
+// A fuzz pre-condition that does not match sends nothing either, and that was as
+// silent as a rule that matches no part: the template says it once, with the
+// reason, so the two cases are told apart.
+func TestFuzzingPreConditionThatMatchesNothingIsReportedOnce(t *testing.T) {
+	recorder := &fuzzLogRecorder{}
+	request, executorOptions := newUnmatchedFuzzRequest(t, recorder)
+	request.SetFuzzNoMatchReport(&FuzzNoMatchReport{})
+	request.FuzzPreCondition = []*matchers.Matcher{{
+		Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+		DSL:  []string{"status_code == 999"},
+	}}
+	require.NoError(t, request.Compile(executorOptions))
+
+	for _, target := range []string{"http://127.0.0.1:1/one?q=seed", "http://127.0.0.1:1/two?q=seed"} {
+		input := contextargs.NewWithInput(context.Background(), target)
+		require.NoError(t, request.executeFuzzingRule(input, nil, func(*output.InternalWrappedEvent) {}))
+	}
+
+	lines := recorder.reportedNoMatch()
+	require.Len(t, lines, 1, "the template says it once, not once per target")
+	require.Contains(t, lines[0].message, "the fuzz pre-condition did not match")
+	require.Contains(t, lines[0].message, "http://127.0.0.1:1/one?q=seed")
 }

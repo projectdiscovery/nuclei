@@ -45,12 +45,9 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 
 	// check if target should be fuzzed or not
 	if !request.ShouldFuzzTarget(input) {
-		urlx, _ := input.MetaInput.URL()
-		if urlx != nil {
-			gologger.Verbose().Msgf("[%s] fuzz: target(%s) not applicable for fuzzing\n", request.options.TemplateID, urlx.String())
-		} else {
-			gologger.Verbose().Msgf("[%s] fuzz: target(%s) not applicable for fuzzing\n", request.options.TemplateID, input.MetaInput.Input)
-		}
+		// A fuzz pre-condition that does not match sends nothing, which was as
+		// silent as a rule that matches no part: say it once per template.
+		request.reportNoRequest(fuzzTargetLabel(input), "the fuzz pre-condition did not match")
 		return nil
 	}
 
@@ -198,22 +195,7 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, targe
 		// verbose line per rule. One line per template says it at the default
 		// verbosity; the rest stay verbose so a scan of many targets stays
 		// readable.
-		// A report shared by the template's blocks comes from compile time; a
-		// request built directly keeps a local one, so concurrent targets never
-		// race to publish it and the line may repeat for that request only.
-		report := request.fuzzNoMatch
-		if report == nil {
-			report = &FuzzNoMatchReport{}
-		}
-		// the execution's own logger, so an SDK caller's writer and level are
-		// respected; Info is what shows at the default verbosity and drops under
-		// -silent, which is where this line belongs
-		logger := request.fuzzLogger()
-		if !report.reported.Swap(true) {
-			logger.Info().Msgf("[%s] fuzz: no fuzzing rule matched %s, so no request was sent for it; further targets of this template report this only with -v\n", request.options.TemplateID, target)
-		} else {
-			logger.Verbose().Msgf("[%s] fuzz: no rule was applicable for %s\n", request.options.TemplateID, target)
-		}
+		request.reportNoRequest(target, "no fuzzing rule matched")
 		return fmt.Errorf("no rule was applicable for this request: %v", input.MetaInput.Input)
 	}
 
@@ -397,4 +379,23 @@ func fuzzTargetLabel(input *contextargs.Context) string {
 		return input.MetaInput.Input
 	}
 	return "the target"
+}
+
+// reportNoRequest says that no request was sent for a target, once per template:
+// the first target is reported at info level, which shows at the default
+// verbosity and drops under -silent, and later ones only with -v so a scan of
+// many targets stays readable. A report shared by the template's blocks comes
+// from compile time; a request built directly keeps a local one, so concurrent
+// targets never race to publish it and the line may repeat for that request.
+func (request *Request) reportNoRequest(target, reason string) {
+	report := request.fuzzNoMatch
+	if report == nil {
+		report = &FuzzNoMatchReport{}
+	}
+	logger := request.fuzzLogger()
+	if !report.reported.Swap(true) {
+		logger.Info().Msgf("[%s] fuzz: %s %s, so no request was sent for it; further targets of this template report this only with -v\n", request.options.TemplateID, reason, target)
+		return
+	}
+	logger.Verbose().Msgf("[%s] fuzz: %s %s\n", request.options.TemplateID, reason, target)
 }
