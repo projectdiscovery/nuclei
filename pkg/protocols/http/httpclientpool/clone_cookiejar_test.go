@@ -31,12 +31,9 @@ func testURL(t *testing.T) *url.URL {
 	return parsed
 }
 
-// TestCloneSharesTheCookieJar covers what a clone is for: the request that
-// clones a configuration keeps using the scan's cookies. The clone has to hold
-// the same jar, not a copy of it - a copy is a second jar over the same entries
-// map with a mutex of its own, so the two write that map without excluding each
-// other, and clones are made per request on the @timeout, @tls-sni and active
-// jar paths.
+// TestCloneSharesTheCookieJar checks that a clone holds the same jar, not a
+// copy of it: a copy is a second jar over the same entries map with a mutex of
+// its own, so the two would write that map without excluding each other.
 func TestCloneSharesTheCookieJar(t *testing.T) {
 	jar := newTestJar(t)
 	configuration := &Configuration{Connection: &ConnectionConfiguration{}}
@@ -61,9 +58,8 @@ func TestCloneSharesTheCookieJar(t *testing.T) {
 	require.True(t, names["from-clone"], "the clone's cookie did not reach the original")
 }
 
-// TestCloneSharesTheJarUnderConcurrentUse drives both jars at once the way two
-// requests of one scan do. The cookies of both have to survive, which they only
-// do when the two go through one jar.
+// TestCloneSharesTheJarUnderConcurrentUse drives both jars at once. The cookies
+// of both have to survive, which they only do when the two go through one jar.
 func TestCloneSharesTheJarUnderConcurrentUse(t *testing.T) {
 	jar := newTestJar(t)
 	configuration := &Configuration{Connection: &ConnectionConfiguration{}}
