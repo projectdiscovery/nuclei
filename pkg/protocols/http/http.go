@@ -457,9 +457,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.connConfiguration = connectionConfiguration
 	request.customHeaders = make(map[string]string)
 
-	dialer, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.CustomFastdialer,
-	})
+	// The connection goes through the execution's default dialer, so the cname
+	// lookup must ask the same resolver, not the embedder's dialer.
+	dialer, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{})
 	if err != nil {
 		return errors.Wrap(err, "could not get dialer")
 	}

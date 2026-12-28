@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/hex"
 	stderrors "errors"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +37,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	"github.com/projectdiscovery/utils/reader"
@@ -84,7 +85,12 @@ func (request *Request) getOpenPorts(target *contextargs.Context) ([]string, err
 		if err := request.options.HostBackoffWait(target.Context(), addr); err != nil {
 			return nil, err
 		}
-		conn, err := request.dialer.Dial(target.Context(), "tcp", addr)
+		dialCtx, err := request.options.CheckDialAddress(target.Context(), addr)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		conn, err := request.dialer.Dial(dialCtx, "tcp", addr)
 		request.options.HostBackoffObserveDial(addr, err)
 		if err != nil {
 			errs = append(errs, err)
@@ -136,7 +142,7 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, metadata
 	// as processed: one the port check finds closed, or one the loop doesn't reach.
 	started := 0
 	defer func() {
-		request.countUnsent((len(request.ports) - started) * len(request.addresses) * request.requestsPerAddress())
+		request.countUnsent(utils.SaturatingMulInt(utils.SaturatingMulInt(len(request.ports)-started, len(request.addresses)), request.requestsPerAddress()))
 	}()
 
 	// get open ports from list of ports provided in template
@@ -219,7 +225,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// skips a visited address or returns on a cancel or an error.
 	started := 0
 	defer func() {
-		request.countUnsent((len(request.addresses) - started) * request.requestsPerAddress())
+		request.countUnsent(utils.SaturatingMulInt(len(request.addresses)-started, request.requestsPerAddress()))
 	}()
 
 	var address string
@@ -509,11 +515,19 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		return hosterrorscache.ErrUnresponsiveHost
 	}
 
+	dialCtx, policyErr := request.options.CheckDialAddress(input.Context(), actualAddress)
+	if policyErr != nil {
+		dialErr = policyErr
+		request.markHostError(updatedTarget, policyErr)
+		request.options.Output.Request(request.options.TemplatePath, address, request.Type().String(), policyErr)
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errors.Wrap(policyErr, "could not connect to server")
+	}
 	dialed = true
 	if shouldUseTLS {
-		conn, err = request.dialer.DialTLS(input.Context(), "tcp", actualAddress)
+		conn, err = request.dialer.DialTLS(dialCtx, "tcp", actualAddress)
 	} else {
-		conn, err = request.dialer.Dial(input.Context(), "tcp", actualAddress)
+		conn, err = request.dialer.Dial(dialCtx, "tcp", actualAddress)
 	}
 	dialErr = err
 	// DialTLS fails the handshake after TCP has connected. Backoff follows the
@@ -544,7 +558,36 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	inputEvents := make(map[string]interface{})
 	var stepDurations []time.Duration
 
-	for _, input := range request.Inputs {
+	scanContext := input.Context()
+	var (
+		cancelErr    error
+		inFlightRead bool
+		// cutStep is the step whose read the cancel ended before its first byte.
+		// The answer the final read collects still belongs to it, so the step's
+		// name and extractors are applied to those bytes.
+		cutStep = -1
+	)
+	for step, input := range request.Inputs {
+		// A cancelled scan stops between the steps of the request. The step in
+		// flight is allowed to finish, because it has already been sent, but
+		// the steps after it are not started: each of them would wait out the
+		// read timeout of a scan that is already over.
+		//
+		// A conversation the cancellation cut short is not answered, so nothing
+		// is matched from it: a step never went out, or the reply stopped
+		// wherever the cancel landed. The request reports the cancellation
+		// instead, and a payload that carried an out-of-band url is still
+		// registered, because the target can call back for it.
+		if err := scanContext.Err(); err != nil {
+			if step == 0 {
+				// nothing was sent: a skipped request is a processed request, not a failure.
+				request.options.Progress.IncrementRequests()
+				return err
+			}
+			cancelErr = err
+			inFlightRead = request.Inputs[step-1].Read > 0
+			break
+		}
 		result, err := render.Render(render.Input{
 			EvalContext:  request.options.EvalContext(),
 			Text:         input.Data,
@@ -588,8 +631,39 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		}
 
 		if input.Read > 0 {
-			buffer, err := readExactly(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
+			buffer, err := readExactly(scanContext, conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
+				// A read that ends on a cancelled scan is the cancellation, not a
+				// failed request of a scan that is already over. The bytes it got
+				// are this step's reply, named and extracted as a completed read
+				// names them, and the request still reports the result it has.
+				if ctxErr := scanContext.Err(); ctxErr != nil {
+					if len(buffer) > 0 {
+						responseBuilder.Write(buffer)
+						bufferStr := string(buffer)
+						if input.Name != "" {
+							inputEvents[input.Name] = bufferStr
+							interimValues[input.Name] = bufferStr
+						}
+						if request.CompiledOperators != nil {
+							values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{input.Name: bufferStr}, request.Extract)
+							maps.Copy(payloads, values)
+						}
+					}
+					// the cut step still took its time, as a completed one records it
+					stepDurations = append(stepDurations, time.Since(timeStart))
+					cancelErr = ctxErr
+					// a cut read that got nothing leaves the answer to the final
+					// read, which is the one that can still collect it. A read that
+					// got every byte it asked for is not the answer either: the
+					// final read is what collects what arrived after it, and
+					// skipping it left the data part empty for the matchers
+					inFlightRead = len(buffer) > 0 && int64(len(buffer)) < int64(input.Read)
+					if len(buffer) == 0 {
+						cutStep = step
+					}
+					break
+				}
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
 			}
@@ -640,14 +714,92 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		bufferSize = -1
 	}
 
-	final, readErr := ConnReadNWithTimeout(conn, int64(bufferSize), request.options.Options.GetTimeouts().TcpReadTimeout)
-	if readErr != nil {
-		// The final read is optional (#4737), so its end is not an error. It
-		// writes no trace entry: that would put an error in -elog and in the
-		// -hps error table for a request that may have matched.
-		gologger.Verbose().Msgf("could not read more data from %s: %s", actualAddress, readErr)
+	// A step in flight that read its own answer has nothing left for the final
+	// read once the scan is cancelled; one that reads nothing gets its answer
+	// here.
+	var final []byte
+	if cancelErr == nil || !inFlightRead {
+		finalTimeout := request.options.Options.GetTimeouts().TcpReadTimeout
+		if cancelErr != nil {
+			// The scan is over and this read exists only to collect an answer that
+			// may already be in flight, so it gets the short idle window rather
+			// than the step's whole timeout.
+			finalTimeout = readSegmentIdleTimeout
+		}
+		var readErr error
+		final, readErr = ConnReadNWithTimeout(conn, int64(bufferSize), finalTimeout)
+		if readErr != nil {
+			// The final read is optional (#4737), so its end is not an error. It
+			// writes no trace entry: that would put an error in -elog and in the
+			// -hps error table for a request that may have matched.
+			gologger.Verbose().Msgf("could not read more data from %s: %s", actualAddress, readErr)
+		}
 	}
 	responseBuilder.Write(final)
+
+	// The answer the final read collected belongs to the step the cancel cut
+	// before its first byte, so it reaches that step's name and extractors and
+	// the dumps below. The request is not matched either way: the conversation
+	// was cut short, and its bytes answer a question the target was never asked.
+	if cancelErr != nil && cutStep >= 0 {
+		cut := request.Inputs[cutStep]
+		reply := final
+		if cut.Read > 0 && cut.Read < len(reply) {
+			reply = reply[:cut.Read]
+		}
+		if len(reply) > 0 {
+			replyStr := string(reply)
+			if cut.Name != "" {
+				inputEvents[cut.Name] = replyStr
+				interimValues[cut.Name] = replyStr
+			}
+			if request.CompiledOperators != nil {
+				values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{cut.Name: replyStr}, request.Extract)
+				maps.Copy(payloads, values)
+			}
+		}
+		// the bytes that belong to the cut step are that step's answer, not the
+		// data that arrives after it, so they do not stay in the data part
+		final = final[len(reply):]
+	}
+	// A conversation the cancellation cut short is not answered: a step never went
+	// out, or a reply stopped before its read was satisfied, so the operators would
+	// answer a question the target was never asked. A negative matcher on the
+	// content that never arrived reports a finding for a host that said nothing, so
+	// the cancellation is reported instead of an event, as it was before the step
+	// read was cut short.
+	if cancelErr != nil {
+		// a payload that carried an out-of-band url has already been sent, and the
+		// target can still call back. The request is registered so the interaction
+		// finds it, with an event that carries no response: the conversation never
+		// finished, so nothing is matched against it here.
+		if request.options.Interactsh != nil && len(interactshURLs) > 0 {
+			unfinished := request.responseToDSLMap(reqBuilder.String(), "", "", input.MetaInput.Input, actualAddress)
+			delete(unfinished, "data")
+			delete(unfinished, "raw")
+			if input.MetaInput.CustomIP != "" {
+				unfinished["ip"] = input.MetaInput.CustomIP
+			} else {
+				unfinished["ip"] = request.dialer.GetDialedIP(hostname)
+			}
+			if request.options.StopAtFirstMatch {
+				unfinished["stop-at-first-match"] = true
+			}
+			maps.Copy(unfinished, previous)
+			maps.Copy(unfinished, interimValues)
+			maps.Copy(unfinished, inputEvents)
+			request.options.Interactsh.MakePlaceholders(interactshURLs, unfinished)
+			event := &output.InternalWrappedEvent{InternalEvent: unfinished, UsesInteractsh: true}
+			request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
+				MakeResultFunc: request.MakeResultEvent,
+				Event:          event,
+				Operators:      request.CompiledOperators,
+				MatchFunc:      request.Match,
+				ExtractFunc:    request.Extract,
+			})
+		}
+		return cancelErr
+	}
 
 	response := responseBuilder.String()
 	outputEvent := request.responseToDSLMap(reqBuilder.String(), string(final), response, input.MetaInput.Input, actualAddress)
@@ -660,7 +812,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	if input.MetaInput.CustomIP != "" {
 		outputEvent["ip"] = input.MetaInput.CustomIP
 	} else {
-		outputEvent["ip"] = request.dialer.GetDialedIP(hostname)
+		outputEvent["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn, len(request.options.Options.Proxy) > 0)
 	}
 	if request.options.StopAtFirstMatch {
 		outputEvent["stop-at-first-match"] = true
@@ -694,7 +846,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 
 	dumpResponse(event, request, response, actualAddress, address)
 
-	return nil
+	return cancelErr
 }
 
 func addDurationFields(event output.InternalEvent, durations []time.Duration) {
@@ -788,7 +940,7 @@ const readSegmentIdleTimeout = 250 * time.Millisecond
 // arrives in. A step that asks for n bytes means n bytes: one Read returns only
 // what one segment carried, so a server that writes its prompt in two pieces
 // would otherwise leave the next step matching against the first half.
-func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
+func readExactly(ctx context.Context, conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
 	// Compile rejects a larger read; this guards direct callers.
 	if n > maxReadSize {
 		return nil, fmt.Errorf("invalid read %d: maximum is %d bytes", n, maxReadSize)
@@ -801,6 +953,26 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 	_ = conn.SetDeadline(deadline)
 	defer func() {
 		_ = conn.SetDeadline(time.Time{})
+	}()
+
+	// A cancel ends the read now, not at the deadline above: the scan it belongs
+	// to is over, and waiting the timeout out would hold the whole scan open. The
+	// watcher is joined before the deadline is cleared, so one that took the
+	// cancel branch cannot leave a past deadline on a connection that goes back
+	// to the pool.
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	defer func() {
+		close(stopWatch)
+		<-watchDone
+	}()
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			_ = conn.SetDeadline(time.Now())
+		case <-stopWatch:
+		}
 	}()
 
 	chunk := make([]byte, n)
@@ -819,6 +991,11 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 
 		read, err := conn.Read(chunk[:n-int64(len(buffer))])
 		buffer = append(buffer, chunk[:read]...)
+		// The read that a cancel cut comes back as a timeout: the bytes it got
+		// before the cancel are the step's reply, and the cancel is what ended it.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return buffer, ctxErr
+		}
 		switch {
 		case err == nil:
 			if read == 0 {
@@ -855,18 +1032,14 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	if n > maxReadSize {
 		return nil, fmt.Errorf("invalid read size %d: maximum is %d bytes", n, maxReadSize)
 	}
-	b := make([]byte, n)
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-	count, err := conn.Read(b)
-	_ = conn.SetDeadline(time.Time{})
-	if err != nil && os.IsTimeout(err) && count > 0 {
-		// in case of timeout with some value read, return the value
-		return b[:count], nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return b[:count], nil
+	// A reply arrives in segments, and one Read returns only what one segment
+	// carried: a service that writes its banner in two pieces would otherwise be
+	// matched against the first half. readExactly already collects a step's
+	// prompt that way, with a short idle window after the first segment so a peer
+	// that has finished talking does not hold the step for its whole timeout.
+	// This helper is exported and carries no context of its own, so there is
+	// nothing to cancel it with: the timeout is what bounds the read.
+	return readExactly(context.Background(), conn, n, timeout)
 }
 
 // markHostError checks if the error is a unreponsive host error and marks it

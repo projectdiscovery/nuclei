@@ -2,6 +2,7 @@ package offlinehttp
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -75,7 +76,13 @@ func readResponse(data string, req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		if !isInterimResponse(resp) {
-			return resp, nil
+			// The bytes after the header block, for a body the parser could not
+			// read: see repairDechunkedBody.
+			bodyStart := len(data) - sr.Len() - br.Buffered()
+			if bodyStart < 0 || bodyStart > len(data) {
+				bodyStart = len(data)
+			}
+			return repairDechunkedBody(resp, data[bodyStart:]), nil
 		}
 		if lastInterim != nil && lastInterim.Body != nil {
 			_ = lastInterim.Body.Close()
@@ -122,4 +129,35 @@ func addMinorVersionToHTTP(data string) string {
 	}
 	const protoLen = len("HTTP/X")
 	return data[:protoLen] + ".0" + data[protoLen:]
+}
+
+// repairDechunkedBody covers a dump that keeps the Transfer-Encoding: chunked
+// header but stores the body the server sent, already de-chunked, which is what
+// a HAR export writes. The parser reads such a body as chunk framing, fails on
+// the first line, and hands back a response whose body cannot be read: without
+// this the response is not scanned at all - not even by its status - and a
+// negative body matcher reports a match on an empty body.
+//
+// A body that does read is left alone, so a dump that really holds chunk framing
+// is still decoded by the parser.
+func repairDechunkedBody(resp *http.Response, rawBody string) *http.Response {
+	if resp == nil || resp.Body == nil || len(resp.TransferEncoding) == 0 {
+		return resp
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err == nil {
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return resp
+	}
+	_ = resp.Body.Close()
+
+	resp.Body = io.NopCloser(strings.NewReader(rawBody))
+	// The body is the server's, already de-chunked, and the dump's own framing
+	// header says so. Keeping it is what a template matching Transfer-Encoding in
+	// the response part reads on a live response, and the length stays unknown
+	// because the framing is what states it, not a Content-Length the dump never
+	// carried.
+	resp.ContentLength = -1
+	resp.Header.Del("Content-Length")
+	return resp
 }

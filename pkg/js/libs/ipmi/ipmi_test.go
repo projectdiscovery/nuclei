@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"github.com/projectdiscovery/goja"
 	"net"
 	"testing"
 	"time"
@@ -175,4 +176,19 @@ func TestShortCommandReplyIsRejectedNotPanicked(t *testing.T) {
 	defer cancel()
 	_, err = GetSystemGUID(ctx, "127.0.0.1", port)
 	require.ErrorIs(t, err, errNoResponse)
+}
+
+func TestCommandValidatesData(t *testing.T) {
+	rt := goja.New()
+	client := &Client{}
+	for _, data := range []string{`[0x04]`, `new Uint8Array([0x04])`, `undefined`, `null`} {
+		v, err := rt.RunString(data)
+		require.NoError(t, err)
+		_, err = client.Command(0x06, 0x3b, v)
+		require.ErrorContains(t, err, "not logged in", data)
+	}
+	v, err := rt.RunString(`[0x04, 256]`)
+	require.NoError(t, err)
+	_, err = client.Command(0x06, 0x3b, v)
+	require.ErrorContains(t, err, "index 1: value 256 is out of byte range")
 }

@@ -1,6 +1,7 @@
 package progress
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -364,4 +365,13 @@ func TestInitAfterStopStartsNothing(t *testing.T) {
 	require.Nil(t, ticker.periodicStop, "Init after Stop must not start a periodic goroutine")
 	_, ok := stats.GetCounter("total")
 	require.False(t, ok, "Init after Stop must not register the scan counters")
+}
+
+// A count too large for an int must saturate, not wrap: the narrowing used to
+// turn a clamped total into a negative counter.
+func TestClampToIntSaturates(t *testing.T) {
+	require.Equal(t, math.MaxInt, clampToInt(math.MaxInt64), "a delta above the int range saturates")
+	require.Equal(t, math.MaxInt, clampUintToInt(math.MaxUint64), "a count above the int range saturates")
+	require.Equal(t, 7, clampToInt(7), "a delta in range is unchanged")
+	require.Equal(t, 0, clampUintToInt(0), "zero is unchanged")
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
@@ -81,6 +82,7 @@ func (matcher *Matcher) CompileMatchers() error {
 	matcher.offsetRegexCompiled = nil
 	matcher.binaryDecoded = nil
 	matcher.dslCompiled = nil
+	matcher.dslMarkers = nil
 
 	// Compile the regexes (with shared cache)
 	for _, regex := range matcher.Regex {
@@ -110,6 +112,10 @@ func (matcher *Matcher) CompileMatchers() error {
 
 	// Compile the dsl expressions (with shared cache)
 	for _, dslExpression := range matcher.DSL {
+		// The marker check depends on the expression text alone, so it is done
+		// once here instead of on every evaluation.
+		matcher.dslMarkers = append(matcher.dslMarkers, dslmarkers.HasMarkers(dslExpression))
+
 		if cached, err := cache.DSL().GetIFPresent(dslExpression); err == nil && cached != nil {
 			matcher.dslCompiled = append(matcher.dslCompiled, cached)
 			continue

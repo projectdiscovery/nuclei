@@ -279,10 +279,13 @@ func MapHash[K cmp.Ordered, V any](m map[K]V) uint64 {
 	return xxhash.Sum64([]byte(sb.String()))
 }
 
-// GetRateLimiter returns a rate limiter with the given max tokens and duration
-// if maxTokens is 0 or duration is 0, it returns an unlimited rate limiter
+// GetRateLimiter returns a rate limiter with the given max tokens and duration.
+// A non-positive count or window is unlimited: 0 is the documented way to say
+// so, and a negative value has no other meaning, while passing one through
+// would turn a negative count into a huge unsigned limit and a negative window
+// into a panic in the limiter's ticker.
 func GetRateLimiter(ctx context.Context, maxTokens int, duration time.Duration) *ratelimit.Limiter {
-	if maxTokens == 0 || duration == 0 {
+	if maxTokens <= 0 || duration <= 0 {
 		return ratelimit.NewUnlimited(ctx)
 	}
 	return ratelimit.New(ctx, uint(maxTokens), duration)
@@ -302,8 +305,10 @@ func UpdateRateLimiter(limiter *ratelimit.Limiter, curMaxTokens int, curDuration
 	}
 	// An unlimited limiter needs its window before its limit, or SetLimit
 	// sizes the window to 1ms. SetDuration also restarts the current window,
-	// so it is skipped when the window stays the same.
-	if curMaxTokens == 0 || curDuration == 0 || duration != curDuration {
+	// so it is skipped when the window stays the same. A non-positive current
+	// rate is the same unlimited state as 0, which is what GetRateLimiter
+	// returns for one.
+	if curMaxTokens <= 0 || curDuration <= 0 || duration != curDuration {
 		limiter.SetDuration(duration)
 	}
 	limiter.SetLimit(uint(maxTokens))
