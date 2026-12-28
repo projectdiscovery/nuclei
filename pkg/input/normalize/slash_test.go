@@ -15,8 +15,10 @@ func TestURLTrimsOneTrailingSlash(t *testing.T) {
 }
 
 // A doubled root slash is not the root path: http://host// and http://host/
-// must stay distinct, as they were before trailing slashes were trimmed.
+// must stay distinct, as they were before trailing slashes were trimmed. The
+// root itself is the empty path, so http://host/ folds onto http://host.
 func TestURLKeepsDoubledRootSlashDistinct(t *testing.T) {
 	require.Equal(t, "http://acme.test//", URL("http://acme.test//"))
-	require.Equal(t, "http://acme.test/", URL("http://acme.test/"))
+	require.Equal(t, "http://acme.test", URL("http://acme.test/"))
+	require.Equal(t, "http://acme.test", URL("http://acme.test"))
 }

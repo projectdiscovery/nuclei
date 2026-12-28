@@ -87,12 +87,20 @@ func URL(raw string) string {
 	// carries, so an escape survives the round trip.
 	path := parsed.EscapedPath()
 	// A trailing slash addresses the same resource as its absence for every
-	// path but the root, where "/" is the path. Only one is dropped: a server
-	// can tell "/a//" from "/a/", so trimming every trailing slash would merge
-	// two targets that are not the same. A path made only of slashes ("//") is
-	// left alone, since dropping one slash would collide with the root "/".
+	// path but a path of slashes, where it is the path. Only one is dropped: a
+	// server can tell "/a//" from "/a/", so trimming every trailing slash would
+	// merge two targets that are not the same. A path made only of slashes
+	// ("//") is left alone, since dropping one slash would collide with the
+	// root.
 	if len(path) > 1 && strings.HasSuffix(path, "/") && strings.Trim(path, "/") != "" {
 		path = strings.TrimSuffix(path, "/")
+	}
+	// The root is the empty path: a request for "/" is a request for the origin,
+	// and the parser hands "http://example.com" and "http://example.com/" over
+	// as the same resource. Keeping the slash made the two spellings two
+	// targets, and a scan ran both.
+	if path == "/" {
+		path = ""
 	}
 	path = canonicalizePath(path)
 	parsed.Path = path
