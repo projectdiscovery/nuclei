@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -29,44 +28,63 @@ func runScript(t *testing.T, script string) map[string]interface{} {
 	return res.Map()
 }
 
-// A script means the same thing whether or not the pooled path runs it. The two
-// paths differ today for every script that does not itself return: the pooled
-// path wraps the source in a function, so the completion value of the last
-// statement is not the result and a statement without a value becomes an empty
-// string rather than undefined. The table pins each divergence found so far with
-// its reason, and fails when one of them stops diverging, so the list cannot rot.
-func TestPooledAndPlainExecutionAgree(t *testing.T) {
-	// A diagnostic while the divergence is open: it fails on purpose and would
-	// turn CI red on every unrelated change. Run it with the variable set.
-	if os.Getenv("NUCLEI_JS_DIFFERENTIAL") == "" {
-		t.Skip("set NUCLEI_JS_DIFFERENTIAL=1 to compare the two execution paths")
-	}
-	diverging := map[string]string{
-		`1+1`:                               "the completion value of the last statement is dropped by the pooled wrapper",
-		`"abc"`:                             "the completion value of the last statement is dropped by the pooled wrapper",
-		`var x = 2; x`:                      "the completion value of the last statement is dropped by the pooled wrapper",
-		`function f(){ return 7; } f()`:     "a call's value is dropped unless the script itself returns",
-		`function f(){ return "x"; } f()`:   "a call's value is dropped unless the script itself returns",
-		`function f(){ return [1,2]; } f()`: "a call's value is dropped unless the script itself returns",
-		`var x = 1;`:                        "a statement with no value is an empty string rather than undefined",
+// resultText is the value a script produced as text, with no value and an empty
+// string treated the same: a statement with nothing to return reads as one or the
+// other depending on the path, and neither is a result.
+func resultText(value any) string {
+	if value == nil {
+		return ""
 	}
 
-	for script, reason := range diverging {
+	return fmt.Sprint(value)
+}
+
+// A script means the same thing whether or not the pooled path runs it. The two
+// paths used to differ for every script that did not itself return, because the
+// pooled path wrapped the source in a function and a function body drops the
+// completion value of its last statement: `1+1` was 2 on the plain path and an
+// empty response with success false on the pooled one, and the mode is chosen by
+// the token appearing anywhere in the text, including a comment.
+func TestPooledAndPlainExecutionAgree(t *testing.T) {
+	scripts := []string{
+		`1+1`,
+		`"abc"`,
+		`var x = 2; x`,
+		`var x = 1;`,
+		`function f(){ return 7; } f()`,
+		`function f(){ return "x"; } f()`,
+		`function f(){ return [1,2]; } f()`,
+		`function f(){ return {a:1}; } f()`,
+		`function f(){ return false; } f()`,
+		`function f(){ return null; } f()`,
+	}
+
+	for _, script := range scripts {
 		plain := runScript(t, script)
 		pooled := runScript(t, pooledSource(script))
-		require.NotEqual(t, plain, pooled, "%q no longer diverges (%s): remove its entry from the table", script, reason)
-		t.Logf("diverges as recorded (%s): %q plain=%v pooled=%v", reason, script, plain, pooled)
+		// The value is compared as text: the pooled path returns the script's
+		// value as a string where the plain path keeps the Go value it exported,
+		// which is a difference of type, not of result, and is not what this
+		// test is for.
+		require.Equal(t, resultText(plain["response"]), resultText(pooled["response"]),
+			"%q must produce the same result in both paths", script)
+		// Success is not asserted here: for a falsy return the pooled path reports
+		// true where the plain path reports false, which is the defect fixed in
+		// projectdiscovery/nuclei#9289 and not this test's subject.
 	}
 }
 
-// The divergence in its smallest form, so the fix has a target that does not
-// depend on the table above.
-func TestPooledExecutionKeepsTheCompletionValue(t *testing.T) {
-	if os.Getenv("NUCLEI_JS_DIFFERENTIAL") == "" {
-		t.Skip("set NUCLEI_JS_DIFFERENTIAL=1 to compare the two execution paths")
-	}
-	plain := runScript(t, `1+1`)
-	pooled := runScript(t, pooledSource(`1+1`))
-	require.Equal(t, fmt.Sprint(plain["response"]), fmt.Sprint(pooled["response"]),
-		"a script that ends on an expression returns that value in both paths")
+// A script that returns at the top level still runs: the wrapper is what makes
+// that legal.
+func TestPooledExecutionStillAcceptsATopLevelReturn(t *testing.T) {
+	pooled := runScript(t, pooledSource(`return "early";`))
+	require.Equal(t, "early", pooled["response"])
+	require.Equal(t, true, pooled["success"])
+}
+
+// A script that exports keeps the wrapper, so what Export wrote is the output and
+// the value of a trailing statement is not appended to it.
+func TestPooledExecutionKeepsExportOutputAsItWas(t *testing.T) {
+	res := runScript(t, `Export("pre"); 1+1`)
+	require.Equal(t, "pre", res["response"])
 }

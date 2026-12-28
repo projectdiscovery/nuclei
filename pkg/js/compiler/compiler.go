@@ -215,12 +215,30 @@ func CanRunAsIIFE(script string) bool {
 // SourceIIFEMode is a mode where the script is wrapped in a function and compiled.
 // This is used when the script is not exported or exported as a function.
 func SourceIIFEMode(script string, strict bool) (*goja.Program, error) {
+	// A function body drops the completion value of its last statement, which is
+	// the result of the same script on the plain path, so a pooled script that
+	// ends on an expression would return nothing where the plain path returns it.
+	// A script that never calls an export helper is only pooled because the token
+	// appears in its text, in a comment or a name, so it runs as it is and keeps
+	// that value. A script that does export keeps the wrapper: Export writes the
+	// output, and the value of a trailing statement must not be appended to it.
+	if !callsAnExportHelper(script) {
+		if program, err := goja.Compile("", script, strict); err == nil {
+			return program, nil
+		}
+	}
 	val := fmt.Sprintf(`
 		(function() {
 			%s
 		})()
 	`, script)
 	return goja.Compile("", val, strict)
+}
+
+// callsAnExportHelper reports whether a script calls Export or ExportAs, rather
+// than only carrying the token in its text.
+func callsAnExportHelper(script string) bool {
+	return stringsutil.ContainsAny(script, exportToken+"(", exportAsToken+"(")
 }
 
 // SourceAutoMode is a mode where the script is wrapped in a function and compiled.
@@ -230,12 +248,7 @@ func SourceAutoMode(script string, strict bool) (*goja.Program, error) {
 		// this will not be run in a pooled runtime
 		return goja.Compile("", script, strict)
 	}
-	val := fmt.Sprintf(`
-		(function() {
-			%s
-		})()
-	`, script)
-	return goja.Compile("", val, strict)
+	return SourceIIFEMode(script, strict)
 }
 
 // executionTimeout also bounds admission, with a fresh budget after a slot is acquired.
