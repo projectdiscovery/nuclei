@@ -132,7 +132,7 @@ func TestParsePicksUpAChangedInclude(t *testing.T) {
 }
 
 // TestParsePicksUpAnIncludeCreatedLater guards the compile path against a
-// directive that could not be resolved: the parent's bytes are unchanged, so
+// directive whose target appears later: the parent file never changes, so
 // nothing about the file says the template is settled, and the parse after the
 // included file appears has to expand it. The parser's own cache is covered by
 // TestParseTemplateKeepsAnIncludeTemplateListed.

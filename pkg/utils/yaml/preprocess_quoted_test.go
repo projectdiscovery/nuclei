@@ -64,6 +64,8 @@ func TestPreProcessExpandsDirectiveAfterAnUnbalancedQuoteInValueText(t *testing.
 		"# note: 'tis\nid: root\n# !include:" + childPath + "\n",
 		"info:\n  description: SQL injection - ' OR 1=1 --\n# !include:" + childPath + "\n",
 		"info:\n  name: SQL Injection - 'OR 1=1\n  severity: info\n# !include:" + childPath + "\n",
+		"info:\n  description: Blind SQLi, ' OR SLEEP(5)-- payload\n# !include:" + childPath + "\n",
+		"info:\n  description: Blind SQLi\n    ' OR SLEEP(5)-- payload\n# !include:" + childPath + "\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)

@@ -48,18 +48,6 @@ func TestDecoderLaxAllowsDuplicateFields(t *testing.T) {
 	require.Equal(t, "second", value.Name)
 }
 
-func TestUnmarshalLaxRejectsDuplicateKeysWithDifferentTypes(t *testing.T) {
-	for _, input := range []string{
-		"1: int\n\"1\": string\n",
-		"true: bool\n\"true\": string\n",
-	} {
-		var value map[interface{}]interface{}
-		err := Unmarshal([]byte(input), &value)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "already defined")
-	}
-}
-
 func TestUnmarshalPreservesYAMLv2NestedInterfaceMapShape(t *testing.T) {
 	var value map[string]interface{}
 

@@ -56,9 +56,9 @@ var AllowLocalFileAccess bool
 // cycle between this low-level utility package and catalog/config.
 var TemplateBaseDirProvider func() string
 
-// HasIncludes reports whether data carries an include directive. A
-// directive whose target does not exist leaves the bytes unchanged when they are
-// expanded, so a caller that caches a parsed template has to know a directive is
+// HasIncludes reports whether data carries an include directive. A directive
+// that names a file which is not there is reported as an error rather than left
+// in place, so a caller that caches a parsed template has to know a directive is
 // there rather than whether expansion changed anything.
 func HasIncludes(data []byte) bool {
 	// the same reader PreProcess expands with, so a directive that is not one to
@@ -278,8 +278,10 @@ type includeDirective struct {
 func quotedScalarBytes(data []byte, valueLines map[int]bool) []bool {
 	inside := make([]bool, len(data))
 	var quote byte
+	openIndex := -1
 	line := 1
 	inComment := false
+	flowDepth := 0
 	for index := 0; index < len(data); index++ {
 		char := data[index]
 		if char == '\n' {
@@ -294,8 +296,17 @@ func quotedScalarBytes(data []byte, valueLines map[int]bool) []bool {
 				inComment = true
 				continue
 			}
-			if (char == '\'' || char == '"') && !valueLines[line] && opensQuotedScalar(data, index) {
+			switch char {
+			case '[', '{':
+				flowDepth++
+			case ']', '}':
+				if flowDepth > 0 {
+					flowDepth--
+				}
+			}
+			if (char == '\'' || char == '"') && !valueLines[line] && opensQuotedScalar(data, index, flowDepth > 0) {
 				quote = char
+				openIndex = index
 				inside[index] = true
 			}
 			continue
@@ -319,6 +330,15 @@ func quotedScalarBytes(data []byte, valueLines map[int]bool) []bool {
 			continue
 		}
 		quote = 0
+		openIndex = -1
+	}
+	if quote != 0 && openIndex >= 0 {
+		// a quote that never closes is text, not the start of a value: a plain
+		// scalar can carry one, and reading the rest of the file as quoted would
+		// leave every directive after it unexpanded without a word
+		for index := openIndex; index < len(data); index++ {
+			inside[index] = false
+		}
 	}
 	return inside
 }
@@ -339,7 +359,7 @@ func startsComment(data []byte, index int) bool {
 // opensQuotedScalar reports whether the quote at index starts a value: it follows
 // a mapping key, a list dash, a flow bracket or the start of a line. A quote
 // anywhere else, such as the one in "don't" inside a comment, is text.
-func opensQuotedScalar(data []byte, index int) bool {
+func opensQuotedScalar(data []byte, index int, inFlow bool) bool {
 	previous := index - 1
 	for previous >= 0 && (data[previous] == ' ' || data[previous] == '\t') {
 		previous--
@@ -357,8 +377,36 @@ func opensQuotedScalar(data []byte, index int) bool {
 		// a dash in the middle of a plain scalar, as in "a - 'b", is text; only
 		// a list dash at the start of the line opens a value
 		return isListDashAt(data, previous)
-	case ':', '[', '{', ',', '\n':
+	case ':':
 		return true
+	case '\n':
+		// a value written on the line after its key or list dash opens here; a
+		// quote on a continuation line of a plain scalar is text
+		return previousLineOpensValue(data, previous)
+	case '[', '{', ',':
+		// a flow opener, or a separator inside one. A comma or a bracket in a
+		// plain scalar is text, as in "SQLi, ' OR 1=1"
+		return inFlow
+	}
+	return false
+}
+
+// previousLineOpensValue reports whether the line before the newline at newline
+// ends with a mapping key or a list dash, which is where a value can start on
+// the following line.
+func previousLineOpensValue(data []byte, newline int) bool {
+	previous := newline - 1
+	for previous >= 0 && (data[previous] == ' ' || data[previous] == '\t' || data[previous] == '\r') {
+		previous--
+	}
+	if previous < 0 {
+		return true
+	}
+	switch data[previous] {
+	case ':':
+		return true
+	case '-':
+		return isListDashAt(data, previous)
 	}
 	return false
 }

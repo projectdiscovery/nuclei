@@ -310,9 +310,8 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		if carriesDirective {
 			// the cache is keyed on the modification time of the file alone, so
 			// a cached expanded template would keep serving the previous include
-			// after the included file changed, and a directive whose target did
-			// not exist yet leaves the bytes unchanged: a template that carries
-			// a directive is rebuilt on every parse instead.
+			// after the included file changed: a template that carries a
+			// directive is rebuilt on every parse instead.
 			cacheableTemplate = nil
 		}
 	}
