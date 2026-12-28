@@ -222,9 +222,11 @@ build-fuzz: fuzz-tools
 	mkdir -p "$$WORKDIR/corpus"; \
 	cp -f "$$CORPUS_DIR"/* "$$WORKDIR/corpus/"; \
 	GOFUZZ_VERSION="$$( $(GOCMD) list -modfile=go.tool.mod -m -f '{{.Version}}' github.com/dvyukov/go-fuzz )" || exit 1; \
-	$(GOCMD) mod edit -require="github.com/dvyukov/go-fuzz@$$GOFUZZ_VERSION" -print go.mod > "$$WORKDIR/fuzz.mod" || exit 1; \
-	cat go.sum go.tool.sum > "$$WORKDIR/fuzz.sum"; \
-	GO111MODULE=on GOFLAGS="$$GOFLAGS -mod=readonly \"-modfile=$$WORKDIR/fuzz.mod\"" $(GOCMD) tool -modfile=go.tool.mod go-fuzz-build -o "$$BIN_PATH" $(GOFUZZ_PACKAGE)
+	MOD_DIR="$$(mktemp -d)" || exit 1; \
+	trap 'rm -rf "$$MOD_DIR"' EXIT; \
+	$(GOCMD) mod edit -require="github.com/dvyukov/go-fuzz@$$GOFUZZ_VERSION" -print go.mod > "$$MOD_DIR/fuzz.mod" || exit 1; \
+	cat go.sum go.tool.sum > "$$MOD_DIR/fuzz.sum"; \
+	GO111MODULE=on GOFLAGS="$$GOFLAGS -mod=readonly \"-modfile=$$MOD_DIR/fuzz.mod\"" $(GOCMD) tool -modfile=go.tool.mod go-fuzz-build -o "$$BIN_PATH" $(GOFUZZ_PACKAGE)
 
 fuzz: build-fuzz
 	@PACKAGE_DIR="$$( $(GOCMD) list -f '{{.Dir}}' $(GOFUZZ_PACKAGE) 2>/dev/null )" || { \
