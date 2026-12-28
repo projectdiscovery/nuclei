@@ -1866,8 +1866,8 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	// the pressure is injected rather than read from the machine: the guardian
-	// refreshes its own flag from real memory on a timer, so on a loaded runner
-	// the flag comes back on its own and the second phase cannot prove release
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
 	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	// GuardThreadsOrDefault takes the 20 threads down to 4, so the guarded run
