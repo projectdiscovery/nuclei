@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/gologger"
@@ -77,15 +78,20 @@ func TestRecordLoadFailureKeepsOneEntryPerPathAndCause(t *testing.T) {
 }
 
 // TestScanKeepsAPassiveSkipOutOfTheFailures keeps -passive quiet: a template
-// the passive mode leaves out on purpose did not fail, it was not asked for.
+// whose paths are not the base URL cannot be matched offline, so the passive
+// mode leaves it out on purpose and that is not a failure. The path below is
+// what makes compileOfflineHTTPRequest refuse it: only {{BaseURL}}, {{BaseURL}}/
+// and / are accepted.
 func TestScanKeepsAPassiveSkipOutOfTheFailures(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(loadFailureGoodTemplate), 0o600))
+	template := strings.Replace(loadFailureGoodTemplate, "{{BaseURL}}", "{{BaseURL}}/admin", 1)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "admin.yaml"), []byte(template), 0o600))
 
 	store := newScanStore(t, "loader-load-failures-passive", dir)
 	store.config.ExecutorOptions.Options.OfflineHTTP = true
 	require.NoError(t, store.Load())
 
+	require.Empty(t, store.Templates(), "the passive mode cannot match a path that is not the base URL")
 	require.Empty(t, store.LoadFailures(), "a passive skip is not a load failure")
 }
 
