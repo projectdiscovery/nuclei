@@ -12,6 +12,9 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -265,4 +268,185 @@ func TestHeadlessEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
 			require.Equal(t, "{{BaseURL}}", parts[2], "runtime data must stay literal")
 		})
 	}
+}
+
+func TestHeadlessSelfContainedEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.InteractionsCoolDownPeriod = 0
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "headless-self-contained-vars"})
+	executerOpts.Browser = &engine.Browser{}
+	executerOpts.Flow = "headless();"
+
+	templateVars := variables.Variable{
+		LazyEval:                  true,
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+	}
+	templateVars.Set("target_url", "{{BaseURL}}/admin")
+	templateVars.Set("callback", "{{interactsh-url}}")
+	executerOpts.Variables = templateVars
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	executerOpts.Interactsh = client
+
+	request := &Request{
+		ID:            "headless-self-contained-vars",
+		SelfContained: true,
+		Steps: []*engine.Action{{
+			ActionType: engine.ActionTypeHolder{ActionType: engine.ActionNavigate},
+			Data:       map[string]string{"url": "https://example.com/login"},
+		}},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	target := contextargs.NewWithInput(context.Background(), "")
+	ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+	stale := map[string]interface{}{
+		"target_url": "{{BaseURL}}/admin",
+		"callback":   "{{interactsh-url}}",
+	}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+
+	_, templateCtxInput, vars, interactURLs, err := request.prepareVariables(target, output.InternalEvent(ctx.GetAll()))
+	require.NoError(t, err)
+	require.Equal(t, target.MetaInput, templateCtxInput)
+	require.Equal(t, "https://example.com/admin", vars["target_url"])
+	require.Len(t, interactURLs, 1)
+	require.Equal(t, interactURLs[0], vars["callback"])
+}
+
+func TestHeadlessUnusedInteractshVariableStillDeliversCallback(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.InteractionsCoolDownPeriod = 0
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "headless-unused-oast"})
+	executerOpts.Flow = "headless() && http();"
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	executerOpts.Interactsh = client
+
+	request := &Request{
+		ID: "headless-unused-oast",
+		Operators: operators.Operators{
+			MatchersCondition: "and",
+			Matchers: []*matchers.Matcher{
+				{
+					Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Words: []string{"ready"},
+				},
+				{
+					Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+					DSL:  []string{`expected_host == "example.com"`},
+				},
+			},
+			Extractors: []*extractors.Extractor{{
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Name:       "token",
+				Internal:   true,
+				Regex:      []string{"token=([a-z0-9]+)"},
+				RegexGroup: 1,
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "https://example.com")
+	ctx := executerOpts.GetTemplateCtx(input.MetaInput)
+	stale := map[string]interface{}{"expected_host": "{{Host}}"}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+	outputEvent := request.responseToDSLMap("ready token=abc123", "", "200", "", input.MetaInput.Input, input.MetaInput.Input, "")
+
+	var gotEvent *output.InternalWrappedEvent
+	err = request.completeExecution(
+		input,
+		input.MetaInput,
+		outputEvent,
+		engine.ActionData{},
+		map[string]interface{}{"oast": "unused.oast.test", "expected_host": "example.com"},
+		[]string{"unused.oast.test"},
+		"ready token=abc123",
+		func(event *output.InternalWrappedEvent) {
+			gotEvent = event
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, gotEvent, "callback must run synchronously when headless has no interactsh matcher")
+	require.NotNil(t, gotEvent.OperatorsResult)
+	require.True(t, gotEvent.OperatorsResult.Matched)
+	require.Equal(t, "example.com", gotEvent.InternalEvent["expected_host"])
+	require.Equal(t, []string{"abc123"}, gotEvent.OperatorsResult.DynamicValues["token"])
+	require.False(t, gotEvent.UsesInteractsh)
+
+	// When an interactsh matcher is present, callback still fires synchronously
+	// (delivering internal extractors) while Interactsh registration stays active.
+	oastReq := &Request{
+		ID: "headless-active-oast",
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:  "interactsh_protocol",
+				Words: []string{"http"},
+			}},
+			Extractors: []*extractors.Extractor{{
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Name:       "token",
+				Internal:   true,
+				Regex:      []string{"token=([a-z0-9]+)"},
+				RegexGroup: 1,
+			}},
+		},
+	}
+	require.NoError(t, oastReq.Compile(executerOpts))
+
+	oastURL, err := client.URL()
+	require.NoError(t, err)
+	var oastEvent *output.InternalWrappedEvent
+	err = oastReq.completeExecution(
+		input,
+		input.MetaInput,
+		oastReq.responseToDSLMap("token=xyz789", "", "200", "", input.MetaInput.Input, input.MetaInput.Input, ""),
+		engine.ActionData{},
+		map[string]interface{}{"oast": oastURL},
+		[]string{oastURL},
+		"token=xyz789",
+		func(event *output.InternalWrappedEvent) {
+			oastEvent = event
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, oastEvent)
+	require.True(t, oastEvent.UsesInteractsh)
+	require.NotNil(t, oastEvent.OperatorsResult)
+	require.False(t, oastEvent.OperatorsResult.Matched, "interactsh matcher must not match synchronously before OOB hit")
+	require.Equal(t, []string{"xyz789"}, oastEvent.OperatorsResult.DynamicValues["token"])
 }

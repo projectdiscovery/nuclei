@@ -452,22 +452,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(target.MetaInput, request.Type(), request.ID, data)
-	if request.options.HasTemplateCtx(target.MetaInput) {
-		templateCtx := request.options.GetTemplateCtx(target.MetaInput)
-		templateVars := templateCtx.GetTemplateVariables()
-		for k, v := range templateCtx.GetAll() {
-			if _, isTemplateVar := templateVars[k]; isTemplateVar {
-				if _, exists := data[k]; exists {
-					continue
-				}
-				if evaluated, ok := payloadValues[k]; ok {
-					data[k] = evaluated
-					continue
-				}
-			}
-			data[k] = v
-		}
-	}
+	request.options.MergeTemplateCtxToEvent(target.MetaInput, data, payloadValues)
 
 	maps.Copy(data, previous)
 	maps.Copy(data, events)

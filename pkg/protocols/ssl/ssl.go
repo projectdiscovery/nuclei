@@ -596,18 +596,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	// add response fields ^ to template context and merge templatectx variables to output event
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		templateCtx := request.options.GetTemplateCtx(input.MetaInput)
-		templateVars := templateCtx.GetTemplateVariables()
-		for k, v := range templateCtx.GetAll() {
-			if _, isTemplateVar := templateVars[k]; isTemplateVar {
-				if _, evaluated := data[k]; evaluated {
-					continue
-				}
-			}
-			data[k] = v
-		}
-	}
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, data, nil)
 	event := eventcreator.CreateEvent(request, data, requestOptions.Options.Debug || requestOptions.Options.DebugResponse)
 	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse || requestOptions.Options.StoreResponse {
 		msg := fmt.Sprintf("[%s] Dumped SSL response for %s", requestOptions.TemplateID, input.MetaInput.Input)

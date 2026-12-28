@@ -2,6 +2,7 @@ package http
 
 import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
@@ -13,14 +14,16 @@ import (
 // values. Paths and Raw requests are supported as base input, so
 // it will automatically select between them based on the template.
 type requestGenerator struct {
-	currentIndex     int
-	currentPayloads  map[string]interface{}
-	okCurrentPayload bool
-	request          *Request
-	options          *protocols.ExecutorOptions
-	payloadIterator  *generators.Iterator
-	interactshURLs   []string
-	onceFlow         map[string]struct{}
+	currentIndex           int
+	currentPayloads        map[string]interface{}
+	okCurrentPayload       bool
+	request                *Request
+	options                *protocols.ExecutorOptions
+	payloadIterator        *generators.Iterator
+	interactshURLs         []string
+	onceFlow               map[string]struct{}
+	initialTemplateVars    map[string]interface{}
+	hasInitialTemplateVars bool
 }
 
 // LeaveDefaultPorts skips normalization of default standard ports
@@ -38,6 +41,33 @@ func (request *Request) newGenerator(disablePayloads bool) *requestGenerator {
 		generator.payloadIterator = request.generator.NewIterator()
 	}
 	return generator
+}
+
+// snapshotTemplateVars records the template-owned variable values present in
+// the template context when the HTTP block starts, so later requests in the
+// same block can tell unchanged block-entry snapshot values apart from real
+// overrides even after earlier responses update templateCtx.
+func (r *requestGenerator) snapshotTemplateVars(input *contextargs.MetaInput) {
+	if r == nil || r.hasInitialTemplateVars {
+		return
+	}
+	r.hasInitialTemplateVars = true
+	if r.options != nil {
+		r.initialTemplateVars = r.options.TemplateVariables(input)
+	}
+}
+
+func (r *requestGenerator) templateVariables(input *contextargs.MetaInput) map[string]interface{} {
+	if r == nil {
+		return nil
+	}
+	if r.hasInitialTemplateVars {
+		return r.initialTemplateVars
+	}
+	if r.options != nil {
+		return r.options.TemplateVariables(input)
+	}
+	return nil
 }
 
 // nextValue returns the next path or the next raw request depending on user input

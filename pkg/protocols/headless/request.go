@@ -47,31 +47,10 @@ func (request *Request) Type() templateTypes.ProtocolType {
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
-	if request.SelfContained {
-		url, err := extractBaseURLFromActions(request.Steps)
-		if err != nil {
-			return err
-		}
-		input = contextargs.NewWithInput(input.Context(), url)
+	input, templateCtxInput, vars, interactshURLs, err := request.prepareVariables(input, metadata)
+	if err != nil {
+		return err
 	}
-
-	vars := protocolutils.GenerateVariablesWithContextArgs(input, false)
-	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
-	scope := request.options.NewVariablesScope(vars)
-	// add templatecontext variables to varMap
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	}
-
-	scope.AddData(metadata)
-	request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
-	scope.AddData(optionVars, request.options.Constants)
-	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
-	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		vars = generators.MergeMaps(vars, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-	}
-	vars = generators.MergeMaps(vars, metadata, optionVars, variablesMap, request.options.Constants)
 
 	// check for operator matches by wrapping callback
 	gotmatches := false
@@ -83,7 +62,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	}
 	// verify if fuzz elaboration was requested
 	if len(request.Fuzzing) > 0 {
-		return request.executeFuzzingRule(input, vars, previous, wrappedCallback)
+		return request.executeFuzzingRule(input, templateCtxInput, vars, previous, wrappedCallback)
 	}
 	if request.generator != nil {
 		iterator := request.generator.NewIterator()
@@ -109,18 +88,47 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 				return errors.Wrap(err, "could not evaluate payload helper expressions")
 			}
 
-			if err := request.executeRequestWithPayloads(input, renderedValue.Values, previous, renderedValue.InteractURLs, wrappedCallback); err != nil {
+			if err := request.executeRequestWithPayloads(input, templateCtxInput, renderedValue.Values, previous, renderedValue.InteractURLs, wrappedCallback); err != nil {
 				return err
 			}
 		}
 	} else {
 		value := maps.Clone(vars)
-		if err := request.executeRequestWithPayloads(input, value, previous, interactshURLs, wrappedCallback); err != nil {
+		if err := request.executeRequestWithPayloads(input, templateCtxInput, value, previous, interactshURLs, wrappedCallback); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+func (request *Request) prepareVariables(input *contextargs.Context, metadata output.InternalEvent) (*contextargs.Context, *contextargs.MetaInput, map[string]interface{}, []string, error) {
+	templateCtxInput := input.MetaInput
+	if request.SelfContained {
+		url, err := extractBaseURLFromActions(request.Steps)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		input = contextargs.NewWithInput(input.Context(), url)
+	}
+
+	vars := protocolutils.GenerateVariablesWithContextArgs(input, false)
+	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
+	scope := request.options.NewVariablesScope(vars)
+	templateVars := request.options.TemplateVariables(templateCtxInput)
+	if request.options.HasTemplateCtx(templateCtxInput) {
+		request.options.AddTemplateCtxToVariablesScope(templateCtxInput, scope)
+	}
+
+	scope.AddDataIgnoringTemplate(metadata, templateVars)
+	scope.AddData(optionVars, request.options.Constants)
+	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
+	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
+	if request.options.HasTemplateCtx(templateCtxInput) {
+		vars = generators.MergeMaps(vars, request.options.GetTemplateCtx(templateCtxInput).GetAll())
+	}
+	vars = generators.MergeMaps(vars, metadata, optionVars, variablesMap, request.options.Constants)
+	return input, templateCtxInput, vars, interactshURLs, nil
 }
 
 // recordUnresolved counts a headless run skipped for unresolved variables as
@@ -145,7 +153,7 @@ func extractBaseURLFromActions(steps []*engine.Action) (string, error) {
 	return "", errors.New("no navigation action found")
 }
 
-func (request *Request) executeRequestWithPayloads(input *contextargs.Context, payloads map[string]interface{}, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
+func (request *Request) executeRequestWithPayloads(input *contextargs.Context, templateCtxInput *contextargs.MetaInput, payloads map[string]interface{}, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
 	pageTimeout := time.Duration(request.options.Options.PageTimeout) * time.Second
 	if _, err := url.Parse(input.MetaInput.Input); err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
@@ -268,36 +276,54 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 
 	outputEvent := request.responseToDSLMap(responseBody, header, statusCode, reqBuilder.String(), input.MetaInput.Input, navigatedURL, page.DumpHistory())
 	addHeadlessDurationFields(outputEvent, page.ActionDurations, runDuration)
+	return request.completeExecution(input, templateCtxInput, outputEvent, out, payloads, page.InteractshURLs, responseBody, callback)
+}
+
+func (request *Request) completeExecution(
+	input *contextargs.Context,
+	templateCtxInput *contextargs.MetaInput,
+	outputEvent output.InternalEvent,
+	out engine.ActionData,
+	payloads map[string]interface{},
+	interactshURLs []string,
+	responseBody string,
+	callback protocols.OutputEventCallback,
+) error {
 	// add response fields to template context and merge templatectx variables to output event
-	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-	}
+	request.options.AddTemplateVars(templateCtxInput, request.Type(), request.ID, outputEvent)
+	request.options.MergeTemplateCtxToEvent(templateCtxInput, outputEvent, payloads)
 
 	warnReservedKeys(request.options.TemplateID, "action output", mergeEventVariables(outputEvent, out))
 	warnReservedKeys(request.options.TemplateID, "payload", mergeEventVariables(outputEvent, payloads))
 
-	var event *output.InternalWrappedEvent
-	if len(page.InteractshURLs) == 0 {
-		event = eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
-		callback(event)
-	} else if request.options.Interactsh != nil {
-		event = &output.InternalWrappedEvent{InternalEvent: outputEvent}
-		request.options.RegisterInteractshRequest(page.InteractshURLs, &interactsh.RequestData{
+	if request.options.Interactsh != nil && len(interactshURLs) > 0 {
+		request.options.Interactsh.MakePlaceholders(interactshURLs, outputEvent)
+	}
+
+	hasInteractMatchers := interactsh.HasMatchers(request.CompiledOperators)
+	event := eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
+	if len(interactshURLs) > 0 && hasInteractMatchers {
+		event.UsesInteractsh = true
+	}
+
+	dumpResponse(event, request.options, responseBody, input.MetaInput.Input)
+	callback(event)
+
+	matched := event.HasOperatorResult()
+	if len(interactshURLs) > 0 && hasInteractMatchers && request.options.Interactsh != nil {
+		requestData := &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
 			Event:          event,
 			Operators:      request.CompiledOperators,
 			MatchFunc:      request.Match,
 			ExtractFunc:    request.Extract,
-		})
-	}
-	if len(page.InteractshURLs) > 0 {
-		event.UsesInteractsh = true
+		}
+		request.options.RegisterInteractshRequest(interactshURLs, requestData)
+		matched = matched || request.options.Interactsh.AlreadyMatched(requestData)
 	}
 
-	dumpResponse(event, request.options, responseBody, input.MetaInput.Input)
 	shouldStopAtFirstMatch := request.StopAtFirstMatch || request.options.StopAtFirstMatch || request.options.Options.StopAtFirstMatch
-	if shouldStopAtFirstMatch && event.HasOperatorResult() {
+	if shouldStopAtFirstMatch && matched {
 		return types.ErrNoMoreRequests
 	}
 	return nil
@@ -376,7 +402,7 @@ func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.
 }
 
 // executeFuzzingRule executes a fuzzing rule in the template request
-func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads map[string]interface{}, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+func (request *Request) executeFuzzingRule(input *contextargs.Context, templateCtxInput *contextargs.MetaInput, payloads map[string]interface{}, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	// check for operator matches by wrapping callback
 	gotmatches := false
 	fuzzRequestCallback := func(gr fuzz.GeneratedRequest) bool {
@@ -387,7 +413,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 		newInput.MetaInput.Input = gr.Request.String()
 
 		values := valuesForFuzzedRequest(gr.DynamicValues, newInput)
-		if err := request.executeRequestWithPayloads(newInput, values, previous, gr.InteractURLs, callback); err != nil {
+		if err := request.executeRequestWithPayloads(newInput, templateCtxInput, values, previous, gr.InteractURLs, callback); err != nil {
 			return false
 		}
 

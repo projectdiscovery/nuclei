@@ -608,3 +608,47 @@ func TestJavaScriptEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
 		})
 	}
 }
+
+func TestJavascriptMultiPortEvaluatesTemplateVariablesPerPort(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-multiport-vars"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.Flow = "javascript();"
+
+	templateVars := variables.Variable{
+		LazyEval:                  true,
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+	}
+	templateVars.Set("endpoint", "{{Host}}:{{Port}}")
+	executorOptions.Variables = templateVars
+
+	request := &javascript.Request{
+		ID: "javascript-multiport-vars",
+		Args: map[string]interface{}{
+			"Port":         "8080,8443",
+			"endpoint_arg": "{{endpoint}}",
+		},
+		Code: `template["endpoint_arg"];`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	target := contextargs.NewWithInput(context.Background(), "example.com")
+	ctx := executorOptions.GetTemplateCtx(target.MetaInput)
+	stale := map[string]interface{}{"endpoint": "{{Host}}:{{Port}}"}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+
+	var seen []string
+	err := request.ExecuteWithResults(target, output.InternalEvent(ctx.GetAll()), nil, func(event *output.InternalWrappedEvent) {
+		if event != nil {
+			seen = append(seen, fmt.Sprint(event.InternalEvent["response"]))
+		}
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"example.com:8080", "example.com:8443"}, seen, "every port must evaluate template variables instead of falling back to the block snapshot")
+}

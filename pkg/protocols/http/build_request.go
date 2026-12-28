@@ -262,8 +262,7 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 
 	scope := r.options.NewVariablesScope()
 	r.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	scope.AddData(dynamicValues)
-	r.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddDataIgnoringTemplate(dynamicValues, r.templateVariables(input.MetaInput))
 	scope.AddData(defaultReqVars, optionVars, r.options.Constants)
 	evaluation := r.options.Variables.EvaluateWithInteractshScope(scope, r.options.Interactsh)
 
@@ -543,8 +542,7 @@ func (r *requestGenerator) selfContainedValues(input *contextargs.Context, paylo
 	// adds all variables from `variables` section in template
 	scope := r.request.options.NewVariablesScope(optionValues)
 	r.request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	scope.AddData(dynamicValues)
-	r.request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddDataIgnoringTemplate(dynamicValues, r.templateVariables(input.MetaInput))
 	scope.AddData(payloads, r.options.Constants, fixed)
 	evaluation := r.request.options.Variables.EvaluateWithInteractshScope(scope, r.request.options.Interactsh)
 
@@ -684,7 +682,7 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 			rawRequestData.Headers["Content-Length"] = strconv.Itoa(len(rawRequestData.Data))
 		}
 
-		unsafeReq := &generatedRequest{rawRequest: rawRequestData, meta: generatorValues, original: r.request, interactshURLs: r.interactshURLs}
+		unsafeReq := &generatedRequest{rawRequest: rawRequestData, meta: generatorValues, original: r.request, dynamicValues: finalVars, interactshURLs: r.interactshURLs}
 
 		if len(annotationOverrides.interactshURLs) > 0 {
 			unsafeReq.interactshURLs = append(unsafeReq.interactshURLs, annotationOverrides.interactshURLs...)

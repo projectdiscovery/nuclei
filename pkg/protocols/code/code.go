@@ -430,18 +430,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, data)
 
 	// add variables from template context before matching/extraction
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		templateCtx := request.options.GetTemplateCtx(input.MetaInput)
-		templateVars := templateCtx.GetTemplateVariables()
-		for k, v := range templateCtx.GetAll() {
-			if _, isTemplateVar := templateVars[k]; isTemplateVar {
-				if _, evaluated := data[k]; evaluated {
-					continue
-				}
-			}
-			data[k] = v
-		}
-	}
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, data, nil)
 
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)

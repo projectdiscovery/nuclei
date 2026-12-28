@@ -357,6 +357,41 @@ func (e *ExecutorOptions) AddTemplateCtxToVariablesScope(input *contextargs.Meta
 	scope.AddTemplate(templateCtx.GetTemplateVariables())
 }
 
+// TemplateVariables returns a snapshot of the template-owned variable values
+// stored in the template context for input, or nil when no template context
+// exists.
+func (e *ExecutorOptions) TemplateVariables(input *contextargs.MetaInput) map[string]interface{} {
+	if input == nil || !e.HasTemplateCtx(input) {
+		return nil
+	}
+
+	return e.GetTemplateCtx(input).GetTemplateVariables()
+}
+
+// MergeTemplateCtxToEvent merges template context values into event without
+// letting stale template-owned entries overwrite fields already present on
+// event or values evaluated for the current request.
+func (e *ExecutorOptions) MergeTemplateCtxToEvent(input *contextargs.MetaInput, event, evaluated map[string]interface{}) {
+	if e == nil || input == nil || event == nil || !e.HasTemplateCtx(input) {
+		return
+	}
+
+	templateCtx := e.GetTemplateCtx(input)
+	templateVars := templateCtx.GetTemplateVariables()
+	for k, v := range templateCtx.GetAll() {
+		if _, isTemplateVar := templateVars[k]; isTemplateVar {
+			if _, exists := event[k]; exists {
+				continue
+			}
+			if val, ok := evaluated[k]; ok {
+				event[k] = val
+				continue
+			}
+		}
+		event[k] = v
+	}
+}
+
 // AddTemplateVariablesToVariablesScope marks template variable values in the
 // scope again after request data was added, unless the scope already holds a
 // different data value for the same key.

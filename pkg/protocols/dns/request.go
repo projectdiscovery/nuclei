@@ -247,18 +247,7 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 	maps.Copy(outputEvent, previous)
 	maps.Copy(outputEvent, vars)
 	// add variables from template context before matching/extraction
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		templateCtx := request.options.GetTemplateCtx(input.MetaInput)
-		templateVars := templateCtx.GetTemplateVariables()
-		for k, v := range templateCtx.GetAll() {
-			if _, isTemplateVar := templateVars[k]; isTemplateVar {
-				if _, evaluated := vars[k]; evaluated {
-					continue
-				}
-			}
-			outputEvent[k] = v
-		}
-	}
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, outputEvent, vars)
 	event := eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
 
 	dumpResponse(event, request, request.options, response.String(), question)

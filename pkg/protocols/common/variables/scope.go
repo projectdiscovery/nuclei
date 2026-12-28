@@ -90,6 +90,23 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 	return s
 }
 
+// AddDataIgnoringTemplate adds terminal data values to the scope, skipping keys
+// whose value still matches the template-owned snapshot in templateValues.
+func (s *Scope) AddDataIgnoringTemplate(values, templateValues map[string]interface{}) *Scope {
+	if s == nil {
+		return s
+	}
+
+	for key, value := range values {
+		if templateValue, ok := templateValues[key]; ok && reflect.DeepEqual(value, templateValue) {
+			continue
+		}
+		s.AddDataValue(key, value)
+	}
+
+	return s
+}
+
 // MarkTemplateIfUnchanged marks keys from values as template-owned unless the
 // scope already holds a different data value for the same key (for example, an
 // iterate-all expansion or runtime override in dynamicValues).

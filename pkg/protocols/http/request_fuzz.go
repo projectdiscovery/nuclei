@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -58,6 +59,8 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		return errors.New("empty input provided for fuzzing")
 	}
 
+	initialTemplateVars := request.options.TemplateVariables(input.MetaInput)
+
 	// ==== fuzzing when full HTTP request is provided =====
 
 	if input.MetaInput.ReqResp != nil {
@@ -68,7 +71,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		request.addHeadersToRequest(baseRequest)
 		input.MetaInput.Input = baseRequest.String()
 		// execute with one value first to checks its applicability
-		err = request.executeAllFuzzingRules(input, previous, baseRequest, callback)
+		err = request.executeAllFuzzingRules(input, previous, initialTemplateVars, baseRequest, callback)
 		if err != nil {
 			// in case of any error, return it
 			if fuzz.IsErrRuleNotApplicable(err) {
@@ -106,7 +109,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 	request.addHeadersToRequest(baseRequest)
 
 	// execute with one value first to checks its applicability
-	err = request.executeAllFuzzingRules(inputx, previous, baseRequest, callback)
+	err = request.executeAllFuzzingRules(inputx, previous, initialTemplateVars, baseRequest, callback)
 	if err != nil {
 		// in case of any error, return it
 		if fuzz.IsErrRuleNotApplicable(err) {
@@ -129,10 +132,24 @@ func (request *Request) addHeadersToRequest(baseRequest *retryablehttp.Request) 
 	}
 }
 
+func omitUnchangedTemplateValues(values, templateVars map[string]interface{}) map[string]interface{} {
+	if len(values) == 0 || len(templateVars) == 0 {
+		return values
+	}
+	filtered := make(map[string]interface{}, len(values))
+	for key, value := range values {
+		if templateValue, ok := templateVars[key]; ok && reflect.DeepEqual(value, templateValue) {
+			continue
+		}
+		filtered[key] = value
+	}
+	return filtered
+}
+
 // executeAllFuzzingRules executes all fuzzing rules defined in template for a given base request
-func (request *Request) executeAllFuzzingRules(input *contextargs.Context, values map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
+func (request *Request) executeAllFuzzingRules(input *contextargs.Context, values, templateVars map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
 	applicable := false
-	values = generators.MergeMaps(request.filterDataMap(input), values)
+	values = generators.MergeMaps(request.filterDataMap(input), omitUnchangedTemplateValues(values, templateVars))
 	for _, rule := range request.Fuzzing {
 		select {
 		case <-input.Context().Done():

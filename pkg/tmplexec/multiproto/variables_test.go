@@ -168,7 +168,7 @@ http:
     matchers:
       - type: dsl
         dsl:
-          - 'expected_host_1 == expected_host && status_code_2 == 200'
+          - 'expected_host_1 == expected_host && !contains(expected_host_1, "{{") && status_code_2 == 200'
   - method: GET
     path:
       - "{{BaseURL}}/three"
@@ -192,4 +192,89 @@ func TestMultiProtoReqConditionKeepsNumberedTemplateVariableHistory(t *testing.T
 	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
 	require.NoError(t, err)
 	require.True(t, matched, "numbered history (expected_host_1) must receive evaluated template variable")
+}
+
+const multiProtoExtractedVarInSameBlockTemplate = `id: multiproto-extracted-var-same-block
+info:
+  name: multiproto-extracted-var-same-block
+  author: test
+  severity: info
+
+variables:
+  auth: "Bearer {{token}}"
+
+http:
+  - raw:
+      - |
+        GET /login HTTP/1.1
+        Host: {{Hostname}}
+
+      - |
+        GET /secret HTTP/1.1
+        Host: {{Hostname}}
+        Authorization: {{auth}}
+
+    extractors:
+      - type: regex
+        name: token
+        part: body
+        internal: true
+        group: 1
+        regex:
+          - "token=([a-z0-9]+)"
+    matchers:
+      - type: word
+        words:
+          - "authorized"
+  - method: GET
+    path:
+      - "{{BaseURL}}/done"
+`
+
+//nolint:paralleltest // uses package-level executerOpts initialized in TestMain
+func TestMultiProtoHTTPUsesExtractedTokenInTemplateVariable(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		gotAuth  string
+		gotPaths []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotPaths = append(gotPaths, r.URL.Path)
+		if r.URL.Path == "/secret" {
+			gotAuth = r.Header.Get("Authorization")
+		}
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/login":
+			_, _ = fmt.Fprint(w, "token=abc123")
+		case "/secret":
+			if r.Header.Get("Authorization") == "Bearer abc123" {
+				_, _ = fmt.Fprint(w, "authorized")
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			_, _ = fmt.Fprint(w, "ok")
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	templatePath := filepath.Join(t.TempDir(), "multiproto-extracted-var.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(multiProtoExtractedVarInSameBlockTemplate), 0o600))
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "Bearer abc123", gotAuth, "second request must evaluate template variable using extracted token")
+	require.Equal(t, []string{"/login", "/secret", "/done"}, gotPaths)
 }

@@ -999,6 +999,51 @@ func TestMakeSelfContainedRawRequestEvaluatesTemplateVariablesWithTemplateCtx(t 
 	require.Equal(t, got.interactshURLs[0], got.request.Header.Get("X-Callback"))
 }
 
+func TestMakeUnsafeRawRequestSetsDynamicValues(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "http-unsafe-dynamic-values",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "http-unsafe-dynamic-values"},
+	})
+	executerOpts.Flow = "http();"
+
+	templateVars := variables.Variable{
+		LazyEval:                  true,
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+	}
+	templateVars.Set("expected_host", "{{Host}}")
+	executerOpts.Variables = templateVars
+
+	request := &Request{
+		ID:     "http-unsafe-dynamic-values",
+		Unsafe: true,
+		Raw: []string{
+			"GET / HTTP/1.1\r\nHost: {{Hostname}}\r\nX-Expected: {{expected_host}}\r\n\r\n",
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "http://127.0.0.1:8080")
+	ctx := executerOpts.GetTemplateCtx(input.MetaInput)
+	stale := map[string]interface{}{"expected_host": "{{Host}}"}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+
+	generator := request.newGenerator(false)
+	generator.snapshotTemplateVars(input.MetaInput)
+	inputData, payloads, ok := generator.nextValue()
+	require.True(t, ok)
+
+	got, err := generator.Make(context.Background(), input, inputData, payloads, ctx.GetAll())
+	require.NoError(t, err)
+	require.NotNil(t, got.rawRequest)
+	require.Equal(t, "127.0.0.1", got.dynamicValues["expected_host"], "unsafe raw request must carry evaluated dynamicValues for matchers")
+}
+
 // fillRequest picks a User-Agent for a template that sets none, and marks the
 // request with the value it picked, which is what keeps the pick out of the
 // shared request key. A template that sets its own keeps it, and no pick is

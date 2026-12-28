@@ -7,12 +7,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 )
@@ -165,4 +169,165 @@ http:
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, []string{"/alpha", "/beta"}, paths, "file-loaded variable lines must stay data across protocol steps")
+}
+
+const flowFuzzTemplateVarsTemplate = `id: flow-fuzz-template-vars
+info:
+  name: flow-fuzz-template-vars
+  author: test
+  severity: info
+
+variables:
+  oast: "{{interactsh-url}}"
+  expected_host: "{{Host}}"
+  fname: "{{rand_text_alpha(8)}}"
+
+flow: |
+  http(1) && http(2);
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/seed"
+    headers:
+      X-Name: "{{fname}}"
+    extractors:
+      - type: regex
+        name: token
+        part: body
+        internal: true
+        regex:
+          - "token=([a-z0-9]+)"
+        group: 1
+    matchers:
+      - type: status
+        status:
+          - 200
+  - method: GET
+    fuzzing:
+      - part: query
+        type: replace
+        mode: single
+        fuzz:
+          - "{{oast}}|{{expected_host}}|{{fname}}|{{token}}"
+    matchers:
+      - type: word
+        words:
+          - "fuzzed-ok"
+`
+
+//nolint:paralleltest // setup() fills a package-level executerOpts
+func TestFlowHTTPFuzzingEvaluatesTemplateVariables(t *testing.T) {
+	setup()
+
+	var (
+		mu         sync.Mutex
+		seedName   string
+		fuzzedVals []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if r.URL.Path == "/seed" {
+			seedName = r.Header.Get("X-Name")
+		} else {
+			fuzzedVals = append(fuzzedVals, r.URL.Query().Get("q"))
+		}
+		mu.Unlock()
+
+		if r.URL.Path == "/seed" {
+			_, _ = fmt.Fprint(w, "token=abc123")
+			return
+		}
+		_, _ = fmt.Fprint(w, "fuzzed-ok")
+	}))
+	t.Cleanup(server.Close)
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           executerOpts.Options.InteractionsCacheSize,
+		Eviction:            time.Duration(executerOpts.Options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(executerOpts.Options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(executerOpts.Options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+
+	prevInteractsh := executerOpts.Interactsh
+	executerOpts.Interactsh = client
+	t.Cleanup(func() { executerOpts.Interactsh = prevInteractsh })
+
+	templatePath := filepath.Join(t.TempDir(), "flow-fuzz-vars.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(flowFuzzTemplateVarsTemplate), 0o600))
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL+"/?q=init")
+	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, seedName, 8)
+	require.Len(t, fuzzedVals, 1)
+	parts := strings.Split(fuzzedVals[0], "|")
+	require.Len(t, parts, 4)
+	require.Contains(t, parts[0], "oast.test")
+	require.NotContains(t, parts[0], "{{")
+	require.Equal(t, "127.0.0.1", parts[1])
+	require.Equal(t, seedName, parts[2], "random variable must stay equal between http(1) and fuzzing http(2)")
+	require.Equal(t, "abc123", parts[3], "extracted runtime token must reach fuzzing rule")
+}
+
+const flowUnsafeRawMatcherTemplate = `id: flow-unsafe-raw-matcher
+info:
+  name: flow-unsafe-raw-matcher
+  author: test
+  severity: info
+
+variables:
+  expected_host: "{{Host}}"
+
+flow: |
+  http(1);
+
+http:
+  - raw:
+      - |+
+        GET /check HTTP/1.1
+        Host: {{Hostname}}
+        Connection: close
+
+    unsafe: true
+    matchers:
+      - type: dsl
+        dsl:
+          - 'contains(body, expected_host) && !contains(expected_host, "{{")'
+`
+
+//nolint:paralleltest // setup() fills a package-level executerOpts
+func TestFlowUnsafeRawRequestMatcherSeesEvaluatedTemplateVariable(t *testing.T) {
+	setup()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "host="+r.Host)
+	}))
+	t.Cleanup(server.Close)
+
+	templatePath := filepath.Join(t.TempDir(), "flow-unsafe-raw.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(flowUnsafeRawMatcherTemplate), 0o600))
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+	require.True(t, matched, "unsafe raw request matcher must see evaluated template variable instead of stale context")
 }

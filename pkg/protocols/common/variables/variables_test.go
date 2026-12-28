@@ -708,3 +708,32 @@ overridden: "{{BaseURL}}/default"
 	require.Equal(t, "https://example.com/admin", got["target_url"], "unchanged template variable must re-evaluate with expanded value")
 	require.Equal(t, "https://override.example/custom", got["overridden"], "overridden value must stay data")
 }
+
+func TestScopeAddDataIgnoringTemplate(t *testing.T) {
+	templateVars := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+auth: "Bearer {{token}}"
+paths:
+  - "/admin"
+  - "/login"
+`), &templateVars))
+
+	initial := templateVars.EvaluateScope(NewScope()).TemplateValues
+	// Simulate templateCtx being updated after request 1 while dynamicValues still
+	// carries the block-entry snapshot for auth alongside newly extracted token.
+	scope := NewScope().
+		AddData(map[string]interface{}{"token": "abc123"}).
+		AddTemplate(map[string]interface{}{
+			"auth":  "Bearer abc123",
+			"paths": initial["paths"],
+		}).
+		AddDataIgnoringTemplate(map[string]interface{}{
+			"auth":  initial["auth"],
+			"paths": "/admin",
+			"token": "abc123",
+		}, initial)
+
+	got := templateVars.EvaluateScope(scope).Values
+	require.Equal(t, "Bearer abc123", got["auth"], "stale block-entry template value must not shadow re-evaluation")
+	require.Equal(t, "/admin", got["paths"], "changed slice expansion must stay data")
+}

@@ -321,16 +321,18 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 		return errkit.New("refusing to execute unverified javascript template; sign it (-sign) or run a verified template")
 	}
 
+	initialTemplateVars := request.options.TemplateVariables(target.MetaInput)
+
 	// Get default port(s) if specified in template
 	ports := request.getPorts()
 	if len(ports) == 0 {
-		return request.executeWithResults("", target, dynamicValues, previous, callback)
+		return request.executeWithResults("", target, dynamicValues, initialTemplateVars, previous, callback)
 	}
 
 	var errs []error
 
 	for _, port := range ports {
-		err := request.executeWithResults(port, target, dynamicValues, previous, callback)
+		err := request.executeWithResults(port, target, dynamicValues, initialTemplateVars, previous, callback)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -432,7 +434,7 @@ func targetHasScheme(input string) bool {
 }
 
 // executeWithResults executes the request
-func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues output.InternalEvent, initialTemplateVars map[string]interface{}, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	input := target.Clone()
 	targetIsURL := targetHasScheme(input.MetaInput.Input)
 	// use network port updates input with new port requested in template file
@@ -476,8 +478,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(optionVars)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	scope.AddData(dynamicValues)
-	request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddDataIgnoringTemplate(dynamicValues, initialTemplateVars)
 	scope.AddData(requestVars, hostnameVariables, request.options.Constants)
 
 	var interactshURLs []string

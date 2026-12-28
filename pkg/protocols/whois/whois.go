@@ -233,22 +233,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, data)
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		templateCtx := request.options.GetTemplateCtx(input.MetaInput)
-		templateVars := templateCtx.GetTemplateVariables()
-		for k, v := range templateCtx.GetAll() {
-			if _, isTemplateVar := templateVars[k]; isTemplateVar {
-				if _, exists := data[k]; exists {
-					continue
-				}
-				if evaluated, ok := variables[k]; ok {
-					data[k] = evaluated
-					continue
-				}
-			}
-			data[k] = v
-		}
-	}
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, data, variables)
 
 	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
 	if request.options.Options.Debug || request.options.Options.DebugResponse {
