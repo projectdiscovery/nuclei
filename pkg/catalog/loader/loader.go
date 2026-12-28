@@ -400,8 +400,14 @@ func init() {
 // IDs, protocols). Advanced IncludeConditions filtering is handled separately
 // by tagFilter.
 func (store *Store) buildIndexFilter() *index.Filter {
-	includeTemplates, _ := store.config.Catalog.GetTemplatesPath(store.config.IncludeTemplates)
-	excludeTemplates, _ := store.config.Catalog.GetTemplatesPath(store.config.ExcludeTemplates)
+	// A path that cannot be resolved names something the user asked for and will
+	// not get: -include-templates would run the normal selection instead of the
+	// explicit set, and -exclude-templates would leave the template it names in
+	// the scan. Say so, as every other GetTemplatesPath call in this file does.
+	includeTemplates, includeErrs := store.config.Catalog.GetTemplatesPath(store.config.IncludeTemplates)
+	store.logErroredTemplates(includeErrs)
+	excludeTemplates, excludeErrs := store.config.Catalog.GetTemplatesPath(store.config.ExcludeTemplates)
+	store.logErroredTemplates(excludeErrs)
 
 	return &index.Filter{
 		Authors:              normalizeFilterValues(store.config.Authors),
