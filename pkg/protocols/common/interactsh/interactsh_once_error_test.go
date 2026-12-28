@@ -35,9 +35,32 @@ func TestURLReportsTheInitializationErrorToEveryCaller(t *testing.T) {
 	wg.Wait()
 	close(errs)
 
+	// the cause the client kept is what every caller has to be told
+	cause := client.initErr
+	require.Error(t, cause)
+	require.NotEqual(t, ErrInteractshClientNotInitialized.Error(), cause.Error(),
+		"the kept error is the initialization failure, not the bare sentinel")
+
 	for urlErr := range errs {
 		require.Error(t, urlErr)
 		require.NotEqual(t, ErrInteractshClientNotInitialized.Error(), urlErr.Error(),
 			"every caller has to be told why the client could not be created, not just the one that ran the initialization")
+		require.Contains(t, urlErr.Error(), "127.0.0.1:1",
+			"the caller is told the address the initialization failed on, not just the sentinel")
+	}
+}
+
+// TestURLKeepsTheSentinelWhenInteractshIsDisabled covers the one case where the
+// kept error is the sentinel itself: with interactsh switched off there is no
+// initialization to fail, so a caller is told the sentinel unchanged, as it was
+// before the cause was kept on the client.
+func TestURLKeepsTheSentinelWhenInteractshIsDisabled(t *testing.T) {
+	client, err := New(&Options{NoInteractsh: true})
+	require.NoError(t, err)
+
+	for i := 0; i < 3; i++ {
+		_, urlErr := client.URL()
+		require.Equal(t, ErrInteractshClientNotInitialized.Error(), urlErr.Error(),
+			"call %d reports the sentinel itself", i+1)
 	}
 }

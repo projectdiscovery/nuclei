@@ -488,6 +488,12 @@ func (c *Client) URL() (string, error) {
 		c.initErr = c.poll()
 	})
 	if c.initErr != nil {
+		// interactsh is switched off: poll reports the sentinel itself, and a
+		// caller asking for a URL is told exactly that rather than a wrapper
+		// around the sentinel, which carries no cause of its own.
+		if c.initErr == ErrInteractshClientNotInitialized {
+			return "", ErrInteractshClientNotInitialized
+		}
 		return "", errkit.Wrap(ErrInteractshClientNotInitialized, c.initErr.Error())
 	}
 
