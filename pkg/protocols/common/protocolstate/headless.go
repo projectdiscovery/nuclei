@@ -202,6 +202,41 @@ func IsHostAllowed(executionId string, targetUrl string) bool {
 	return ok
 }
 
+// IsHostnameAllowed checks a host name against the scan's host name rules and
+// its excluded targets, without resolving it. A name the scan was told to avoid
+// is refused whatever a dialer resolves it to, and a name the embedder's dialer
+// can resolve still passes when the scan only restricts addresses: the addresses
+// are checked separately.
+func IsHostnameAllowed(executionId string, hostname string) bool {
+	dialers, ok := dialers.Get(executionId)
+	if !ok || dialers == nil {
+		return true
+	}
+
+	dialers.Lock()
+	np := dialers.NetworkPolicy
+	excludedTargets := append([]string(nil), dialers.ExcludeTargets...)
+	dialers.Unlock()
+	if np == nil {
+		// no policy present: deny rather than allow.
+		return false
+	}
+
+	canonHost := CanonicalizeHost(strings.TrimSpace(hostname))
+	if canonHost == "" || isExcludedTarget(excludedTargets, hostname, canonHost) {
+		return false
+	}
+	if _, err := netip.ParseAddr(canonHost); err == nil {
+		// an address is checked by IsHostAllowed, not here
+		return true
+	}
+	lookupHost, ok := validatePolicyHost(np, canonHost)
+	if !ok || isExcludedTarget(excludedTargets, lookupHost) {
+		return false
+	}
+	return true
+}
+
 func isExcludedTarget(excludedTargets []string, vals ...string) bool {
 	for _, excluded := range excludedTargets {
 		if ex := CanonicalizeHost(strings.TrimSpace(excluded)); ex != "" {

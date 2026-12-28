@@ -31,7 +31,7 @@ export function ListDir(path: string, itemType: string): string[] | null {
 
 /**
  * ReadFile reads file contents within permitted paths
- * and returns content as byte array
+ * and returns content as a Uint8Array
  * @example
  * ```javascript
  * const fs = require('nuclei/fs');

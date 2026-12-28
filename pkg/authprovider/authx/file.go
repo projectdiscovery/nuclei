@@ -3,6 +3,7 @@ package authx
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -84,12 +85,32 @@ func (s *Secret) GetStrategy() AuthStrategy {
 	return nil
 }
 
+// domainHost returns the host part of a declared domain, which is either a
+// bare host or a host with a port.
+func domainHost(domain string) string {
+	domain = strings.TrimSpace(domain)
+	if host, _, err := net.SplitHostPort(domain); err == nil {
+		domain = host
+	}
+	// The same normalisation the provider keys a domain by: a root dot and the
+	// brackets around an IPv6 literal are not part of the host.
+	return strings.Trim(strings.TrimSuffix(domain, "."), "[]")
+}
+
 func (s *Secret) Validate() error {
 	if !stringsutil.EqualFoldAny(s.Type, SupportedAuthTypes()...) {
 		return fmt.Errorf("invalid type: %s", s.Type)
 	}
 	if len(s.Domains) == 0 && len(s.DomainsRegex) == 0 {
 		return fmt.Errorf("domains or domains-regex cannot be empty")
+	}
+	// A domain has to name a host. A bare port such as ":80" passes the check
+	// above and then registers nothing, so the secret is never fetched and its
+	// fetch error is lost.
+	for _, domain := range s.Domains {
+		if strings.TrimSpace(domainHost(domain)) == "" {
+			return fmt.Errorf("invalid domain: %s (no host)", domain)
+		}
 	}
 	if len(s.DomainsRegex) > 0 {
 		for _, domain := range s.DomainsRegex {

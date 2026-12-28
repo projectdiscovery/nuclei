@@ -122,7 +122,7 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 		}
 		return &filters.CreateIssueResponse{
 			IssueID:  strconv.FormatInt(createdIssue.Index, 10),
-			IssueURL: createdIssue.URL,
+			IssueURL: createdIssue.HTMLURL,
 		}, nil
 	}
 
@@ -132,9 +132,18 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	if err != nil {
 		return nil, err
 	}
+	if issue.State == gitea.StateClosed {
+		reopen := gitea.StateOpen
+		_, _, err = i.client.EditIssue(i.options.ProjectOwner, i.options.ProjectName, issue.Index, gitea.EditIssueOption{
+			State: &reopen,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error reopening issue %d: %w", issue.Index, err)
+		}
+	}
 	return &filters.CreateIssueResponse{
 		IssueID:  strconv.FormatInt(issue.Index, 10),
-		IssueURL: issue.URL,
+		IssueURL: issue.HTMLURL,
 	}, nil
 }
 
@@ -156,7 +165,8 @@ func (i *Integration) ShouldFilter(event *output.ResultEvent) bool {
 	return true
 }
 
-// findIssueByTitle searches every linked issue page for an exact title match.
+// findIssueByTitle searches every linked issue page for an exact title match. An
+// open issue is preferred, so that a closed copy of it is not reopened.
 func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 	// Fetch issues in pages to ensure older issues are also checked for duplicates.
 	pageSize := i.options.DuplicateIssuePageSize
@@ -166,16 +176,20 @@ func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 	maxPages := i.options.DuplicateIssueMaxPages
 
 	opts := gitea.ListIssueOption{
-		State: "all",
+		// Without a type Gitea lists pull requests too, and a merged one cannot
+		// be reopened.
+		Type:  gitea.IssueTypeIssue,
+		State: gitea.StateAll,
 		ListOptions: gitea.ListOptions{
 			Page:     1,
 			PageSize: pageSize,
 		},
 	}
 
+	var closedIssue *gitea.Issue
 	for {
 		if maxPages > 0 && opts.Page > maxPages {
-			return nil, nil
+			return closedIssue, nil
 		}
 
 		issueList, response, err := i.client.ListRepoIssues(i.options.ProjectOwner, i.options.ProjectName, opts)
@@ -184,14 +198,20 @@ func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 		}
 
 		for _, issue := range issueList {
-			if issue.Title == title {
+			if issue.Title != title {
+				continue
+			}
+			if issue.State != gitea.StateClosed {
 				return issue, nil
+			}
+			if closedIssue == nil {
+				closedIssue = issue
 			}
 		}
 
 		if response == nil || response.NextPage == 0 {
 			// Gitea's Link header indicates there is no next page.
-			return nil, nil
+			return closedIssue, nil
 		}
 		if response.NextPage <= opts.Page {
 			return nil, fmt.Errorf("gitea returned a non-advancing issue page: current page %d, next page %d", opts.Page, response.NextPage)
@@ -200,29 +220,25 @@ func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 	}
 }
 
+// labelPageSize is the most items Gitea returns in one page by default.
+const labelPageSize = 50
+
+// getLabelIDsByNames returns the IDs of the labels, creating the ones the
+// repository does not have.
 func (i *Integration) getLabelIDsByNames(labels []string) ([]int64, error) {
+	if len(labels) == 0 {
+		return nil, nil
+	}
 
-	var ids []int64
-
-	existingLabels, _, err := i.client.ListRepoLabels(i.options.ProjectOwner, i.options.ProjectName, gitea.ListLabelsOptions{
-		ListOptions: gitea.ListOptions{Page: -1},
-	})
+	labelIDs, err := i.findLabelIDs(labels)
 	if err != nil {
 		return nil, err
 	}
 
-	getLabel := func(name string) int64 {
-		for _, existingLabel := range existingLabels {
-			if existingLabel.Name == name {
-				return existingLabel.ID
-			}
-		}
-		return -1
-	}
-
+	ids := make([]int64, 0, len(labels))
 	for _, label := range labels {
-		labelID := getLabel(label)
-		if labelID == -1 {
+		labelID, ok := labelIDs[label]
+		if !ok {
 			newLabel, _, err := i.client.CreateLabel(i.options.ProjectOwner, i.options.ProjectName, gitea.CreateLabelOption{
 				Name:        label,
 				Color:       `#00aabb`,
@@ -231,14 +247,49 @@ func (i *Integration) getLabelIDsByNames(labels []string) ([]int64, error) {
 			if err != nil {
 				return nil, err
 			}
-
-			ids = append(ids, newLabel.ID)
-		} else {
-			ids = append(ids, labelID)
+			labelID = newLabel.ID
+			labelIDs[label] = labelID
 		}
+		ids = append(ids, labelID)
 	}
 
 	return ids, nil
+}
+
+// findLabelIDs looks the names up in the labels of the repository, and leaves
+// out the ones it does not find. It reads page by page because Gitea 1.26 and
+// later answer a request for all labels (page 0) with the first page only.
+func (i *Integration) findLabelIDs(names []string) (map[string]int64, error) {
+	missing := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		missing[name] = struct{}{}
+	}
+
+	found := make(map[string]int64, len(names))
+	seen := make(map[int64]struct{})
+	for page := 1; len(missing) > 0; page++ {
+		pageLabels, _, err := i.client.ListRepoLabels(i.options.ProjectOwner, i.options.ProjectName, gitea.ListLabelsOptions{
+			ListOptions: gitea.ListOptions{Page: page, PageSize: labelPageSize},
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		// The server may cap the page size below the requested one, so a short
+		// page is not the end. A page without any new label is.
+		seenBefore := len(seen)
+		for _, label := range pageLabels {
+			seen[label.ID] = struct{}{}
+			if _, ok := missing[label.Name]; ok {
+				found[label.Name] = label.ID
+				delete(missing, label.Name)
+			}
+		}
+		if len(seen) == seenBefore {
+			break
+		}
+	}
+	return found, nil
 }
 
 func (i *Integration) Name() string {
