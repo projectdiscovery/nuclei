@@ -653,6 +653,9 @@ type JSONLogRequest struct {
 	ResponseBytes *int       `json:"response_bytes,omitempty"`
 	DurationMs    *int64     `json:"duration_ms,omitempty"`
 	SentAt        *time.Time `json:"sent_at,omitempty"`
+	FinalURL      string     `json:"final_url,omitempty"`
+	FinalMethod   string     `json:"final_method,omitempty"`
+	ServedFrom    string     `json:"served_from,omitempty"`
 }
 
 // RequestDetail is what a protocol knows about one sent request beyond its URL
@@ -664,8 +667,19 @@ type RequestDetail struct {
 	// ResponseBytes is the size of the response body as read (decompressed, as
 	// matchers see it), -1 when no response was received or its body could not be read.
 	ResponseBytes int
-	Duration      time.Duration
-	SentAt        time.Time
+	// Duration is the last exchange, as a template's `duration` reads it.
+	Duration time.Duration
+	// SentAt is zero when no request reached the target (see ServedFrom).
+	SentAt time.Time
+	// FinalURL is the URL of the request that got the response, set when
+	// redirects were followed; FinalMethod is its method when it changed.
+	// StatusCode and ResponseBytes are always the final response's.
+	FinalURL    string
+	FinalMethod string
+	// ServedFrom says where a response that did not come from the target came
+	// from: "shared" (another template's response to the same request),
+	// "cache" (the HTTP cache) or "project" (the project file).
+	ServedFrom string
 }
 
 // RequestDetailWriter is implemented by writers that can log a request's detail.
@@ -715,6 +729,9 @@ func (w *StandardWriter) RequestWithDetail(templatePath, input, requestType stri
 			sentAt := detail.SentAt
 			request.SentAt = &sentAt
 		}
+		request.FinalURL = detail.FinalURL
+		request.FinalMethod = detail.FinalMethod
+		request.ServedFrom = detail.ServedFrom
 	}
 	data, err := json.Marshal(request)
 	if err != nil {

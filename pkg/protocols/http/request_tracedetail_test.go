@@ -4,19 +4,25 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/gologger"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // detailWriter records the trace log lines of every request: with detail, and plain.
@@ -50,12 +56,30 @@ func runThreeGets(t *testing.T, target string, detail bool) *detailWriter {
 	options.TraceLogDetail = detail
 	t.Cleanup(func() { options.TraceLogDetail = previousDetail })
 
-	templateID := "three-gets"
-	req := &Request{
-		ID:     templateID,
+	return runTraced(t, options, "three-gets", &Request{
 		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
 		Path:   []string{"{{BaseURL}}/a", "{{BaseURL}}/b", "{{BaseURL}}/c"},
-	}
+	}, target)
+}
+
+// tracedOptions returns options with -trace-log-detail on an execution of
+// their own, so no response is shared with another test.
+func tracedOptions(t *testing.T) *types.Options {
+	t.Helper()
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = fmt.Sprintf("trace-detail-%s-%d", t.Name(), time.Now().UnixNano())
+	options.Logger = &gologger.Logger{}
+	options.TraceLogDetail = true
+	testutils.Init(options)
+	t.Cleanup(func() { protocolstate.Close(options.ExecutionId) })
+	return options
+}
+
+// runTraced runs req as the template templateID against target and returns
+// its trace log lines.
+func runTraced(t *testing.T, options *types.Options, templateID string, req *Request, target string) *detailWriter {
+	t.Helper()
+	req.ID = templateID
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID:   templateID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
@@ -150,4 +174,100 @@ func TestTraceWithoutDetailIsUnchanged(t *testing.T) {
 
 	require.Empty(t, writer.details)
 	require.Equal(t, 3, writer.plain)
+}
+
+// A response that is read has the duration of its exchange: a server that
+// waits before it answers is not logged as instant.
+func TestTraceDetailDurationOfAResponse(t *testing.T) {
+	const wait = 50 * time.Millisecond
+	writer := runTraced(t, tracedOptions(t), "slow-get", &Request{
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}/slow"},
+	}, serve(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(wait)
+		_, _ = w.Write([]byte("ok"))
+	}))
+
+	require.Len(t, writer.details, 1)
+	detail := writer.details[0]
+	require.Equal(t, http.StatusOK, detail.StatusCode)
+	require.Equal(t, 2, detail.ResponseBytes)
+	require.GreaterOrEqual(t, detail.Duration, wait)
+	require.False(t, detail.SentAt.IsZero())
+	require.Empty(t, detail.ServedFrom)
+}
+
+// After a followed redirect, the status and size are the final response's,
+// and the line names the request that got them.
+func TestTraceDetailAfterRedirect(t *testing.T) {
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			http.Redirect(w, r, "/home", http.StatusFound)
+		case "/submit":
+			http.Redirect(w, r, "/home", http.StatusSeeOther)
+		default:
+			_, _ = w.Write([]byte("home"))
+		}
+	})
+
+	for _, tc := range []struct {
+		name, path  string
+		method      HTTPMethodType
+		finalMethod string
+	}{
+		{name: "same method", path: "/login", method: HTTPGet},
+		{name: "method changed", path: "/submit", method: HTTPPost, finalMethod: http.MethodGet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := runTraced(t, tracedOptions(t), "redirected", &Request{
+				Method:       HTTPMethodTypeHolder{MethodType: tc.method},
+				Path:         []string{"{{BaseURL}}" + tc.path},
+				Redirects:    true,
+				MaxRedirects: 3,
+			}, target)
+
+			require.Len(t, writer.details, 1)
+			detail := writer.details[0]
+			require.Equal(t, tc.method.String(), detail.Method)
+			require.Equal(t, http.StatusOK, detail.StatusCode)
+			require.Equal(t, 4, detail.ResponseBytes)
+			require.Equal(t, target+"/home", detail.FinalURL)
+			require.Equal(t, tc.finalMethod, detail.FinalMethod)
+		})
+	}
+
+	writer := runTraced(t, tracedOptions(t), "not-redirected", &Request{
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}/home"},
+	}, target)
+	require.Len(t, writer.details, 1)
+	require.Empty(t, writer.details[0].FinalURL, "a request that was not redirected names no final URL")
+}
+
+// A template answered with the response another template got for the same
+// request is logged as served from it, with no send time: the target got one
+// request.
+func TestTraceDetailOfASharedResponse(t *testing.T) {
+	var hits atomic.Int32
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	})
+	options := tracedOptions(t)
+	get := func() *Request {
+		return &Request{Method: HTTPMethodTypeHolder{MethodType: HTTPGet}, Path: []string{"{{BaseURL}}/same"}}
+	}
+
+	first := runTraced(t, options, "first-template", get(), target)
+	second := runTraced(t, options, "second-template", get(), target)
+
+	require.EqualValues(t, 1, hits.Load(), "the second template is answered with the first one's response")
+	require.Len(t, first.details, 1)
+	require.Empty(t, first.details[0].ServedFrom)
+	require.False(t, first.details[0].SentAt.IsZero())
+	require.Len(t, second.details, 1)
+	require.Equal(t, "shared", second.details[0].ServedFrom)
+	require.True(t, second.details[0].SentAt.IsZero(), "a request that never reached the target has no send time")
+	require.Equal(t, http.StatusOK, second.details[0].StatusCode)
 }

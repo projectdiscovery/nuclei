@@ -32,6 +32,26 @@ func TestRequestWithDetailWritesTheDetail(t *testing.T) {
 	require.EqualValues(t, 1500, got["duration_ms"])
 	require.Equal(t, "2026-12-20T10:00:00Z", got["sent_at"])
 	require.Equal(t, "example.com:443", got["address"])
+	for _, key := range []string{"final_url", "final_method", "served_from"} {
+		require.NotContains(t, got, key, "written only when set")
+	}
+}
+
+func TestRequestWithDetailWritesWhereTheResponseCameFrom(t *testing.T) {
+	trace := &bufferCloser{}
+	w := &StandardWriter{traceFile: trace}
+
+	LogRequest(w, "t.yaml", "https://example.com/submit", "http", &RequestDetail{
+		Method: "POST", StatusCode: 200, ResponseBytes: 4,
+		FinalURL: "https://example.com/home", FinalMethod: "GET", ServedFrom: "shared",
+	}, nil)
+
+	var got map[string]interface{}
+	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
+	require.Equal(t, "https://example.com/home", got["final_url"])
+	require.Equal(t, "GET", got["final_method"])
+	require.Equal(t, "shared", got["served_from"])
+	require.NotContains(t, got, "sent_at", "a response served from elsewhere has no send time")
 }
 
 func TestRequestWithDetailWithoutResponse(t *testing.T) {
@@ -55,7 +75,7 @@ func TestRequestWithoutDetailIsUnchanged(t *testing.T) {
 
 	var got map[string]interface{}
 	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
-	for _, key := range []string{"method", "status_code", "response_bytes", "duration_ms", "sent_at"} {
+	for _, key := range []string{"method", "status_code", "response_bytes", "duration_ms", "sent_at", "final_url", "final_method", "served_from"} {
 		require.NotContains(t, got, key)
 	}
 }

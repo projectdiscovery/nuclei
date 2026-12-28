@@ -2261,6 +2261,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// log reports. A response from the project file has no exchange and keeps
 	// the time its lookup began.
 	exchangeStarted := time.Now()
+	// traceRequest writes the trace log line of this request with its detail.
+	// resp is the final response, nil when none came.
+	traceRequest := func(resp *http.Response, statusCode, responseBytes int, err error) {
+		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(),
+			request.traceDetail(generatedRequest, resp, fromCache && !sent, exchangeStarted, exchangeDuration, statusCode, responseBytes), err)
+	}
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
 		var ticket *hostlimit.Ticket
@@ -2723,7 +2729,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if resp != nil {
 			errStatus = resp.StatusCode
 		}
-		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, exchangeStarted, time.Since(exchangeStarted), errStatus, -1), err)
+		traceRequest(resp, errStatus, -1, err)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
@@ -2813,9 +2819,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	replayed := false
 	// The chain is walked from the final response back through its redirects.
 	finalResponse := true
-	// the trace log's duration ends once the final response is read, before
-	// an analyzer sends its own probes
-	var traceElapsed time.Duration
 
 	onceFunc := sync.OnceFunc(func() {
 		// if nuclei-project is enabled store the response if not previously done
@@ -2831,12 +2834,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// fill buffers, read response body and reuse connection
 		if err := respChain.Fill(); err != nil {
 			if !traced {
-				output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, exchangeStarted, time.Since(exchangeStarted), resp.StatusCode, -1), err)
+				traceRequest(resp, resp.StatusCode, -1, err)
 			}
 			return errors.Wrap(err, "could not generate response chain")
-		}
-		if !traced && traceElapsed == 0 {
-			traceElapsed = time.Since(exchangeStarted)
 		}
 
 		// Cache response strings once per Fill() to avoid repeated allocs.
@@ -2951,7 +2951,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		outputEvent["curl-command"] = curlCommand
 
 		if !traced {
-			output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, exchangeStarted, traceElapsed, statusCode, respChain.Body().Len()), nil)
+			traceRequest(resp, statusCode, respChain.Body().Len(), nil)
 			traced = true
 		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
@@ -3507,9 +3507,12 @@ func authoredBodyKnownNames(ignoreList, values, payloads map[string]interface{},
 }
 
 // traceDetail returns what the trace log writes about a sent request with
-// -trace-log-detail, or nil without it. elapsed runs from sentAt to the end of
-// the exchange; responseBytes is -1 when no response body was read.
-func (request *Request) traceDetail(generatedRequest *generatedRequest, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int) *output.RequestDetail {
+// -trace-log-detail, or nil without it. resp is the final response, nil when
+// none came, and fromProject is set when it came from the project file.
+// elapsed is the last exchange, as the template's `duration` measures it,
+// without the waits before or between attempts. responseBytes is -1 when no
+// response body was read.
+func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *http.Response, fromProject bool, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int) *output.RequestDetail {
 	if !request.options.Options.TraceLogDetail {
 		return nil
 	}
@@ -3520,11 +3523,47 @@ func (request *Request) traceDetail(generatedRequest *generatedRequest, sentAt t
 	case generatedRequest.request != nil:
 		method = generatedRequest.request.Method
 	}
-	return &output.RequestDetail{
+	detail := &output.RequestDetail{
 		Method:        method,
 		StatusCode:    statusCode,
 		ResponseBytes: responseBytes,
 		Duration:      elapsed,
 		SentAt:        sentAt,
 	}
+	// The status and size are the final response's, so a followed redirect
+	// names the request that got it.
+	if resp != nil && resp.Request != nil && resp.Request.Response != nil && resp.Request.URL != nil {
+		detail.FinalURL = resp.Request.URL.String()
+		if !strings.EqualFold(resp.Request.Method, method) {
+			detail.FinalMethod = resp.Request.Method
+		}
+	}
+	switch {
+	case fromProject:
+		detail.ServedFrom = "project"
+	case httpclientpool.ServedShared(resp):
+		detail.ServedFrom = "shared"
+	case httpcache.ServedFromCache(resp):
+		detail.ServedFrom = "cache"
+	}
+	// A request no response of which came from the target was never sent.
+	if fromProject || (detail.ServedFrom != "" && !reachedTarget(resp)) {
+		detail.SentAt = time.Time{}
+	}
+	return detail
+}
+
+// reachedTarget reports whether any response in resp's redirect chain came
+// from the target, rather than from another template's response or the HTTP
+// cache.
+func reachedTarget(resp *http.Response) bool {
+	for cur := resp; cur != nil; cur = cur.Request.Response {
+		if !httpclientpool.ServedShared(cur) && !httpcache.ServedFromCache(cur) {
+			return true
+		}
+		if cur.Request == nil {
+			break
+		}
+	}
+	return false
 }
