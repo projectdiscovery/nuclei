@@ -100,7 +100,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			defer func() {
 				_ = fi.Close()
 			}()
-			format, stream, _ := archives.Identify(input.Context(), filePath, fi)
+			// Identification matches archive formats by a substring of the name,
+			// so a plain file called "notes.zip.txt" or "multi-user.target" is
+			// handed to an extractor that cannot unpack it and its contents are
+			// never scanned. A scan that did not ask for archives reads the file
+			// as it is, which is what the denylist at compile time already assumes.
+			var format archives.Format
+			var stream io.Reader
+			if request.Archive {
+				format, stream, _ = archives.Identify(input.Context(), filePath, fi)
+			}
 			switch {
 			case format != nil:
 				switch archiveInstance := format.(type) {
