@@ -317,6 +317,29 @@ func (s *Service) selectWithGraph(input *contextargs.MetaInput, finalTags []stri
 				added++
 			}
 		}
+		// A -t template outside the templates directory is not a graph member,
+		// and AbsentDependents skips short and multi-tech tags, so it is
+		// selected by plain tag overlap with the detected tags as on the
+		// legacy path.
+		detected := make(map[string]struct{}, len(finalTags))
+		for _, tag := range finalTags {
+			detected[strings.ToLower(tag)] = struct{}{}
+		}
+		for _, c := range candidates {
+			if c.Category != "custom" {
+				continue
+			}
+			if _, ok := selected[c.ID]; ok {
+				continue
+			}
+			for _, tag := range c.Tags {
+				if _, ok := detected[strings.ToLower(tag)]; ok {
+					selected[c.ID] = universe[c.ID]
+					added++
+					break
+				}
+			}
+		}
 	}
 
 	// Tags the user passed with -tags select by tag overlap as on the legacy

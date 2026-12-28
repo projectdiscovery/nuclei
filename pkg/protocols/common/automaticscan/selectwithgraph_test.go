@@ -137,9 +137,13 @@ func TestSelectWithGraphKeepsCustomTemplates(t *testing.T) {
 	dir := t.TempDir()
 	writeTemplate(t, dir, "wp-one", "wordpress")
 	writeTemplate(t, dir, "my-wp-check", "wordpress")
+	writeTemplate(t, dir, "my-php-check", "php")
+	writeTemplate(t, dir, "my-two-techs", "wordpress,joomla")
 
 	graph := &techgraph.Graph{Techs: map[string]*techgraph.Tech{
 		"wordpress": {ID: "wordpress", Product: "wordpress", Aliases: []string{"wordpress"}, Templates: []techgraph.TemplateRef{{ID: "wp-one"}}},
+		"joomla":    {ID: "joomla", Product: "joomla", Aliases: []string{"joomla"}, Templates: []techgraph.TemplateRef{{ID: "jm-one"}}},
+		"php":       {ID: "php", Product: "php", Aliases: []string{"php"}, Templates: []techgraph.TemplateRef{{ID: "php-one"}}},
 	}}
 	service := newGraphService(t, dir, graph, techgraph.TierBalanced, nil)
 	service.opts.Options.DisableClustering = true
@@ -147,10 +151,10 @@ func TestSelectWithGraphKeepsCustomTemplates(t *testing.T) {
 	input := contextargs.NewMetaInput()
 	input.Input = "http://127.0.0.1"
 
-	out := service.selectWithGraph(input, []string{"wordpress"})
+	out := service.selectWithGraph(input, []string{"wordpress", "php"})
 	ids := make([]string, 0, len(out))
 	for _, tpl := range out {
 		ids = append(ids, tpl.ID)
 	}
-	require.ElementsMatch(t, []string{"my-wp-check", "wp-one"}, ids)
+	require.ElementsMatch(t, []string{"my-wp-check", "my-php-check", "my-two-techs", "wp-one"}, ids)
 }
