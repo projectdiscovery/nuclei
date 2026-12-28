@@ -88,3 +88,16 @@ func TestPooledExecutionKeepsExportOutputAsItWas(t *testing.T) {
 	res := runScript(t, `Export("pre"); 1+1`)
 	require.Equal(t, "pre", res["response"])
 }
+
+// The case with no value is recorded, not just compared: a statement with
+// nothing to return reads as nil on one path and an empty string on the other,
+// and neither is a result nor a success.
+func TestPooledAndPlainExecutionRecordNoValueTheSameWay(t *testing.T) {
+	plain := runScript(t, `var x = 1;`)
+	pooled := runScript(t, pooledSource(`var x = 1;`))
+
+	require.Empty(t, resultText(plain["response"]))
+	require.Empty(t, resultText(pooled["response"]))
+	require.Equal(t, false, plain["success"])
+	require.Equal(t, false, pooled["success"])
+}
