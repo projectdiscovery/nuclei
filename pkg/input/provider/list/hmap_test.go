@@ -293,11 +293,14 @@ func Test_expandASNInputValue(t *testing.T) {
 		input := &ListInputProvider{hostMap: hm}
 		// get the IP addresses for ASN number
 		ips, err := expand.ASN(tt.asn, nil)
-		if err != nil {
+		var lookupErr *expand.LookupError
+		if errors.As(err, &lookupErr) {
 			// the lookup talks to asnmap, and the credentials above only prove it
 			// is configured: an outage or a rate limit is not this test's failure
 			t.Skipf("Skipping asnmap test as the lookup failed: %v", err)
 		}
+		// anything else is a defect in the expansion and fails the test
+		require.NoError(t, err)
 		input.addTargets("", ips, nil)
 		// scan the hmap
 		got := []string{}
@@ -381,6 +384,25 @@ func TestAddInputReportsAnASNThatCannotBeExpanded(t *testing.T) {
 	err = input.addInput("exec", "AS0")
 	require.Error(t, err, "an ASN that cannot be expanded must fail the run, not scan nothing")
 	require.Contains(t, err.Error(), "AS0")
+}
+
+// TestAddInputReportsAnASNThatResolvesToNoRange pins the other failure: the
+// lookup answered and the answer held no range, which is a defect in the input
+// rather than an unavailable service, so it fails the run instead of skipping.
+func TestAddInputReportsAnASNThatResolvesToNoRange(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		asnResolver:   func(string) ([]*net.IPNet, error) { return nil, nil },
+	}
+	t.Cleanup(input.Close)
+
+	err = input.addInput("exec", "AS0")
+	require.Error(t, err, "an ASN that resolves to no range must fail the run")
+	require.Contains(t, err.Error(), "no range")
 }
 
 // TestInitializeInputSourcesReportsAnExcludedASNThatCannotBeResolved pins the

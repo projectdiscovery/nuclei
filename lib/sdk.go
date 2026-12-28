@@ -332,6 +332,9 @@ func (e *NucleiEngine) Close() {
 	// leave the first engine without dialers
 	if e.protocolInitialized && e.opts != nil {
 		protocolinit.Close(e.opts.ExecutionId)
+		// ownership is given up with the state: a second Close must not remove an
+		// entry another engine has created for the same id since
+		e.protocolInitialized = false
 	}
 }
 

@@ -32,6 +32,17 @@ func CIDR(value string) ([]string, error) {
 	return ips, nil
 }
 
+// LookupError is returned when the resolver itself failed, as opposed to an ASN
+// that resolved to no range or a range that could not be expanded. A caller can
+// tell an unavailable service from a defect in its own input.
+type LookupError struct {
+	Err error
+}
+
+func (e *LookupError) Error() string { return e.Err.Error() }
+
+func (e *LookupError) Unwrap() error { return e.Err }
+
 // ASN expands an ASN to its IPs. A lookup that fails, and an ASN that resolves
 // to no range at all, are errors: either one would otherwise scan nothing and
 // report success. A nil resolver uses DefaultASNResolver.
@@ -41,7 +52,7 @@ func ASN(value string, resolve ASNResolver) ([]string, error) {
 	}
 	cidrs, err := resolve(value)
 	if err != nil {
-		return nil, err
+		return nil, &LookupError{Err: err}
 	}
 	if len(cidrs) == 0 {
 		return nil, fmt.Errorf("%s resolved to no range", value)
