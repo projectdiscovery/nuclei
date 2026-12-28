@@ -61,8 +61,11 @@ func TestSeverityFilterAgreesOnUndefinedSeverity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			indexKeeps := tc.index.Matches(metadata)
 			tagKeeps, _ := tc.tag.Match(template, nil)
-			if indexKeeps != tagKeeps {
-				t.Fatalf("metadata index keeps the template = %v, parse-time filter keeps it = %v: the index changes which templates -severity runs", indexKeeps, tagKeeps)
+			// Both filters must keep the template, not merely agree: a change
+			// that made both drop it would pass an equality-only check while
+			// rejecting the template these cases say is kept.
+			if !indexKeeps || !tagKeeps {
+				t.Fatalf("both filters must keep the template: metadata index keeps it = %v, parse-time filter keeps it = %v", indexKeeps, tagKeeps)
 			}
 		})
 	}
@@ -106,8 +109,11 @@ func TestProtocolTypeFilterAgreesOnInvalidType(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			indexKeeps := tc.index.Matches(metadata)
 			tagKeeps, _ := tc.tag.Match(template, nil)
-			if indexKeeps != tagKeeps {
-				t.Fatalf("metadata index keeps the template = %v, parse-time filter keeps it = %v: the index changes which templates -type runs", indexKeeps, tagKeeps)
+			// Both filters must keep the template, not merely agree: a change
+			// that made both drop it would pass an equality-only check while
+			// rejecting the template these cases say is kept.
+			if !indexKeeps || !tagKeeps {
+				t.Fatalf("both filters must keep the template: metadata index keeps it = %v, parse-time filter keeps it = %v", indexKeeps, tagKeeps)
 			}
 		})
 	}
