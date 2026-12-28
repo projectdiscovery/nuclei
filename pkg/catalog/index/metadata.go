@@ -155,7 +155,11 @@ func (m *Metadata) MatchesSeverity(sev severity.Severity) bool {
 
 // MatchesProtocol checks if the metadata matches the given protocol type.
 func (m *Metadata) MatchesProtocol(protocolType types.ProtocolType) bool {
-	return m.ProtocolType == protocolType.String()
+	if m.ProtocolType == protocolType.String() {
+		return true
+	}
+	// an offline-http template is an http block whose only path is the base URL
+	return m.ProtocolType == types.OfflineHTTPProtocol.String() && protocolType == types.HTTPProtocol
 }
 
 // HasTag checks if the metadata contains the given tag.

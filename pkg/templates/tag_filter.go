@@ -153,6 +153,16 @@ func isTemplateTypeMatch(tagFilter *TagFilter, templateType types.ProtocolType) 
 	if templateType.String() == "" || templateType == types.InvalidProtocol {
 		return true
 	}
+	// an offline-http template is an http block whose only path is the base URL,
+	// so a request for http covers it, and an exclusion of http covers it too
+	if templateType == types.OfflineHTTPProtocol {
+		if _, excluded := tagFilter.excludeTypes[types.HTTPProtocol]; excluded {
+			return false
+		}
+		if _, included := tagFilter.types[types.HTTPProtocol]; included {
+			return true
+		}
+	}
 
 	included := true
 	if len(tagFilter.types) > 0 {
