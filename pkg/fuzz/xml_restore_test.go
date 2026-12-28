@@ -3,6 +3,7 @@ package fuzz
 import (
 	"context"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -57,4 +58,45 @@ func TestSingleModeRestoresRepeatedStructuredElement(t *testing.T) {
 			require.Contains(t, raw, "<Item><id>2</id></Item>", "a later key was sent with the repeated element corrupted")
 		}
 	}
+}
+
+// TestRestoreComponentValuePutsARepeatedElementBack drives the restore itself.
+// A run-level test cannot: the fuzz order comes from a Go map, so about half the
+// runs reach a later key first and never send a request that follows the restore,
+// and the old map[id:2] restore passed those runs. Here the element is set to the
+// payload and the value Iterate yielded for it is put back, so the rebuilt body
+// has to be the original one.
+func TestRestoreComponentValuePutsARepeatedElementBack(t *testing.T) {
+	const body = `<s:Envelope xmlns:s="urn:s"><s:Body><Item><id>1</id></Item><Item><id>2</id></Item><q>a</q></s:Body></s:Envelope>`
+
+	req, err := retryablehttp.NewRequest(http.MethodPost, "http://127.0.0.1/xml", strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	var (
+		itemKey   string
+		itemValue interface{}
+	)
+	require.NoError(t, bodyComponent.Iterate(func(key string, value interface{}) error {
+		if _, ok := value.([]interface{}); ok {
+			itemKey, itemValue = key, value
+		}
+		return nil
+	}))
+	require.NotEmpty(t, itemKey, "the repeated element is iterated")
+	require.NotNil(t, itemValue, "the repeated element is iterated with its decoded value")
+
+	require.NoError(t, bodyComponent.SetValue(itemKey, "7"))
+	require.NoError(t, restoreComponentValue(bodyComponent, itemKey, itemValue, "7"))
+
+	rebuilt, err := bodyComponent.Rebuild()
+	require.NoError(t, err)
+	raw, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, string(raw), "the restore put the repeated element back as it was parsed")
 }
