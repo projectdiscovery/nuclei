@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"net/http/cookiejar"
 	"sync"
@@ -122,6 +123,24 @@ func (e *Engine) runWorkflowStep(
 	// one branch still run in parallel with each other.
 	var children sync.WaitGroup
 	defer children.Wait()
+
+	// A child step reports its own lost result, and the branch's error has to
+	// carry it back to the scan: the child only logged it before, so a workflow
+	// whose subtemplate could not write its result completed and a resumed scan
+	// skipped the target. The remaining steps still run, and the match flag is
+	// untouched: only the completion is withheld.
+	var lostMu sync.Mutex
+	var lost error
+	recordLost := func(err error) {
+		if err == nil || !output.IsResultNotPersisted(err) {
+			return
+		}
+		lostMu.Lock()
+		defer lostMu.Unlock()
+		if lost == nil {
+			lost = err
+		}
+	}
 
 	var firstMatched bool
 	// parentMatched records that the step's own template matched, which is what
@@ -254,6 +273,7 @@ func (e *Engine) runWorkflowStep(
 							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
+								recordLost(stepErr)
 							}
 						})
 					}
@@ -298,9 +318,16 @@ func (e *Engine) runWorkflowStep(
 				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
 				if stepErr != nil {
 					gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
+					recordLost(stepErr)
 				}
 			})
 		}
+	}
+	// the children are the branch's, so their result has to be in the error
+	// this step hands back
+	children.Wait()
+	if lost != nil {
+		return errors.Join(mainErr, lost)
 	}
 	return mainErr
 }

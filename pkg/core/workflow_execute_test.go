@@ -760,3 +760,42 @@ func TestExecuteWorkflowReportsAnUnpersistedResult(t *testing.T) {
 	require.True(t, matched, "the step matched")
 	require.True(t, output.IsResultNotPersisted(err), "the step's lost result was not reported")
 }
+
+// TestExecuteWorkflowReportsAnUnpersistedChildResult guards the child path: a
+// subtemplate whose result never reached a sink only logged the failure, so the
+// workflow completed and a resumed scan skipped the target whose finding was
+// never written.
+func TestExecuteWorkflowReportsAnUnpersistedChildResult(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	writeErr := &output.ResultNotPersistedError{Err: errors.New("no space left on device")}
+
+	var childRan atomic.Bool
+	childExecuter := &mockExecuter{result: true, err: writeErr, executeHook: func(_ *contextargs.MetaInput) {
+		childRan.Store(true)
+	}}
+
+	workflow := &workflows.Workflow{Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}}, Workflows: []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: &mockExecuter{result: true, outputs: []*output.InternalWrappedEvent{{
+					OperatorsResult: &operators.Result{Matches: map[string][]string{"other": {}}},
+					Results:         []*output.ResultEvent{{}},
+				}}}, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+			},
+			Subtemplates: []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: childExecuter, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+				},
+			}},
+		},
+	}}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	matched, err := engine.executeWorkflowWithError(ctx, workflow)
+	require.True(t, childRan.Load(), "the child step still runs")
+	require.True(t, matched, "the step that matched is still reported as a match")
+	require.True(t, output.IsResultNotPersisted(err), "the child's lost result was not reported")
+}
