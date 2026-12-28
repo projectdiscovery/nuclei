@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
+	"github.com/projectdiscovery/utils/errkit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,8 +21,12 @@ func newInteractshTestContext() *scan.ScanContext {
 	return scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "127.0.0.1"))
 }
 
+// interactshUnavailableError builds the error a request carries when the client
+// could not be created: the sentinel and the cause of the failure, wrapped the
+// way the request builder wraps it.
 func interactshUnavailableError() error {
-	return fmt.Errorf("could not evaluate helper expressions: %w", interactsh.ErrInteractshClientNotInitialized)
+	cause := errkit.Wrap(interactsh.ErrInteractshClientNotInitialized, "could not register to servers; could not create client")
+	return fmt.Errorf("could not evaluate helper expressions: %w", cause)
 }
 
 // TestLogRequestErrorCountsATemplateWithoutAnInteractshClient covers the count:
@@ -66,6 +71,13 @@ func TestLogRequestErrorIgnoresOtherErrors(t *testing.T) {
 func TestShouldReportInteractshCause(t *testing.T) {
 	require.False(t, shouldReportInteractshCause(interactsh.ErrInteractshClientNotInitialized),
 		"the bare sentinel carries no cause to print")
+
+	// the request path wraps the bare sentinel with a prefix: text was added,
+	// but nothing that says why the client is missing
+	prefixed := fmt.Errorf("failed to apply raw request annotations: %w", interactsh.ErrInteractshClientNotInitialized)
+	require.False(t, shouldReportInteractshCause(prefixed),
+		"a wrapper that only prefixes the sentinel carries no cause either")
+
 	require.True(t, shouldReportInteractshCause(interactshUnavailableError()),
 		"an error that carries the initialization cause has to be printed")
 }

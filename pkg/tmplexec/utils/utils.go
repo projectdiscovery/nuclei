@@ -54,10 +54,39 @@ func NoteInteractshUnavailable(templateID string, err error) {
 // shouldReportInteractshCause reports whether err carries the cause of the
 // missing client. Only the caller that runs the client's initialization gets it:
 // a caller that waited for that initialization and lost the race gets the bare
-// sentinel, which says nothing a user can act on. Waiting for a detailed error
-// keeps the one line worth reading from being spent on an empty one.
+// sentinel, and the request path wraps that sentinel with a prefix that says
+// nothing about why the client is missing. Waiting for an error that carries
+// another one keeps the single line worth reading from being spent on a message
+// with nothing to act on.
 func shouldReportInteractshCause(err error) bool {
-	return err.Error() != commoninteractsh.ErrInteractshClientNotInitialized.Error()
+	sentinel := commoninteractsh.ErrInteractshClientNotInitialized
+	// a wrapper that only prefixes the sentinel adds text but no cause, so the
+	// chain is walked rather than the message compared: only an error that
+	// carries something besides the sentinel and its prefixes says why.
+	var carriesCause func(error) bool
+	carriesCause = func(err error) bool {
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, child := range wrapped.Unwrap() {
+				if !errors.Is(child, sentinel) || carriesCause(child) {
+					return true
+				}
+			}
+			return false
+		case interface{ Unwrap() error }:
+			child := wrapped.Unwrap()
+			if child == nil {
+				return false
+			}
+			if !errors.Is(child, sentinel) {
+				return true
+			}
+			return carriesCause(child)
+		default:
+			return false
+		}
+	}
+	return carriesCause(err)
 }
 
 // ResetInteractshUnavailable clears the report for a new scan. The count lives in
