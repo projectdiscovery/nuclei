@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httputil"
@@ -510,11 +511,12 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				continue
 			}
 			cloned := req.Clone(req.Context())
+			mediaType := bodyMediaType(content)
 
 			var val interface{}
 
 			if value.Schema == nil || value.Schema.Value == nil {
-				val, _ = generateExampleFromSchema(generateEmptySchemaValue(content))
+				val, _ = generateExampleFromSchema(generateEmptySchemaValue(mediaType))
 			} else {
 				var err error
 
@@ -525,13 +527,13 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			}
 
 			// var body string
-			switch content {
+			switch mediaType {
 			case "application/json":
 				if marshalled, err := json.Marshal(val); err == nil {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
-					cloned.Header.Set("Content-Type", "application/json")
+					cloned.Header.Set("Content-Type", content)
 				}
 			case "application/xml":
 				var marshalled []byte
@@ -549,7 +551,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
-					cloned.Header.Set("Content-Type", "application/xml")
+					cloned.Header.Set("Content-Type", content)
 				} else {
 					gologger.Warning().Msgf("openapi: could not encode xml")
 					continue
@@ -650,6 +652,24 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	opts.callback(rr)
 	return nil
+}
+
+// bodyMediaType returns the media type whose encoding a request body of the
+// given content type uses: parameters such as a charset are dropped, and a
+// "+json" or "+xml" type (RFC 6839) is encoded as JSON or XML. A range such as
+// "application/*+json" is returned as it is, because it cannot be sent as a
+// Content-Type.
+func bodyMediaType(content string) string {
+	mediaType, _, err := mime.ParseMediaType(content)
+	switch {
+	case err != nil || strings.Contains(mediaType, "*"):
+		return content
+	case strings.HasSuffix(mediaType, "+json"):
+		return "application/json"
+	case strings.HasSuffix(mediaType, "+xml"), mediaType == "text/xml":
+		return "application/xml"
+	}
+	return mediaType
 }
 
 // multipartBoundaryFor returns a deterministic boundary that does not occur
