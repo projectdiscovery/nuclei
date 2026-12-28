@@ -273,6 +273,18 @@ func listingStoreWithTags(t *testing.T, root string, index *metadataindex.Index,
 	return store
 }
 
+// listingStoreWithTagsJSONL is listingStoreWithTags for a -jsonl listing, which
+// serializes the whole info block and so parses the template instead of
+// answering from the index.
+func listingStoreWithTagsJSONL(t *testing.T, root string, index *metadataindex.Index, tags []string) *Store {
+	t.Helper()
+
+	store := listingStoreWithTags(t, root, index, tags)
+	store.config.ExecutorOptions.Options.JSONL = true
+
+	return store
+}
+
 // A template whose parse expanded an include takes part of its info from a file
 // the index does not describe, so no entry is recorded for it: a listing parses
 // it rather than answering from an entry that cannot see the included file.
@@ -551,4 +563,50 @@ func TestParsingListingLeavesTheIndexClean(t *testing.T) {
 	after, err := os.Stat(cacheFile)
 	require.NoError(t, err)
 	require.True(t, after.ModTime().Equal(before.ModTime()), "a parsing listing recorded an entry the index already held")
+}
+
+// A -jsonl listing parses the template even when the index has an entry for it,
+// and the filter has to be applied to what the parse read: the entry describes
+// the file, but only the parse says what the file holds now.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestListingFiltersOnTheParsedTemplateAfterACacheHit(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "tagged.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(listingTemplateSource("listing-tagged", "Listing Tagged")), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err, "could not stat the template")
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+	// an entry a strict parser wrote, so the listing takes it as the cache hit
+	// and still parses, carrying a tag the file no longer has
+	index.Set(path, &metadataindex.Metadata{
+		ID:         "listing-tagged",
+		FilePath:   path,
+		Name:       "Listing Tagged",
+		Authors:    []string{"pdteam"},
+		// both tags, so the entry passes either filter and the parse decides
+		Tags:       []string{"listing", "stale-tag"},
+		Severity:   "info",
+		Validation: metadataindex.ValidationStrict,
+		ModTime:    info.ModTime(),
+		Size:       info.Size(),
+	})
+
+	store := listingStoreWithTagsJSONL(t, root, index, []string{"listing"})
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.ElementsMatch(t, []string{"listing-tagged"}, listedIDs(store),
+		"the listing is filtered on the tags the parse read")
+
+	store = listingStoreWithTagsJSONL(t, root, index, []string{"stale-tag"})
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.Empty(t, listedIDs(store),
+		"the entry's stale tag does not list a template whose parse does not carry it")
 }
