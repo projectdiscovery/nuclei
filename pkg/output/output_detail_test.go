@@ -58,13 +58,36 @@ func TestRequestWithDetailWithoutResponse(t *testing.T) {
 	trace := &bufferCloser{}
 	w := &StandardWriter{traceFile: trace}
 
-	LogRequest(w, "t.yaml", "https://example.com/a", "http", &RequestDetail{Method: "GET", ResponseBytes: -1}, errors.New("connection refused"))
+	sentAt := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	// A failed send: the request was attempted, and timed until it failed.
+	LogRequest(w, "t.yaml", "https://example.com/a", "http", &RequestDetail{
+		Method: "GET", ResponseBytes: -1, Duration: 10 * time.Second, SentAt: sentAt,
+	}, errors.New("dial tcp: timeout"))
 
 	var got map[string]interface{}
 	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
-	require.Equal(t, "GET", got["method"])
+	require.Equal(t, "GET", got["method"], "the line names the request that failed")
+	require.EqualValues(t, 10000, got["duration_ms"], "the time until it failed")
+	require.Equal(t, "2026-12-20T10:00:00Z", got["sent_at"])
 	require.NotContains(t, got, "status_code")
 	require.NotContains(t, got, "response_bytes")
+}
+
+func TestRequestWithDetailLeavesOutADurationNeverTimed(t *testing.T) {
+	trace := &bufferCloser{}
+	w := &StandardWriter{traceFile: trace}
+
+	// A project-file replay: no exchange, so nothing was timed.
+	LogRequest(w, "t.yaml", "https://example.com/a", "http", &RequestDetail{
+		Method: "GET", StatusCode: 200, ResponseBytes: 4, ServedFrom: "project",
+	}, nil)
+
+	var got map[string]interface{}
+	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
+	require.NotContains(t, got, "duration_ms", "no exchange, no duration")
+	require.NotContains(t, got, "sent_at")
+	require.Equal(t, "project", got["served_from"])
 }
 
 func TestRequestWithoutDetailIsUnchanged(t *testing.T) {

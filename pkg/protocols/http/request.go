@@ -3550,6 +3550,10 @@ func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *ht
 	if fromProject || (detail.ServedFrom != "" && !reachedTarget(resp)) {
 		detail.SentAt = time.Time{}
 	}
+	// A replay from the project file had no exchange to time.
+	if fromProject {
+		detail.Duration = 0
+	}
 	return detail
 }
 
