@@ -184,23 +184,11 @@ func canonicalDir(dir string, cache map[string]string) string {
 // pathIdentity is the key used to tell whether two spellings name the same
 // template: the path with symlinked ancestors resolved. It is only a
 // comparison key; returned paths keep the spelling they were given.
-//
-// A symlink to a template is resolved too, so a directory that holds both a
-// template and a link to it selects it once. The loader runs every path it is
-// given, so selecting the file twice runs its requests twice and reports each
-// match twice for one target. Only a path that is itself a symlink pays for the
-// resolution; every other path costs one Lstat.
 func (c *DiskCatalog) pathIdentity(path string, canonicalDirs map[string]string) string {
 	if c.templatesFS != nil || !filepath.IsAbs(path) {
 		return path
 	}
-	identity := filepath.Join(canonicalDir(filepath.Dir(path), canonicalDirs), filepath.Base(path))
-	if info, err := os.Lstat(identity); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		if resolved, err := evalSymlinks(identity); err == nil {
-			return resolved
-		}
-	}
-	return identity
+	return filepath.Join(canonicalDir(filepath.Dir(path), canonicalDirs), filepath.Base(path))
 }
 
 // findGlobPathMatches returns the matched files from a glob path
