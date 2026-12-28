@@ -558,7 +558,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					cloned.Form = url.Values{}
 					for k, v := range values {
-						cloned.Form.Set(k, types.ToString(v))
+						for _, item := range formFieldValues(v) {
+							cloned.Form.Add(k, item)
+						}
 					}
 					encoded := cloned.Form.Encode()
 					cloned.ContentLength = int64(len(encoded))
@@ -579,7 +581,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 								_, _ = writer.Write([]byte(types.ToString(v)))
 							}
 						} else {
-							_ = multipartWriter.WriteField(k, types.ToString(v))
+							for _, item := range formFieldValues(v) {
+								_ = multipartWriter.WriteField(k, item)
+							}
 						}
 					}
 					_ = multipartWriter.Close()
@@ -650,6 +654,32 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	opts.callback(rr)
 	return nil
+}
+
+// formFieldValues returns the values one form field carries. A field whose
+// schema is an array carries one value per item, which is what style form with
+// explode sends and what a form parser reads back; printing the slice would
+// send "[a b]" as a single value. Any other value is sent as it is, and an
+// array with no item still sends the field, with an empty value.
+func formFieldValues(value interface{}) []string {
+	switch items := value.(type) {
+	case []interface{}:
+		values := make([]string, 0, len(items))
+		for _, item := range items {
+			values = append(values, types.ToString(item))
+		}
+		if len(values) == 0 {
+			return []string{""}
+		}
+		return values
+	case []string:
+		if len(items) == 0 {
+			return []string{""}
+		}
+		return items
+	default:
+		return []string{types.ToString(value)}
+	}
 }
 
 // multipartBoundaryFor returns a deterministic boundary that does not occur
