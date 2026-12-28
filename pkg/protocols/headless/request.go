@@ -377,6 +377,7 @@ func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.
 func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads map[string]interface{}, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	// check for operator matches by wrapping callback
 	gotmatches := false
+	var callbackErr error
 	fuzzRequestCallback := func(gr fuzz.GeneratedRequest) bool {
 		if gotmatches && (request.StopAtFirstMatch || request.options.Options.StopAtFirstMatch || request.options.StopAtFirstMatch) {
 			return true
@@ -386,6 +387,9 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 
 		values := valuesForFuzzedRequest(gr.DynamicValues, newInput)
 		if err := request.executeRequestWithPayloads(newInput, values, previous, gr.InteractURLs, callback); err != nil {
+			// kept, because a failed browser run ends the rule with
+			// types.ErrNoMoreRequests and returning nil here would hide it
+			callbackErr = err
 			return false
 		}
 
@@ -409,6 +413,9 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 			Values:      payloads,
 			BaseRequest: baseRequest,
 		})
+		if callbackErr != nil {
+			return callbackErr
+		}
 		if err == types.ErrNoMoreRequests {
 			return nil
 		}
@@ -417,7 +424,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 			// That is not a failed execution, and wrapping it as one made the run
 			// report an error for a target the template simply cannot fuzz.
 			if fuzz.IsErrRuleNotApplicable(err) {
-				gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
+				request.fuzzLogger().Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
 				continue
 			}
 			return errors.Wrap(err, "could not execute rule")
@@ -434,10 +441,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 			report = &FuzzNoMatchReport{}
 			request.fuzzNoMatch = report
 		}
-		logger := request.options.Logger
-		if logger == nil {
-			logger = gologger.DefaultLogger
-		}
+		logger := request.fuzzLogger()
 		if !report.reported.Swap(true) {
 			logger.Info().Msgf("[%s] fuzz: no fuzzing rule matched %s, so no request was sent for it; further targets of this template report this only with -v\n", request.options.TemplateID, input.MetaInput.Input)
 		} else {
@@ -480,4 +484,13 @@ func (request *Request) getLastNavigationURLWithLog(reqLog map[string]string) st
 		}
 	}
 	return ""
+}
+
+// fuzzLogger is the logger the execution was configured with, so an SDK caller's
+// writer and level apply to the fuzzing diagnostics.
+func (request *Request) fuzzLogger() *gologger.Logger {
+	if request.options != nil && request.options.Logger != nil {
+		return request.options.Logger
+	}
+	return gologger.DefaultLogger
 }

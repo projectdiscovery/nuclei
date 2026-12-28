@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	inputtypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -73,6 +74,9 @@ func newUnmatchedFuzzRequest(t *testing.T, recorder *fuzzLogRecorder) *Request {
 func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
 	recorder := &fuzzLogRecorder{}
 	request := newUnmatchedFuzzRequest(t, recorder)
+	// the compile paths hand every block of a template one report; a request
+	// built directly keeps its own and may say it once per target
+	request.SetFuzzNoMatchReport(&FuzzNoMatchReport{})
 
 	for _, target := range []string{"http://127.0.0.1:1/one?q=seed", "http://127.0.0.1:1/two?q=seed"} {
 		input := contextargs.NewWithInput(context.Background(), target)
@@ -103,4 +107,27 @@ func TestFuzzingNoMatchIsReportedOncePerTemplate(t *testing.T) {
 	}
 
 	require.Len(t, recorder.reportedNoMatch(), 1, "one line for the template, not one per HTTP block")
+}
+
+// A target that came from a raw-request file has its input replaced with the
+// serialized request before the rules run, so the diagnostic has to name the URL
+// instead: the line used to carry the whole request.
+func TestFuzzingNoMatchNamesTheURLForARawRequestInput(t *testing.T) {
+	recorder := &fuzzLogRecorder{}
+	request := newUnmatchedFuzzRequest(t, recorder)
+	request.SetFuzzNoMatchReport(&FuzzNoMatchReport{})
+
+	const target = "http://127.0.0.1:1/one"
+	raw := "GET /one HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n"
+	captured, err := inputtypes.ParseRawRequestWithURL(raw, target)
+	require.NoError(t, err)
+
+	input := contextargs.NewWithInput(context.Background(), target)
+	input.MetaInput.ReqResp = captured
+	require.NoError(t, request.executeFuzzingRule(input, nil, func(*output.InternalWrappedEvent) {}))
+
+	lines := recorder.reportedNoMatch()
+	require.Len(t, lines, 1)
+	require.Contains(t, lines[0].message, target, "the line names the target URL")
+	require.NotContains(t, lines[0].message, "HTTP/1.1", "the line must not carry the serialized request")
 }
