@@ -1,6 +1,7 @@
 package list
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -371,6 +372,9 @@ func TestAddInputReportsAnASNThatCannotBeExpanded(t *testing.T) {
 		hostMap:       hm,
 		normalizeURLs: true,
 		patterns:      normalize.NewFingerprinter(0),
+		// the lookup is answered by the test, so the case does not depend on
+		// the service being reachable or on a key being configured
+		asnResolver: func(string) ([]*net.IPNet, error) { return nil, errors.New("lookup failed") },
 	}
 	t.Cleanup(input.Close)
 
@@ -390,6 +394,7 @@ func TestInitializeInputSourcesReportsAnExcludedASNThatCannotBeResolved(t *testi
 		normalizeURLs: true,
 		patterns:      normalize.NewFingerprinter(0),
 		excludedHosts: make(map[string]struct{}),
+		asnResolver:   func(string) ([]*net.IPNet, error) { return nil, errors.New("lookup failed") },
 	}
 	t.Cleanup(input.Close)
 

@@ -242,6 +242,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		if err := protocolinit.Init(e.opts); err != nil {
 			return err
 		}
+		e.protocolInitialized = true
 	}
 
 	if e.opts.ProxyInternal && (e.opts.AliveHttpProxy != "" || e.opts.AliveSocksProxy != "") {
