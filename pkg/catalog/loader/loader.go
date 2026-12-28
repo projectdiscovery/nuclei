@@ -755,8 +755,8 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		// An entry that survived metadataValidForParser above already describes the
 		// file as it is now, and the filter was applied to it, so only a template
 		// with no entry is recorded again here.
-		if cachedMetadata == nil {
-			if template := store.cachedOrRemoteTemplate(templatePath, store.parserCacheOnce()); template != nil {
+		if template := store.cachedOrRemoteTemplate(templatePath, store.parserCacheOnce()); template != nil {
+			if cachedMetadata == nil {
 				var metadata *index.Metadata
 
 				if store.metadataIndex != nil {
@@ -768,6 +768,14 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 				if !indexFilter.Matches(metadata) {
 					continue
 				}
+			} else if !indexFilter.Matches(index.NewMetadataFromTemplate(templatePath, template)) {
+				// The parse above read the file again, and an edit between the
+				// index lookup and that read would leave the filter above judging
+				// the entry's tags rather than the file's. The parse is what the
+				// listing prints, so the filter is applied to it too. Nothing is
+				// recorded for it: an entry for a file the index did not describe
+				// is written by the next run that parses it from a clean lookup.
+				continue
 			}
 		}
 
