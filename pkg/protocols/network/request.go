@@ -846,7 +846,17 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 
 	dumpResponse(event, request, response, actualAddress, address)
 
-	return cancelErr
+	if cancelErr != nil {
+		return cancelErr
+	}
+	// The cancel can land while the last read is in flight or after it returned:
+	// the scan is over, so the request reports it instead of returning nil as if
+	// the conversation had completed. A reply already collected is still matched
+	// above, which is what a cancelled port loop counts.
+	if ctxErr := scanContext.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return nil
 }
 
 func addDurationFields(event output.InternalEvent, durations []time.Duration) {

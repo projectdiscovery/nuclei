@@ -200,3 +200,39 @@ func TestCancelledRequestDoesNotMatchAnEmptyDataPart(t *testing.T) {
 		t.Fatal("the read did not end with the scan")
 	}
 }
+
+// The cancel can land while the final read is in flight: the step's own read is
+// satisfied, the peer has said all it will, and the scan is cancelled before
+// that last read returns. The request has to report the cancellation instead of
+// nil, which is what a final read without the scan's context produced.
+func TestCancelDuringTheFinalReadEndsTheRequest(t *testing.T) {
+	address, received := networkCancelServer(t, func(conn net.Conn) {
+		_, _ = conn.Write([]byte("pong"))
+		<-t.Context().Done()
+	})
+
+	request := newCancelledStepRequest(t, nil, &Input{Data: "ping", Read: 4})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(contextargs.NewWithInput(ctx, address), nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the peer did not receive the request")
+	}
+	// the step's read takes the answer above; this leaves the final read in flight
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled, "the request did not end with the cancellation")
+	case <-time.After(8 * time.Second):
+		t.Fatal("the read did not end with the scan")
+	}
+}
