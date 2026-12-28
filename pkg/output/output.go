@@ -494,9 +494,8 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// A failing sink must not cost the record its other sinks: stdout being
 	// full says nothing about the output file.
 	var writeErrs []error
-	attempted, wrote := false, false
+	wrote := false
 	if !w.DisableStdout {
-		attempted = true
 		if err := writeRecord(w.stdoutWriter(), record, separator); err != nil {
 			writeErrs = append(writeErrs, err)
 		} else {
@@ -505,7 +504,6 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	}
 
 	if w.outputFile != nil {
-		attempted = true
 		data := record
 		if !w.json {
 			data = decolorizerRegex.ReplaceAll(data, nil)
@@ -521,7 +519,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		// and the result counts when any sink wrote it.
 		err := multierr.Combine(writeErrs...)
 		w.recordFailure(err)
-		if wrote || !attempted {
+		if wrote {
 			w.resultCount.Add(1)
 		}
 		return err
