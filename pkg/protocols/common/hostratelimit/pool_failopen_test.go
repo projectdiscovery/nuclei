@@ -165,3 +165,22 @@ func TestReleasedUnlimitedLimiterDoesNotAdmit(t *testing.T) {
 
 	require.ErrorIs(t, limiter.Wait(t.Context()), ErrLimiterStopped)
 }
+
+// TestStopAfterTheBudgetCameDueDoesNotAdmit covers the check that follows the
+// wait for a budget. The limiter is marked stopped while the request waits on
+// its timer, without the cancellation that would take the other branch, so only
+// the check after the timer can refuse it.
+func TestStopAfterTheBudgetCameDueDoesNotAdmit(t *testing.T) {
+	limiter, err := newPerHostRateLimiter(&types.Options{RateLimit: 1, RateLimitDuration: 200 * time.Millisecond})
+	require.NoError(t, err)
+	// Spend the only token so the next request waits about 200ms for the refill.
+	require.NoError(t, limiter.Wait(t.Context()))
+
+	afterAdmissionHook = func() {
+		afterAdmissionHook = nil
+		time.AfterFunc(100*time.Millisecond, func() { limiter.stopped.Store(true) })
+	}
+	t.Cleanup(func() { afterAdmissionHook = nil })
+
+	require.ErrorIs(t, limiter.Wait(t.Context()), ErrLimiterStopped)
+}
