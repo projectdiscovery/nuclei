@@ -1062,9 +1062,6 @@ func (r *Runner) RunEnumeration() error {
 		if matched {
 			results.CompareAndSwap(false, true)
 		}
-		// the client has drained: settle the completions held back for
-		// interaction traffic, unless a result was lost
-		executorEngine.CommitPendingCompletions()
 	}
 	if executorOpts.InputHelper != nil {
 		_ = executorOpts.InputHelper.Close()

@@ -115,9 +115,6 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	var writeFailed atomic.Bool
 
 	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
-	// sampled before any target runs, to tell whether this template produced
-	// interaction traffic at all
-	interactshBefore := e.interactshRegistered()
 
 	// A checkpoint's positions are indexes into the input list it was written for,
 	// so a window that starts past this run's last input describes another list.
@@ -168,7 +165,7 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 						return
 					}
 
-					match, err := e.executeTemplateOnInput(ctx, template, t.value)
+					match, err := e.executeTemplateOnInput(ctx, template, t.value, &contextargs.InteractionOwner{ResumeKey: template.ID, Index: t.index})
 					if err != nil {
 						if output.IsResultNotPersisted(err) {
 							persisted = false
@@ -277,20 +274,10 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 		return
 	}
 
-	// A template that produced interaction traffic holds its completion: the
-	// interactions arrive from the poll loop after this loop returned, and one
-	// whose result never reached a sink has to leave the template resumable.
-	// A template that registered nothing completes here, exactly as before.
-	commit := func() {
-		currentInfo.Lock()
-		currentInfo.Completed = true
-		currentInfo.Unlock()
-	}
-	if e.interactshRegistered() > interactshBefore {
-		e.deferCompletion(commit)
-		return
-	}
-	commit()
+	// Interaction traffic does not hold the completion: a result that arrives
+	// later and cannot be written reopens its own target, so the entry here is
+	// settled as it always was, unless that already happened.
+	currentInfo.MarkCompleted()
 }
 
 // resumeWindowOrNone drops a saved resume window that starts past the last
@@ -373,7 +360,7 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 }
 
 // executeTemplatesOnTarget execute given templates on given single target
-func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) (persisted bool) {
+func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, position uint32, results *atomic.Bool) (persisted bool) {
 	// all templates are executed on single target
 
 	// The target counts as done only when every result it produced reached a
@@ -464,7 +451,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 				defer e.options.ReleaseTemplateThread()
 			}
 
-			match, err := e.executeTemplateOnInput(ctx, template, value)
+			match, err := e.executeTemplateOnInput(ctx, template, value, &contextargs.InteractionOwner{ResumeKey: hostSprayResumeID, Index: position})
 			if err != nil {
 				if output.IsResultNotPersisted(err) {
 					writeFailed.Store(true)
@@ -571,7 +558,7 @@ func (e *Engine) tasksDone(count int64) {
 }
 
 // executeTemplateOnInput performs template execution for a single input and returns match status and error
-func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (matched bool, err error) {
+func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates.Template, value *contextargs.MetaInput, owner *contextargs.InteractionOwner) (matched bool, err error) {
 	// a pair skipped as a repeat of its origin is done as well
 	defer e.tasksDone(1)
 	planned, skip := e.claimPlanned(template, value)
@@ -620,6 +607,9 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	pinnedCtx := contextargs.WithCustomIP(ctx, value)
 	ctxArgs := contextargs.New(pinnedCtx)
 	ctxArgs.MetaInput = value
+	// the resume entry this execution owns, so an interaction whose result
+	// cannot be written reopens this target rather than the whole template
+	ctxArgs.InteractionOwner = owner
 	scanCtx := scan.NewScanContext(pinnedCtx, ctxArgs)
 
 	switch template.Type() {

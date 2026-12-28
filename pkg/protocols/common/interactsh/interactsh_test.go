@@ -3,6 +3,7 @@ package interactsh
 import (
 	stderrors "errors"
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"runtime"
 	"strings"
 	"sync"
@@ -441,7 +442,12 @@ func TestLostInteractionWithoutInputStillReportsTheFailure(t *testing.T) {
 	client.initializeCaches()
 
 	var lost []string
-	client.SetResultNotPersistedHook(func(input string) { lost = append(lost, input) })
+	var owners []*contextargs.InteractionOwner
+	client.SetResultNotPersistedHook(func(input string, owner *contextargs.InteractionOwner) {
+		lost = append(lost, input)
+		owners = append(owners, owner)
+	})
+	owner := &contextargs.InteractionOwner{ResumeKey: "no-input-oob.yaml", Index: 2}
 
 	data := &RequestData{
 		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{
@@ -456,9 +462,11 @@ func TestLostInteractionWithoutInputStillReportsTheFailure(t *testing.T) {
 			return []*output.ResultEvent{{TemplateID: "no-input-oob", MatcherStatus: true}}
 		},
 		Progress: &requestRoutingProgress{},
+		Owner:    owner,
 	}
 
 	client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data)
 
 	require.Equal(t, []string{""}, lost, "the failure is reported even when the request carries no input")
+	require.Equal(t, []*contextargs.InteractionOwner{owner}, owners, "the resume entry that owns the request is passed on, so the scan reopens that target")
 }

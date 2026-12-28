@@ -943,6 +943,7 @@ func (request *Request) executeRequestWithPayloads(
 		request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
 			Input:          input.MetaInput.Input,
+			Owner:          input.InteractionOwner,
 			Event:          event,
 			Operators:      request.CompiledOperators,
 			MatchFunc:      request.Match,

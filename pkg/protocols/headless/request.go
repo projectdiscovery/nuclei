@@ -284,6 +284,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		request.options.RegisterInteractshRequest(page.InteractshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
 			Input:          input.MetaInput.Input,
+			Owner:          input.InteractionOwner,
 			Event:          event,
 			Operators:      request.CompiledOperators,
 			MatchFunc:      request.Match,

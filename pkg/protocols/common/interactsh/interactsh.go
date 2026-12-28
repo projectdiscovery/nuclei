@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
@@ -49,11 +50,6 @@ type Client struct {
 	matchedTemplates gcache.Cache[string, bool]
 	// interactshURLs is a stored cache to track multiple interactsh markers
 	interactshURLs gcache.Cache[string, string]
-
-	// registered counts the interaction requests registered on this client. An
-	// execution samples it before and after its work: a loop that registered
-	// nothing produced no interaction traffic and completes as it always has.
-	registered atomic.Int64
 
 	eviction         time.Duration
 	pollDuration     time.Duration
@@ -442,7 +438,7 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 		// which the code and network protocols build, still has to leave its
 		// target resumable
 		if writeErr != nil && c.options.OnResultNotPersisted != nil {
-			c.options.OnResultNotPersisted(data.Input)
+			c.options.OnResultNotPersisted(data.Input, data.Owner)
 		}
 		if matched {
 			data.Event.InteractshMatched.Store(true)
@@ -456,20 +452,11 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 	return true
 }
 
-// Registered returns how many interaction requests have been registered on this
-// client, which is what tells an execution whether it produced interaction
-// traffic at all.
-func (c *Client) Registered() int64 {
-	if c == nil {
-		return 0
-	}
-	return c.registered.Load()
-}
-
-// SetResultNotPersistedHook installs the callback the poll loop calls with the
-// input of an interaction whose result could not be written. The execution that
-// has to keep that target is gone by then, so the hook is how it hears about it.
-func (c *Client) SetResultNotPersistedHook(hook func(input string)) {
+// SetResultNotPersistedHook installs the callback the poll loop calls for an
+// interaction whose result could not be written, with the input the request ran
+// for and the resume entry that owns it. The execution that has to keep that
+// target is gone by then, so the hook is how the scan hears about it.
+func (c *Client) SetResultNotPersistedHook(hook func(input string, owner *contextargs.InteractionOwner)) {
 	if c == nil || c.options == nil {
 		return
 	}
@@ -622,6 +609,12 @@ type RequestData struct {
 	// has to name the target the execution must keep.
 	Input string
 
+	// Owner is the resume entry of the execution that registered the request.
+	// A result that cannot be written reopens that entry, so the next resume
+	// runs the target again. It is nil for an execution the scan does not save
+	// progress for, such as a self-contained template.
+	Owner *contextargs.InteractionOwner
+
 	// These fields route delayed results back to the execution that registered
 	// the request when the Interactsh client is shared concurrently.
 	Output              output.Writer
@@ -636,7 +629,6 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 	if len(interactshURLs) == 0 {
 		return
 	}
-	c.registered.Add(1)
 	c.initializeCaches()
 	c.dropExpiredRequests()
 	for _, interactshURL := range interactshURLs {
