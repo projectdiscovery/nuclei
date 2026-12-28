@@ -489,7 +489,14 @@ func (e *ExecutorOptions) AddTemplateVars(input *contextargs.MetaInput, reqType 
 			if reqID != "" {
 				k = reqID + "_" + k
 			} else if reqType < templateTypes.InvalidProtocol {
-				k = reqType.String() + "_" + k
+				// an offline-http template has always written its variables with
+				// no prefix, because the type had no name; naming the type must
+				// not rename the variables a flow template reads
+				prefix := reqType.String()
+				if reqType == templateTypes.OfflineHTTPProtocol {
+					prefix = ""
+				}
+				k = prefix + "_" + k
 			}
 			templateCtx.Set(k, v)
 		}
