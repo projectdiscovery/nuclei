@@ -190,6 +190,16 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 	}
 
 	if !applicable {
+		// The template sent nothing for this target, and the run used to report
+		// that as "No results found" like any other scan: the only trace was a
+		// verbose line per rule. One line per template says it at the default
+		// verbosity; the rest stay verbose so a scan of many targets stays
+		// readable.
+		if !request.fuzzNoMatchLogged.Swap(true) {
+			gologger.Print().Msgf("[%v] [%s] fuzz: no fuzzing rule matched %s, so the template sent no request for it; later targets report this only with -v\n", "WRN", request.options.TemplateID, input.MetaInput.Input)
+		} else {
+			gologger.Verbose().Msgf("[%s] fuzz: no rule was applicable for %s\n", request.options.TemplateID, input.MetaInput.Input)
+		}
 		return fmt.Errorf("no rule was applicable for this request: %v", input.MetaInput.Input)
 	}
 

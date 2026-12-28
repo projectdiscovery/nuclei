@@ -1,6 +1,7 @@
 package http
 
 import (
+	"sync/atomic"
 	"bytes"
 	"fmt"
 	"math"
@@ -145,6 +146,11 @@ type Request struct {
 
 	// Fuzzing describes schema to fuzz http requests
 	Fuzzing []*fuzz.Rule `yaml:"fuzzing,omitempty" json:"fuzzing,omitempty" jsonschema:"title=fuzzin rules for http fuzzing,description=Fuzzing describes rule schema to fuzz http requests"`
+	// fuzzNoMatchLogged makes the warning that no fuzzing rule matched a target
+	// print once per template: the same template sends nothing for every target
+	// whose request holds none of its parts, and a line per target would bury the
+	// scan it is meant to explain.
+	fuzzNoMatchLogged atomic.Bool
 	// description: |
 	//   Analyzer is an analyzer to use for matching the response.
 	Analyzer *analyzers.AnalyzerTemplate `yaml:"analyzer,omitempty" json:"analyzer,omitempty" jsonschema:"title=analyzer for http request,description=Analyzer for HTTP Request"`
