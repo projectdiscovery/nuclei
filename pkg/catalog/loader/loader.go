@@ -969,12 +969,18 @@ func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template 
 	for _, workflowPath := range includedWorkflows {
 		loaded, err := store.config.ExecutorOptions.Parser.LoadWorkflow(workflowPath, store.config.Catalog)
 		if err != nil {
+			if !loaded {
+				store.recordLoadFailure(workflowPath, err)
+			}
 			store.logger.Warning().Msgf("Could not load workflow %s: %s\n", workflowPath, err)
 		}
 
 		if loaded {
 			parsed, err := templates.Parse(workflowPath, store.preprocessor, store.parseExecutorOptions())
 			if err != nil {
+				if !errors.Is(err, templates.ErrIncompatibleWithOfflineMatching) {
+					store.recordLoadFailure(workflowPath, err)
+				}
 				store.logger.Warning().Msgf("Could not parse workflow %s: %s\n", workflowPath, err)
 			} else if parsed != nil {
 				loadedWorkflows = append(loadedWorkflows, parsed)

@@ -186,3 +186,27 @@ http:
 	require.Contains(t, failures[0].Cause.Error(), "duplicate template id")
 	require.Contains(t, failures[0].Cause.Error(), first)
 }
+
+// TestScanReportsWorkflowsThatFailedToLoad covers -w: a workflow that does not
+// parse, or misses a mandatory field, is dropped the same way a template is,
+// and has to be reported the same way. A plain template in the workflow
+// directory is not a workflow and is not a failure.
+func TestScanReportsWorkflowsThatFailedToLoad(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.yaml")
+	unnamed := filepath.Join(dir, "unnamed.yaml")
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nworkflows:\n  - template: [\"unclosed\n"), 0o600))
+	require.NoError(t, os.WriteFile(unnamed, []byte("id: unnamed\ninfo:\n  author: pdteam\n  severity: info\nworkflows:\n  - template: missing.yaml\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plain.yaml"), []byte(loadFailureGoodTemplate), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-workflows", dir)
+	store.finalTemplates = nil
+	store.finalWorkflows = []string{dir}
+	require.NoError(t, store.Load())
+
+	require.Empty(t, store.Workflows())
+	failures := store.LoadFailures()
+	require.Len(t, failures, 2, "both broken workflows have to be reported: %v", failures)
+	require.Equal(t, broken, failures[0].Path)
+	require.Equal(t, unnamed, failures[1].Path)
+}
