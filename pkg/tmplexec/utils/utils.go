@@ -4,6 +4,7 @@ package utils
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -22,12 +23,22 @@ import (
 // imported here, it reaches this package through tmplexec and would cycle.
 const interactshUnavailableStats = "interactsh-unavailable-requests"
 
+// interactshUnavailableReported guards the one default-verbosity line: a scan
+// makes many such requests and the user needs to read the cause once.
+var interactshUnavailableReported atomic.Bool
+
 // countInteractshUnavailable counts a request that could not get an interaction
 // URL: it never left, so its template ran less than it was asked to. Without
 // the count a scan with an unreachable OAST server reads as "no results found".
+// The first one is also printed at the default verbosity, because the per-request
+// warning is hidden there.
 func countInteractshUnavailable(err error) {
-	if errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized) {
-		stats.Increment(interactshUnavailableStats)
+	if !errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized) {
+		return
+	}
+	stats.Increment(interactshUnavailableStats)
+	if !interactshUnavailableReported.Swap(true) {
+		gologger.Print().Msgf("[%v] Could not get an interaction URL, so templates that need one cannot run: %s", "WRN", err)
 	}
 }
 
