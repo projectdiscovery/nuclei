@@ -1,6 +1,7 @@
 package list
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -108,7 +109,8 @@ func Test_expandCIDR(t *testing.T) {
 		require.Nil(t, err, "could not create temporary input file")
 		input := &ListInputProvider{hostMap: hm}
 
-		ips := expand.CIDR(tt.cidr)
+		ips, err := expand.CIDR(tt.cidr)
+		require.NoError(t, err)
 		input.addTargets("", ips, nil)
 		// scan
 		got := []string{}
@@ -290,7 +292,15 @@ func Test_expandASNInputValue(t *testing.T) {
 		require.Nil(t, err, "could not create temporary input file")
 		input := &ListInputProvider{hostMap: hm}
 		// get the IP addresses for ASN number
-		ips := expand.ASN(tt.asn)
+		ips, err := expand.ASN(tt.asn, nil)
+		var lookupErr *expand.LookupError
+		if errors.As(err, &lookupErr) {
+			// the lookup talks to asnmap, and the credentials above only prove it
+			// is configured: an outage or a rate limit is not this test's failure
+			t.Skipf("Skipping asnmap test as the lookup failed: %v", err)
+		}
+		// anything else is a defect in the expansion and fails the test
+		require.NoError(t, err)
 		input.addTargets("", ips, nil)
 		// scan the hmap
 		got := []string{}
@@ -353,4 +363,64 @@ func TestStreamModeAppliesExcludedHosts(t *testing.T) {
 		return true
 	})
 	require.Equal(t, []string{"http://192.0.2.20/"}, got)
+}
+
+// TestAddInputReportsAnASNThatCannotBeExpanded pins the target case: an ASN
+// that resolves to nothing used to vanish, and the run reported success having
+// scanned no target at all.
+func TestAddInputReportsAnASNThatCannotBeExpanded(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		// the lookup is answered by the test, so the case does not depend on
+		// the service being reachable or on a key being configured
+		asnResolver: func(string) ([]*net.IPNet, error) { return nil, errors.New("lookup failed") },
+	}
+	t.Cleanup(input.Close)
+
+	err = input.addInput("exec", "AS0")
+	require.Error(t, err, "an ASN that cannot be expanded must fail the run, not scan nothing")
+	require.Contains(t, err.Error(), "AS0")
+}
+
+// TestAddInputReportsAnASNThatResolvesToNoRange pins the other failure: the
+// lookup answered and the answer held no range, which is a defect in the input
+// rather than an unavailable service, so it fails the run instead of skipping.
+func TestAddInputReportsAnASNThatResolvesToNoRange(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		asnResolver:   func(string) ([]*net.IPNet, error) { return nil, nil },
+	}
+	t.Cleanup(input.Close)
+
+	err = input.addInput("exec", "AS0")
+	require.Error(t, err, "an ASN that resolves to no range must fail the run")
+	require.Contains(t, err.Error(), "no range")
+}
+
+// TestInitializeInputSourcesReportsAnExcludedASNThatCannotBeResolved pins the
+// exclusion case: an exclusion that resolves to nothing excluded nothing, so
+// the scan ran against the hosts it was told to leave alone.
+func TestInitializeInputSourcesReportsAnExcludedASNThatCannotBeResolved(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		excludedHosts: make(map[string]struct{}),
+		asnResolver:   func(string) ([]*net.IPNet, error) { return nil, errors.New("lookup failed") },
+	}
+	t.Cleanup(input.Close)
+
+	err = input.initializeInputSources(&Options{Options: &types.Options{ExcludeTargets: []string{"AS0"}}})
+	require.Error(t, err, "an exclusion that cannot be resolved must be reported, not silently dropped")
+	require.Contains(t, err.Error(), "AS0")
 }
