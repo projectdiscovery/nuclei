@@ -1037,7 +1037,9 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	// matched against the first half. readExactly already collects a step's
 	// prompt that way, with a short idle window after the first segment so a peer
 	// that has finished talking does not hold the step for its whole timeout.
-	return readExactly(conn, n, timeout)
+	// This helper is exported and carries no context of its own, so there is
+	// nothing to cancel it with: the timeout is what bounds the read.
+	return readExactly(context.Background(), conn, n, timeout)
 }
 
 // markHostError checks if the error is a unreponsive host error and marks it
