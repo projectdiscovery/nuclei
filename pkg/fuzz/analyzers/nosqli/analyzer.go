@@ -95,7 +95,7 @@ var engineErrors = []engineError{
 	{"Cassandra", regexp.MustCompile(`(?i)com\.datastax\.driver\.exceptions`)},
 	{"Neo4j", regexp.MustCompile(`(?i)\bNeo\.ClientError\b`)},
 	{"Neo4j", regexp.MustCompile(`(?i)\bCypherSyntaxError\b`)},
-	{"Neo4j", regexp.MustCompile(`(?i)org\.neo4j\.driver`)},
+	{"Neo4j", regexp.MustCompile(`(?i)org\.neo4j\.driver\.[A-Za-z.]*(Exception|Error)`)},
 	{"Redis", regexp.MustCompile(`(?i)WRONGTYPE Operation against a key`)},
 	{"Redis", regexp.MustCompile(`(?i)ERR wrong number of arguments for`)},
 	{"Redis", regexp.MustCompile(`(?i)ERR value is not an integer or out of range`)},

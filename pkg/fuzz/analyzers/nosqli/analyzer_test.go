@@ -81,6 +81,17 @@ func TestMatchEngineError(t *testing.T) {
 			hit:  false,
 		},
 		{
+			name:   "a neo4j driver exception",
+			body:   `org.neo4j.driver.exceptions.ClientException: Invalid input '='`,
+			engine: "Neo4j",
+			hit:    true,
+		},
+		{
+			name: "a page that tells you to use the neo4j driver",
+			body: `Use org.neo4j.driver to connect to the database.`,
+			hit:  false,
+		},
+		{
 			name: "input validation that names no engine",
 			body: `Invalid input postal code: expected 5 digits`,
 			hit:  false,
