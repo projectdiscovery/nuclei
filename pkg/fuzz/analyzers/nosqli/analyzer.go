@@ -77,6 +77,10 @@ var duplicateKey = regexp.MustCompile(`(?i)E11000`)
 
 var engineErrors = []engineError{
 	{"MongoDB", regexp.MustCompile(`(?i)\bMongoParseError\b`)},
+	// The driver names alone also cover write, constraint and timeout failures,
+	// so they count only beside a message about a query that did not parse, in
+	// either order.
+	{"MongoDB", regexp.MustCompile(`(?is)\bMongo(Server)?Error\b.{0,400}?(SyntaxError|Regular expression is invalid)|(SyntaxError|Regular expression is invalid).{0,400}?\bMongo(Server)?Error\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)\bBSON(Type|Object)?Error\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Cast to ObjectId failed for value`)},
 	{"MongoDB", regexp.MustCompile(`(?i)unknown (top level )?operator: \$`)},

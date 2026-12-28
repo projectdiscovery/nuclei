@@ -90,6 +90,42 @@ func TestMatchEngineError(t *testing.T) {
 			hit:    true,
 		},
 		{
+			name:   "mongo where string broken by a quote",
+			body:   `MongoServerError: SyntaxError: unterminated string literal`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo executor error from a broken where",
+			body:   `MongoServerError: Executor error during find command :: caused by :: SyntaxError: unterminated string literal`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo broken regex",
+			body:   `MongoServerError: Regular expression is invalid: missing closing parenthesis`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "legacy mongo error with a syntax error",
+			body:   `MongoError: SyntaxError: unterminated string literal`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo syntax error with the driver name after the message",
+			body:   `{"errmsg":"SyntaxError: unterminated string literal","name":"MongoServerError"}`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
+			name:   "mongo broken regex with the driver name after the message",
+			body:   `{"message":"Regular expression is invalid: unmatched parentheses","name":"MongoError"}`,
+			engine: "MongoDB",
+			hit:    true,
+		},
+		{
 			name:   "an elasticsearch parse error that echoes E11000 from the input",
 			body:   `{"error":{"type":"parsing_exception","reason":"E11000'"}}`,
 			engine: "Elasticsearch",
