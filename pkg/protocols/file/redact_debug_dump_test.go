@@ -43,8 +43,7 @@ func TestDumpedFileSnippetMasksCredentials(t *testing.T) {
 
 	// the operators result carries the matched word, so the highlighter decorates
 	// the header name before the value: masking after that would miss it
-	result := &operators.Result{Matched: true}
-	result.Matches["Authorization"] = []string{"Authorization"}
+	result := &operators.Result{Matched: true, Matches: map[string][]string{"Authorization": {"Authorization"}}}
 	matches := []FileMatch{{Raw: "Authorization: Bearer S3CRET-TOKEN-VALUE", Line: 3, Match: true}}
 	dumpResponse(&output.InternalWrappedEvent{OperatorsResult: result}, executerOpts, request.debugRedactor, matches, "/tmp/account.txt")
 
