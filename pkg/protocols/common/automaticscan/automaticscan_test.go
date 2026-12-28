@@ -288,3 +288,32 @@ func TestCollectTagsKeepsAnEarlierBlocksResult(t *testing.T) {
 
 	require.Contains(t, tags, "wordpress", "the earlier block matched")
 }
+
+// A detection that did not succeed reports a result for the block that failed,
+// and a block with extractors and no matchers names nothing. Its tags are not
+// evidence that the target runs the product, so they are not collected.
+func TestCollectTagsSkipsAnUnnamedResultOfAFailedDetection(t *testing.T) {
+	template := &templates.Template{ID: "extract-only-detect", Info: model.Info{Name: "extract only detect", Tags: stringslice.StringSlice{Value: []string{"extract-only"}}}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: false, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Empty(t, tags, "a block that named no matcher says nothing about the target")
+}
+
+// A network template is tagged "network" and a javascript one "js", so the
+// protocol's alias is dropped as well as its canonical name. Type().String()
+// reports the canonical name only.
+func TestIsProtocolTagDropsTheProtocolAlias(t *testing.T) {
+	require.True(t, isProtocolTag("tcp", "tcp"))
+	require.True(t, isProtocolTag("network", "tcp"), "a network template is tagged network")
+	require.True(t, isProtocolTag("javascript", "javascript"))
+	require.True(t, isProtocolTag("js", "javascript"), "a javascript template is tagged js")
+	require.False(t, isProtocolTag("js", "tcp"))
+	require.False(t, isProtocolTag("network", "javascript"))
+	require.False(t, isProtocolTag("acme", "tcp"), "a product tag is kept")
+	require.False(t, isProtocolTag("network", ""), "a template with no protocol keeps its tags")
+}

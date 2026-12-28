@@ -385,6 +385,29 @@ var roleTags = map[string]struct{}{
 	"tech": {}, "waf": {}, "favicon": {}, "detect": {},
 }
 
+// protocolAliases are the other names a template's protocol carries in its tags,
+// keyed by the name Type().String() reports. A network template is tagged
+// "network" and a javascript one "js", so the canonical name alone leaves the
+// alias to pass the whole-word test.
+var protocolAliases = map[string][]string{
+	"tcp":        {"network"},
+	"javascript": {"js"},
+}
+
+// isProtocolTag reports whether a tag names the protocol the template runs over
+// rather than the product it found.
+func isProtocolTag(tag, protocol string) bool {
+	if protocol != "" && tag == protocol {
+		return true
+	}
+	for _, alias := range protocolAliases[protocol] {
+		if tag == alias {
+			return true
+		}
+	}
+	return false
+}
+
 // collectTags records what one detection template matched on a target: every
 // matcher name it reported, and the tags that name the product the template is
 // for.
@@ -425,6 +448,13 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		// The operator result holds the names of one block only, and a template
 		// that matches in several blocks reports one result per block.
 		matcherName := normalizeTagName(result.MatcherName)
+		if matcherName == "" && !event.OperatorsResult.Matched {
+			// A detection that did not succeed gives no evidence that a block
+			// without a matcher name matched: a template with extractors and no
+			// matchers reports such a result for the block that failed, and its
+			// tags say nothing about the target.
+			continue
+		}
 		if _, failed := failedNames[matcherName]; failed {
 			// this result is the failed detection's own, not an earlier block's
 			continue
@@ -455,7 +485,7 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 			// what the template is, not what it found: "tomcat-http-detect" carries
 			// http as a whole word, and keeping it would select every template
 			// written over http
-			if tag == protocol || tag == severity {
+			if isProtocolTag(tag, protocol) || tag == severity {
 				continue
 			}
 			// the word match only narrows what the substring test picks
