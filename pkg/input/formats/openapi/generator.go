@@ -27,6 +27,7 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/projectdiscovery/utils/generic"
 	mapsutil "github.com/projectdiscovery/utils/maps"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -566,7 +567,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					cloned.ContentLength = int64(len(encoded))
 					// body = encoded
 					cloned.Body = io.NopCloser(strings.NewReader(encoded))
-					cloned.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					cloned.Header.Set("Content-Type", content)
 				}
 			case "multipart/form-data":
 				if values, ok := val.(map[string]interface{}); ok {
@@ -595,7 +596,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				// body = str
 				cloned.Body = io.NopCloser(strings.NewReader(str))
 				cloned.ContentLength = int64(len(str))
-				cloned.Header.Set("Content-Type", "text/plain")
+				cloned.Header.Set("Content-Type", content)
 			case "application/octet-stream":
 				str := types.ToString(val)
 				if str == "" {
@@ -655,15 +656,21 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 }
 
 // bodyMediaType returns the media type whose encoding a request body of the
-// given content type uses: parameters such as a charset are dropped, and a
-// "+json" or "+xml" type (RFC 6839) is encoded as JSON or XML. A range such as
-// "application/*+json" is returned as it is, because it cannot be sent as a
-// Content-Type.
+// given content type uses: parameters are dropped, and a "+json" or "+xml" type
+// (RFC 6839) is encoded as JSON or XML. A type that cannot be sent as it is
+// written is returned unchanged, so no encoding matches it: a range such as
+// "application/*+json", an invalid header value, or a charset other than UTF-8.
 func bodyMediaType(content string) string {
-	mediaType, _, err := mime.ParseMediaType(content)
-	switch {
-	case err != nil || strings.Contains(mediaType, "*"):
+	mediaType, params, err := mime.ParseMediaType(content)
+	if err != nil || strings.Contains(mediaType, "*") || !httpguts.ValidHeaderFieldValue(content) {
 		return content
+	}
+	switch strings.ToLower(params["charset"]) {
+	case "", "utf-8", "us-ascii":
+	default:
+		return content
+	}
+	switch {
 	case strings.HasSuffix(mediaType, "+json"):
 		return "application/json"
 	case strings.HasSuffix(mediaType, "+xml"), mediaType == "text/xml":
