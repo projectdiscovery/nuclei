@@ -17,5 +17,5 @@ func changeTimeOf(info os.FileInfo) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	return time.Unix(stat.Ctimespec.Sec, stat.Ctimespec.Nsec), true
+	return time.Unix(int64(stat.Ctimespec.Sec), int64(stat.Ctimespec.Nsec)), true
 }
