@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,4 +162,109 @@ func TestAWSSignatureConcurrentPooledScopesAndSignedContentSHA256(t *testing.T) 
 	gotErrs := append([]error(nil), errs...)
 	errMu.Unlock()
 	require.Empty(t, gotErrs)
+}
+
+func TestAWSSignaturePartialStaticCredentialsDoNotFallback(t *testing.T) {
+	const (
+		staticID      = "test-static-key-id"
+		staticSecret  = "test-static-secret-key"
+		ambientID     = "test-ambient-key-id"
+		ambientSecret = "test-ambient-secret-key"
+		ambientToken  = "test-ambient-session-token"
+	)
+
+	tmpDir := t.TempDir()
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", ambientID)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", ambientSecret)
+	t.Setenv("AWS_SESSION_TOKEN", ambientToken)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(tmpDir, "nonexistent-credentials"))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(tmpDir, "nonexistent-config"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	var (
+		mu       sync.Mutex
+		gotAuth  string
+		gotToken string
+		reqCount int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reqCount++
+		gotAuth = r.Header.Get("Authorization")
+		gotToken = r.Header.Get("X-Amz-Security-Token")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	eo := testutils.NewMockExecuterOptions(options, nil)
+	t.Cleanup(eo.RateLimiter.Stop)
+
+	req := &Request{
+		Signature: SignatureTypeHolder{Value: AWSSignature},
+		Raw: []string{
+			"GET / HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+		},
+	}
+	require.NoError(t, req.Compile(eo))
+
+	resetCapture := func() {
+		mu.Lock()
+		reqCount = 0
+		gotAuth = ""
+		gotToken = ""
+		mu.Unlock()
+	}
+
+	cases := []struct {
+		name      string
+		meta      output.InternalEvent
+		wantErr   bool
+		wantKeyID string
+	}{
+		{
+			name:      "both static credentials",
+			meta:      output.InternalEvent{"aws-id": staticID, "aws-secret": staticSecret},
+			wantKeyID: staticID,
+		},
+		{
+			name:    "only aws-id fails without sending request",
+			meta:    output.InternalEvent{"aws-id": staticID},
+			wantErr: true,
+		},
+		{
+			name:    "only aws-secret fails without sending request",
+			meta:    output.InternalEvent{"aws-secret": staticSecret},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCapture()
+			in := contextargs.NewWithInput(context.Background(), server.URL)
+			err := req.ExecuteWithResults(in, tc.meta, nil, func(*output.InternalWrappedEvent) {})
+
+			mu.Lock()
+			count, auth, token := reqCount, gotAuth, gotToken
+			mu.Unlock()
+
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Zero(t, count, "request must not be sent when static AWS credentials are incomplete")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			require.Contains(t, auth, "Credential="+tc.wantKeyID+"/")
+			require.Empty(t, token)
+		})
+	}
 }

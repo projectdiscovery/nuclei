@@ -22,14 +22,24 @@ type SignerArgs interface {
 func NewSigner(args SignerArgs) (signer Signer, err error) {
 	switch signerArgs := args.(type) {
 	case *AWSOptions:
-		awsSigner, err := NewAwsSigner(signerArgs)
-		if err != nil {
-			awsSigner, err = NewAwsSignerFromConfig(signerArgs)
-			if err != nil {
-				return nil, err
-			}
+		if signerArgs == nil {
+			return nil, errors.New("aws signer options cannot be nil")
 		}
-		return awsSigner, err
+		hasID := signerArgs.AwsID != ""
+		hasSecret := signerArgs.AwsSecretToken != ""
+		if hasID != hasSecret {
+			return nil, errors.New("both aws-id and aws-secret must be provided for static AWS credentials")
+		}
+		var awsSigner *AWSSigner
+		if hasID {
+			awsSigner, err = NewAwsSigner(signerArgs)
+		} else {
+			awsSigner, err = NewAwsSignerFromConfig(signerArgs)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return awsSigner, nil
 	default:
 		return nil, errors.New("unknown signature arguments type")
 	}

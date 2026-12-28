@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -198,4 +199,91 @@ func TestAWSSignerSignHTTPReplacesNonCanonicalContentSHA256Header(t *testing.T) 
 			require.NoError(t, verifySigV4Header(req, accessKey, secretKey, "us-east-1", "s3", wantHash))
 		})
 	}
+}
+
+func TestNewSignerAWSCredentialSelection(t *testing.T) {
+	const (
+		staticID      = "test-static-key-id"
+		staticSecret  = "test-static-secret-key"
+		ambientID     = "test-ambient-key-id"
+		ambientSecret = "test-ambient-secret-key"
+		ambientToken  = "test-ambient-session-token"
+	)
+
+	tmpDir := t.TempDir()
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", ambientID)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", ambientSecret)
+	t.Setenv("AWS_SESSION_TOKEN", ambientToken)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(tmpDir, "nonexistent-credentials"))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(tmpDir, "nonexistent-config"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	t.Run("both static credentials provided", func(t *testing.T) {
+		s, err := NewSigner(&AWSOptions{
+			AwsID:          staticID,
+			AwsSecretToken: staticSecret,
+			Region:         "us-east-1",
+			Service:        "sts",
+		})
+		require.NoError(t, err)
+
+		req, err := http.NewRequest(http.MethodGet, "https://example.amazonaws.com/", nil)
+		require.NoError(t, err)
+		require.NoError(t, s.SignHTTP(context.Background(), req))
+		require.Empty(t, req.Header.Get("X-Amz-Security-Token"))
+		require.NoError(t, verifySigV4Header(req, staticID, staticSecret, "us-east-1", "sts", defaultEmptyPayloadHash))
+	})
+
+	t.Run("neither static credential falls back to ambient config", func(t *testing.T) {
+		s, err := NewSigner(&AWSOptions{
+			Region:  "us-east-1",
+			Service: "sts",
+		})
+		require.NoError(t, err)
+
+		req, err := http.NewRequest(http.MethodGet, "https://example.amazonaws.com/", nil)
+		require.NoError(t, err)
+		require.NoError(t, s.SignHTTP(context.Background(), req))
+		require.Contains(t, req.Header.Get("Authorization"), "Credential="+ambientID+"/")
+		require.Equal(t, ambientToken, req.Header.Get("X-Amz-Security-Token"))
+	})
+
+	t.Run("only aws-id returns error without ambient fallback", func(t *testing.T) {
+		s, err := NewSigner(&AWSOptions{
+			AwsID:   staticID,
+			Region:  "us-east-1",
+			Service: "sts",
+		})
+		require.Error(t, err)
+		require.Nil(t, s)
+	})
+
+	t.Run("only aws-secret returns error without ambient fallback", func(t *testing.T) {
+		s, err := NewSigner(&AWSOptions{
+			AwsSecretToken: staticSecret,
+			Region:         "us-east-1",
+			Service:        "sts",
+		})
+		require.Error(t, err)
+		require.Nil(t, s)
+	})
+
+	t.Run("nil options returns error", func(t *testing.T) {
+		s, err := NewSigner((*AWSOptions)(nil))
+		require.Error(t, err)
+		require.True(t, s == nil)
+	})
+
+	t.Run("missing ambient credentials returns untyped nil signer", func(t *testing.T) {
+		t.Setenv("AWS_ACCESS_KEY_ID", "")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+		t.Setenv("AWS_SESSION_TOKEN", "")
+		s, err := NewSigner(&AWSOptions{
+			Region:  "us-east-1",
+			Service: "sts",
+		})
+		require.Error(t, err)
+		require.True(t, s == nil)
+	})
 }
