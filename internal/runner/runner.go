@@ -1317,17 +1317,15 @@ var writeResumeFile = func(path string, data []byte) error {
 	// a scan running as root replace any file. Writing through the link leaves the
 	// kernel following it, with the permission checks it enforces.
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		// a link that cannot be resolved at all, such as a loop, is reported by the
-		// resolver: writing through it would only say the kernel gave up
-		if _, resolveErr := resolveCheckpointPath(path); resolveErr != nil {
-			return resolveErr
-		}
+		// A checkpoint reached through a symlink is written through the link rather
+		// than beside the file it names. Resolving the link here and renaming onto
+		// its target would do the write in user space, where the kernel's
+		// protected_symlinks check does not apply: a link planted in a shared sticky
+		// directory would let a scan running as root replace any file. Writing
+		// through the link leaves the kernel following it, with the permission
+		// checks it enforces, and a link that cannot be followed, such as a loop, is
+		// reported by the write itself.
 		return writeResumeFileInPlace(path, data)
-	}
-
-	path, err := resolveCheckpointPath(path)
-	if err != nil {
-		return err
 	}
 
 	// A checkpoint the user write-protected is not replaced: the rename only needs
@@ -1475,130 +1473,6 @@ func syncDirectory(dir string) error {
 	return handle.Sync()
 }
 
-// requireDirectory rejects an intermediate component of a link target that is
-// not an existing directory, so a target such as "file/../other.cfg" cannot step
-// out of a component the kernel never entered and replace an unrelated file.
-func requireDirectory(path, target string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("resolve the resume checkpoint link target %q: %w", target, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("resolve the resume checkpoint link target %q: %s is not a directory", target, path)
-	}
-	return nil
-}
-
-// maxLinkDepth bounds the link traversal of resolveLinkTarget, so a loop of
-// links ends at the write instead of spinning here.
-const maxLinkDepth = 32
-
-// resolveLinkTarget resolves a symlink's target the way the kernel reads it:
-// component by component, where ".." steps up from the directory the previous
-// component actually resolved to, and a component that is itself a link is
-// followed even when what it names does not exist yet. A target such as
-// "pivot/../checkpoint.cfg", where "pivot" is a link to "../remote/sub", names
-// "remote/checkpoint.cfg"; collapsing the ".." against the link's own name
-// instead picks an unrelated file in the link's directory, and the rename would
-// overwrite it. filepath.Join cannot be used for this because it cleans the
-// path before anything is resolved.
-// maxLinkExpansions bounds the links followed while resolving one checkpoint
-// path. Depth alone does not: a chain whose links each name the previous one
-// twice resolves that link twice at every level, so a depth limit still allows an
-// exponential walk over the filesystem, and this runs while a scan is shutting
-// down.
-const maxLinkExpansions = 256
-
-func resolveLinkTarget(linkPath, target string) (string, error) {
-	budget := maxLinkExpansions
-	return resolveTarget(linkPath, target, 0, &budget)
-}
-
-func resolveTarget(linkPath, target string, depth int, budget *int) (string, error) {
-	if depth > maxLinkDepth {
-		// A loop of links, or links nested past what is worth following: where the
-		// checkpoint belongs is not knowable, so the write reports it instead of
-		// replacing a link in the chain with the checkpoint file.
-		return "", fmt.Errorf("resolve the resume checkpoint link %s: more than %d links nested, which is a loop or a chain this will not follow", linkPath, maxLinkDepth)
-	}
-	base, err := filepath.EvalSymlinks(filepath.Dir(linkPath))
-	if err != nil {
-		base = filepath.Dir(linkPath)
-	}
-	// the base has to be absolute: filepath.Dir(".") is ".", so a ".." in the
-	// target would step up from "." and stay there, and the checkpoint would be
-	// written beside the link rather than where the link points.
-	if abs, err := filepath.Abs(base); err == nil {
-		base = abs
-	}
-
-	current := base
-	if filepath.IsAbs(target) {
-		// keep the volume and the root: "C:\" and a UNC share are not components
-		// that can be joined one by one
-		current = filepath.VolumeName(target) + string(filepath.Separator)
-		target = strings.TrimPrefix(target, current)
-	}
-
-	parts := strings.Split(filepath.ToSlash(target), "/")
-	for i, part := range parts {
-		last := i == len(parts)-1
-		switch part {
-		case "", ".":
-		case "..":
-			current = filepath.Dir(current)
-		default:
-			next := filepath.Join(current, part)
-			if info, err := os.Lstat(next); err == nil && info.Mode()&os.ModeSymlink != 0 {
-				// a link that cannot be resolved because its target is missing is
-				// still a link: following it keeps it, where replacing it with the
-				// checkpoint file would destroy it
-				if linkTarget, err := os.Readlink(next); err == nil {
-					if *budget <= 0 {
-						return "", fmt.Errorf("resolve the resume checkpoint link %s: more than %d links followed, which is a chain this will not follow", linkPath, maxLinkExpansions)
-					}
-					*budget--
-					resolved, err := resolveTarget(next, linkTarget, depth+1, budget)
-					if err != nil {
-						return "", err
-					}
-					current = resolved
-					if !last {
-						if err := requireDirectory(current, target); err != nil {
-							return "", err
-						}
-					}
-					continue
-				}
-			}
-			if !last {
-				// an intermediate component has to be a directory: consuming a
-				// following ".." from a component the kernel never entered, as in
-				// "file/../other.cfg", would name an unrelated file
-				if err := requireDirectory(next, target); err != nil {
-					return "", err
-				}
-			}
-			current = next
-		}
-	}
-	return current, nil
-}
-
-// resolveCheckpointPath follows a checkpoint reached through a symlink to the file
-// the link names. A link whose target does not exist yet resolves to the target it
-// names, so the link stays a link and the checkpoint is created where it points.
-func resolveCheckpointPath(path string) (string, error) {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved, nil
-	}
-	target, err := os.Readlink(path)
-	if err != nil {
-		return path, nil
-	}
-	return resolveLinkTarget(path, target)
-}
-
 // errNoRecoveryCopy reports a save that could not put the bytes anywhere but the
 // checkpoint itself, which is what makes the caller keep its own copy.
 var errNoRecoveryCopy = errors.New("no recovery copy could be saved")
@@ -1732,13 +1606,6 @@ func saveResumeCopy(path string, data []byte) (string, error) {
 
 // SaveResumeConfig to file
 func (r *Runner) SaveResumeConfig(path string) error {
-	dir := filepath.Dir(path)
-	if !fileutil.FolderExists(dir) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create resume directory %q: %w", dir, err)
-		}
-	}
-
 	// The checkpoint says which input list its positions describe, so a resumed
 	// scan can tell whether they still apply. A loaded checkpoint keeps its
 	// digest until the final list is applied, so an early interrupt cannot pair

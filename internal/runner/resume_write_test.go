@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -300,12 +299,14 @@ func TestSaveResumeConfigKeepsANestedDanglingLink(t *testing.T) {
 }
 
 // TestSaveResumeConfigReportsALinkLoop guards a chain of links that never reaches
-// a file: where the checkpoint belongs cannot be known, so the write reports the
-// chain rather than replacing a link in it with the checkpoint file.
+// a file: the write follows the link the way the kernel does, reports the loop,
+// and leaves the progress it could not place in a named copy rather than losing
+// it. The link in the loop stays a link.
 func TestSaveResumeConfigReportsALinkLoop(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symlink needs a privilege the test user may not have")
 	}
+	useTemporaryCache(t)
 	dir := t.TempDir()
 	inner := filepath.Join(dir, "inner")
 	require.NoError(t, os.Symlink("inner", inner))
@@ -313,10 +314,12 @@ func TestSaveResumeConfigReportsALinkLoop(t *testing.T) {
 	require.NoError(t, os.Symlink("inner", link))
 
 	runner := &Runner{resumeCfg: types.NewResumeCfg()}
-	require.ErrorContains(t, runner.SaveResumeConfig(link), "links nested")
+	err := runner.SaveResumeConfig(link)
+	require.ErrorContains(t, err, "too many levels of symbolic links")
+	require.ErrorContains(t, err, "the progress was saved to", "the checkpoint the write could not place is kept and named")
 
-	info, err := os.Lstat(inner)
-	require.NoError(t, err)
+	info, statErr := os.Lstat(inner)
+	require.NoError(t, statErr)
 	require.NotZero(t, info.Mode()&os.ModeSymlink, "a link in the loop was replaced by a regular file")
 }
 
@@ -653,25 +656,4 @@ func TestSaveResumeFileInPlaceDoesNotReportAFailedSyncAsAFailedSave(t *testing.T
 		require.NoError(t, err)
 		require.JSONEq(t, `{"resumeFrom":{"position":3}}`, string(content))
 	})
-}
-
-// A chain whose links each name the previous one twice resolves that link twice
-// at every level. The depth limit alone still allows that walk, and it runs while
-// a scan is shutting down, so the total number of links followed is bounded too.
-func TestResolvingALinkChainStopsAtTheExpansionBudget(t *testing.T) {
-	dir := t.TempDir()
-	leaf := filepath.Join(dir, "leaf")
-	require.NoError(t, os.Mkdir(leaf, 0o755))
-	require.NoError(t, os.Symlink("leaf", filepath.Join(dir, "l0")))
-	// twenty levels stay under the depth limit and still double at every one
-	for i := 1; i < 20; i++ {
-		previous := "l" + strconv.Itoa(i-1)
-		require.NoError(t, os.Symlink(previous+"/../"+previous, filepath.Join(dir, "l"+strconv.Itoa(i))))
-	}
-
-	last := filepath.Join(dir, "l19")
-	target, err := os.Readlink(last)
-	require.NoError(t, err)
-	_, err = resolveLinkTarget(last, target)
-	require.ErrorContains(t, err, "links followed")
 }
