@@ -41,7 +41,11 @@ func (generator *PayloadGenerator) loadPayloads(payloads map[string]interface{},
 			}
 			loadedPayloads[name] = elements
 		case interface{}:
-			loadedPayloads[name] = cast.ToStringSlice(pt)
+			elements := cast.ToStringSlice(pt)
+			if len(elements) == 0 {
+				return nil, emptyPayloadError(name)
+			}
+			loadedPayloads[name] = elements
 		}
 	}
 	return loadedPayloads, nil
@@ -57,10 +61,12 @@ func emptyPayloadError(name string) error {
 // inlinePayloadLines returns the lines of an inline payload, without the empty
 // ones a block scalar's trailing newline and blank lines produce. A payload
 // file is read the same way, so both spellings of a list give the same values.
+// A carriage return before the newline is stripped as a file read strips it.
 func inlinePayloadLines(text string) []string {
 	lines := strings.Split(text, "\n")
 	elements := make([]string, 0, len(lines))
 	for _, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			continue
 		}

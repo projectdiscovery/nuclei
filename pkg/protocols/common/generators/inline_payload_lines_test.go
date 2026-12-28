@@ -21,6 +21,8 @@ func TestLoadPayloads_InlineBlockKeepsOnlyItsLines(t *testing.T) {
 		{name: "blank line between entries", value: "/a\n\n/b\n", want: []string{"/a", "/b"}},
 		{name: "no trailing newline", value: "/a\n/b", want: []string{"/a", "/b"}},
 		{name: "payload text is kept as written", value: "a b\n c \n", want: []string{"a b", " c "}},
+		{name: "windows line endings", value: "/a\r\n/b\r\n", want: []string{"/a", "/b"}},
+		{name: "blank windows lines", value: "/a\r\n\r\n/b\r\n", want: []string{"/a", "/b"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -46,8 +48,24 @@ func TestLoadPayloads_InlineAndFileAgree(t *testing.T) {
 // names it is refused the way an empty list is.
 func TestLoadPayloads_InlineBlockWithNoLinesIsRefused(t *testing.T) {
 	g := newTestGenerator()
-	_, err := g.loadPayloads(map[string]interface{}{"p": "\n\n"}, "")
-	require.ErrorContains(t, err, "the payload p does not contain enough elements")
+	for _, value := range []string{"\n\n", "\r\n\r\n"} {
+		_, err := g.loadPayloads(map[string]interface{}{"p": value}, "")
+		require.ErrorContains(t, err, "the payload p does not contain enough elements")
+	}
+}
+
+// A list entry that holds an empty string is a value the template asks to send,
+// unlike the blank lines an inline block leaves behind.
+func TestNew_EmptyListEntryIsSent(t *testing.T) {
+	g := newTestGenerator()
+	generator, err := New(map[string]interface{}{"p": []interface{}{""}}, BatteringRamAttack, "", g.catalog, "", g.options)
+	require.NoError(t, err)
+
+	iterator := generator.NewIterator()
+	require.Equal(t, 1, iterator.Total())
+	value, ok := iterator.Value()
+	require.True(t, ok)
+	require.Equal(t, "", value["p"])
 }
 
 // The iterator visits the lines of the block and nothing else.
