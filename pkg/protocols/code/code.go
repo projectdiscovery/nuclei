@@ -17,13 +17,11 @@ import (
 	"github.com/projectdiscovery/goja"
 
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/gozero"
 	"github.com/projectdiscovery/gozero/sandbox"
 	gozerotypes "github.com/projectdiscovery/gozero/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -553,9 +551,18 @@ func (request *Request) matchWithoutResponse(data map[string]interface{}, matche
 		}
 		return request.Match(data, matcher)
 	}
+	evalCtx := request.options.EvalContext()
 	var readable []string
-	for _, expression := range matcher.DSL {
-		if !dslEvaluates(data, expression, request.options.EvalContext()) {
+	for i, expression := range matcher.DSL {
+		// an expression that reads the response, which a stopped run never has,
+		// says nothing about this event
+		if matchers.DSLMentionsResponse([]string{expression}) {
+			continue
+		}
+		// the matcher's own evaluation decides, so a marker in the expression is
+		// resolved and a result that is not a boolean is not read as a mismatch
+		result, err := matcher.EvalDSLExpression(i, data, evalCtx)
+		if err != nil || !result.Readable || result.EmptyNeedle {
 			continue
 		}
 		readable = append(readable, expression)
@@ -572,31 +579,6 @@ func (request *Request) matchWithoutResponse(data map[string]interface{}, matche
 		return false, nil
 	}
 	return request.Match(data, &narrowed)
-}
-
-// dslEvaluates reports whether a dsl expression can be read from the event at
-// all. An expression that reads the response, which a stopped run never has,
-// cannot be; neither can one whose evaluation fails, such as a comparison
-// between a string and a number, which would otherwise answer false and let a
-// negation turn it into a match. The evaluator's own short circuit decides the
-// rest: "interactsh_protocol == \"dns\" || stderr == \"x\"" evaluates when the
-// protocol is there, whether or not stderr is.
-//
-// The scan's evaluation context is passed through: without it the helpers that
-// read a file or the network - file(), resolve(), jarm(), public_ip() - are
-// denied, and an expression that uses one would be dropped as unreadable even
-// though the matcher itself binds them through the same context.
-func dslEvaluates(data map[string]interface{}, expression string, evalCtx *dsl.EvalContext) bool {
-	if matchers.DSLMentionsResponse([]string{expression}) {
-		return false
-	}
-	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
-	if err != nil {
-		// the matcher reports its own compile problems
-		return false
-	}
-	_, err = dsl.EvalWithContext(compiled, data, evalCtx)
-	return err == nil
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their

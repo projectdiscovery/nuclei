@@ -1,6 +1,8 @@
 package matchers
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -516,6 +518,75 @@ func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 	return matcher.MatchDSLWithOptions(data, nil)
 }
 
+// DSLExpressionResult reports what one DSL expression made of the data it was
+// given.
+type DSLExpressionResult struct {
+	// Matched is the expression's boolean result.
+	Matched bool
+	// Readable is false when the expression could not be evaluated, or its
+	// result was not a boolean: the expression then says nothing about the data,
+	// and a caller must not read its false as a mismatch.
+	Readable bool
+	// EmptyNeedle is set when a marker in the expression rendered to the empty
+	// string, so the expression is not a check.
+	EmptyNeedle bool
+}
+
+// errDSLNotBoolean is returned when an expression evaluated to something other
+// than a boolean.
+var errDSLNotBoolean = errors.New("the return value of a dsl statement is not a boolean")
+
+// errDSLMarkers wraps a failure to resolve the markers an expression carries, so
+// a caller can tell it from a failure to evaluate the expression itself.
+var errDSLMarkers = errors.New("could not resolve the expression's markers")
+
+// EvalDSLExpression evaluates the expression at index i against data with the
+// scan's policy: the markers it carries are resolved and its result has to be a
+// boolean.
+//
+// It is the one evaluator for a DSL expression. MatchDSLWithOptions decides with
+// it, and a caller that has to know whether an expression can be read at all —
+// a stopped run deciding whether a matcher applies to an event that carries no
+// response — sees exactly what the matcher sees, instead of a second evaluator
+// that would drift from this one.
+func (matcher *Matcher) EvalDSLExpression(i int, data map[string]interface{}, ctx *dsl.EvalContext) (DSLExpressionResult, error) {
+	if i < 0 || i >= len(matcher.dslCompiled) {
+		return DSLExpressionResult{}, errDSLNotBoolean
+	}
+	compiledExpression := matcher.dslCompiled[i]
+	expression := compiledExpression
+	source := expression.String()
+	values := data
+	result := DSLExpressionResult{}
+	if matcher.hasExpressionMarkers(i) {
+		resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
+		if err != nil {
+			return result, fmt.Errorf("%w: %v", errDSLMarkers, err)
+		}
+		result.EmptyNeedle = emptyNeedle
+		// A resolved marker is a string, and compiling its literal again would
+		// read a date-shaped value as a TIME constant, so the literal is bound
+		// as a string parameter instead. A literal the template wrote stays a
+		// TIME constant, as the expression language reads it.
+		resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
+		expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
+		if err != nil {
+			return result, fmt.Errorf("%w: %v", errDSLMarkers, err)
+		}
+	}
+	value, err := dsl.EvalWithContext(expression, values, ctx)
+	if err != nil {
+		return result, err
+	}
+	boolResult, ok := value.(bool)
+	if !ok {
+		return result, errDSLNotBoolean
+	}
+	result.Matched = boolResult
+	result.Readable = true
+	return result, nil
+}
+
 // MatchDSLWithOptions evaluates cached expressions with the current scan's policy.
 func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) bool {
 	logExpressionEvaluationFailure := func(matcherName string, err error) {
@@ -523,64 +594,34 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 	}
 
 	// Iterate over all the expressions accepted as valid
-	for i, compiledExpression := range matcher.dslCompiled {
-		expression := compiledExpression
-		source := expression.String()
-		values := data
-		if matcher.hasExpressionMarkers(i) {
-			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
-			if err != nil {
-				logExpressionEvaluationFailure(matcher.Name, err)
-				if matcher.condition == ANDCondition {
-					return false
-				}
-				continue
-			}
-			// An empty needle is not a check. A marker that rendered to the empty
-			// string leaves contains(body, '') or regex(''), which is true for every
-			// response, so the expression cannot decide a match: it is skipped
-			// under or and fails under and. A negative matcher keeps the old path,
-			// because inverting a match that was never a check would turn it into
-			// one that matches everything.
-			if emptyNeedle && !matcher.Negative {
-				if matcher.condition == ANDCondition {
-					return false
-				}
-				continue
-			}
-			// A resolved marker is a string, and compiling its literal again would
-			// read a date-shaped value as a TIME constant, so the literal is bound
-			// as a string parameter instead. A literal the template wrote stays a
-			// TIME constant, as the expression language reads it.
-			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
-			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
-			if err != nil {
-				logExpressionEvaluationFailure(matcher.Name, err)
-				if matcher.condition == ANDCondition {
-					return false
-				}
-				continue
-			}
-		}
-
-		result, err := dsl.EvalWithContext(expression, values, ctx)
+	for i := range matcher.dslCompiled {
+		result, err := matcher.EvalDSLExpression(i, data, ctx)
 		if err != nil {
-			if matcher.condition == ANDCondition {
-				return false
-			}
-			if !matcher.ignoreErr(err) {
+			if errors.Is(err, errDSLMarkers) {
+				logExpressionEvaluationFailure(matcher.Name, err)
+			} else if errors.Is(err, errDSLNotBoolean) {
+				gologger.Error().Label("WRN").Msgf("[%s] The return value of a DSL statement must return a boolean value.", data["template-id"])
+			} else if !matcher.ignoreErr(err) {
 				gologger.Warning().Msgf("[%s] %s", data["template-id"], err.Error())
 			}
-			continue
-		}
-
-		if boolResult, ok := result.(bool); !ok {
-			gologger.Error().Label("WRN").Msgf("[%s] The return value of a DSL statement must return a boolean value.", data["template-id"])
 			if matcher.condition == ANDCondition {
 				return false
 			}
 			continue
-		} else if !boolResult {
+		}
+		// An empty needle is not a check. A marker that rendered to the empty
+		// string leaves contains(body, '') or regex(''), which is true for every
+		// response, so the expression cannot decide a match: it is skipped
+		// under or and fails under and. A negative matcher keeps the old path,
+		// because inverting a match that was never a check would turn it into
+		// one that matches everything.
+		if result.EmptyNeedle && !matcher.Negative {
+			if matcher.condition == ANDCondition {
+				return false
+			}
+			continue
+		}
+		if !result.Matched {
 			// If we are in an AND request and a match failed,
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
