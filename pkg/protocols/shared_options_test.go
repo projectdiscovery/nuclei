@@ -18,6 +18,7 @@ func TestApplyNewEngineOptionsSharesOneOptionsCopyPerRun(t *testing.T) {
 	callerOptions := &types.Options{}
 	callerOptions.Templates = []string{"first.yaml"}
 	engine := &ExecutorOptions{Options: callerOptions}
+	engine.ResetSharedOptions()
 
 	first := &ExecutorOptions{}
 	first.ApplyNewEngineOptions(engine)
@@ -39,10 +40,12 @@ func TestApplyNewEngineOptionsSharesOneOptionsCopyPerRun(t *testing.T) {
 //nolint:paralleltest // the shared copy is a per-run guard under test
 func TestApplyNewEngineOptionsCopiesPerRun(t *testing.T) {
 	firstEngine := &ExecutorOptions{Options: &types.Options{}}
+	firstEngine.ResetSharedOptions()
 	first := &ExecutorOptions{}
 	first.ApplyNewEngineOptions(firstEngine)
 
 	secondEngine := &ExecutorOptions{Options: &types.Options{}}
+	secondEngine.ResetSharedOptions()
 	second := &ExecutorOptions{}
 	second.ApplyNewEngineOptions(secondEngine)
 
@@ -58,6 +61,7 @@ func TestApplyNewEngineOptionsCopiesPerRun(t *testing.T) {
 func TestResetSharedOptionsTakesAFreshCopy(t *testing.T) {
 	callerOptions := &types.Options{}
 	engine := &ExecutorOptions{Options: callerOptions}
+	engine.ResetSharedOptions()
 
 	first := &ExecutorOptions{}
 	first.ApplyNewEngineOptions(engine)
@@ -72,4 +76,22 @@ func TestResetSharedOptionsTakesAFreshCopy(t *testing.T) {
 	require.NotSame(t, first.Options, second.Options, "a reload takes a fresh copy of the options")
 	require.Equal(t, 1, second.Options.Timeout, "the reloaded copy carries the options the load was given")
 	require.Zero(t, first.Options.Timeout, "the previous load keeps its own copy")
+}
+
+// A per-template Copy keeps the load's holder, so templates copied from one
+// engine still share the single copy of the run's options.
+//
+//nolint:paralleltest // the shared copy is a per-run guard under test
+func TestCopyKeepsTheSharedOptionsHolder(t *testing.T) {
+	callerOptions := &types.Options{}
+	engine := &ExecutorOptions{Options: callerOptions}
+	engine.ResetSharedOptions()
+
+	template := engine.Copy()
+	require.Same(t, engine.sharedOptions(), template.sharedOptions(),
+		"a template copied from the load shares the load's copy")
+
+	callerOptions.Templates = append(callerOptions.Templates, "later.yaml")
+	require.Len(t, template.sharedOptions().Templates, 0,
+		"the template sees the copy the load started with")
 }

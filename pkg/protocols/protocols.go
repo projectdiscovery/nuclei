@@ -163,7 +163,12 @@ type ExecutorOptions struct {
 	// load and gives to every cache-hit template compiled by it. A load that
 	// reuses these options after changing them clears it first, so the
 	// templates it compiles see the options it was given.
-	optionsForRuns atomic.Pointer[types.Options]
+	//
+	// It is a pointer to a holder rather than the holder itself: Copy builds a
+	// new ExecutorOptions for each template, and an atomic field copied by value
+	// would start empty in every one of them, so each template would take its own
+	// copy of Options and the load would copy them once per template again.
+	optionsForRuns *runOptions
 
 	Colorizer      *aurora.Aurora
 	WorkflowLoader model.WorkflowLoader
@@ -406,8 +411,16 @@ func (e *ExecutorOptions) AddTemplateVar(input *contextargs.MetaInput, templateT
 }
 
 // Copy returns a copy of the executeroptions structure
+// runOptions holds the one copy of Options a load shares with every template it
+// compiles. Templates keep a pointer to it across Copy, so they all reach the
+// same copy.
+type runOptions struct {
+	shared atomic.Pointer[types.Options]
+}
+
 func (e *ExecutorOptions) Copy() *ExecutorOptions {
 	copy := &ExecutorOptions{
+		optionsForRuns:               e.optionsForRuns,
 		TemplateID:                   e.TemplateID,
 		TemplatePath:                 e.TemplatePath,
 		TemplateInfo:                 e.TemplateInfo,
@@ -759,14 +772,20 @@ func (e *ExecutorOptions) ResetScanState() {
 // ApplyNewEngineOptions for each cached template, and nothing writes to the
 // copy once the run is set up.
 func (n *ExecutorOptions) sharedOptions() *types.Options {
-	if shared := n.optionsForRuns.Load(); shared != nil {
+	if n.optionsForRuns == nil {
+		// A load gives its options a holder in ResetSharedOptions. Options that
+		// never went through a load share nothing, and their copy is theirs
+		// alone.
+		return n.Options.Copy()
+	}
+	if shared := n.optionsForRuns.shared.Load(); shared != nil {
 		return shared
 	}
 	// Two loads of the same options can race here; the first copy published
 	// wins and the other is dropped.
-	n.optionsForRuns.CompareAndSwap(nil, n.Options.Copy())
+	n.optionsForRuns.shared.CompareAndSwap(nil, n.Options.Copy())
 
-	return n.optionsForRuns.Load()
+	return n.optionsForRuns.shared.Load()
 }
 
 // ResetSharedOptions drops the copy sharedOptions made, so the next template
@@ -774,7 +793,12 @@ func (n *ExecutorOptions) sharedOptions() *types.Options {
 // an engine's options after changing them has to call this, or the templates it
 // compiles share the copy the previous load made.
 func (n *ExecutorOptions) ResetSharedOptions() {
-	n.optionsForRuns.Store(nil)
+	if n.optionsForRuns == nil {
+		// The first reset of a load gives it the holder its templates share.
+		n.optionsForRuns = &runOptions{}
+		return
+	}
+	n.optionsForRuns.shared.Store(nil)
 }
 
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
