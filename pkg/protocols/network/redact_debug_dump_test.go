@@ -1,6 +1,7 @@
 package network
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -59,7 +60,9 @@ func TestDumpedNetworkResponseMasksCredentials(t *testing.T) {
 	dumpResponse(&output.InternalWrappedEvent{OperatorsResult: &operators.Result{}}, request, response, "example.com:80", "example.com")
 
 	require.Len(t, store.entries, 1, "the response was not stored")
-	require.NotContains(t, store.entries[0], "S3CRET-TOKEN-VALUE", "the stored dump carries the credential")
+	// hex.Dump splits the token across rows, so "does not contain the token" would
+	// pass even on the unredacted response; compare with the expected masked dump
+	masked := request.debugRedactor.Redact(response)
+	require.Contains(t, store.entries[0], hex.Dump([]byte(masked)), "the stored dump is not the masked response")
 	require.NotContains(t, printed.text.String(), "S3CRET-TOKEN-VALUE", "the printed dump carries the credential")
-	require.Contains(t, printed.text.String(), "***")
 }

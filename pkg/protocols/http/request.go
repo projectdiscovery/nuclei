@@ -266,13 +266,14 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		return err
 	}
 	dumpedRequestString := convUtil.String(dumpedRequest.data)
-	// The dump -debug prints and -svd writes carries whatever the request sends,
-	// credentials included, and a CI log keeps it. It is masked the way results
-	// are; the event below keeps the request as sent, so matchers and extractors
-	// still read the real header.
-	savedRequest := request.debugRedactor.Redact(convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize)))
 	if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped HTTP request for %s\n\n", request.options.TemplateID, reqURL)
+		// The dump -debug prints and -svd writes carries whatever the request
+		// sends, credentials included, and a CI log keeps it. The body and the URL
+		// are both masked, because a key can travel in the query string; the event
+		// below keeps the request as sent, so matchers and extractors read the real
+		// header.
+		savedRequest := request.debugRedactor.Redact(convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize)))
+		msg := fmt.Sprintf("[%s] Dumped HTTP request for %s\n\n", request.options.TemplateID, request.debugRedactor.Redact(reqURL))
 		if request.options.Options.Debug || request.options.Options.DebugRequests {
 			gologger.Info().Msg(msg)
 			gologger.Print().Msgf("%s", savedRequest)
@@ -2682,9 +2683,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if dumpError != nil {
 			return dumpError
 		}
-		dumpedRequestString := request.debugRedactor.Redact(convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize)))
 		if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
-			msg := fmt.Sprintf("[%s] Dumped HTTP request for %s\n\n", request.options.TemplateID, formedURL)
+			dumpedRequestString := request.debugRedactor.Redact(convUtil.String(capDumpBody(dumpedRequest.data, request.options.Options.RequestSaveSize)))
+			msg := fmt.Sprintf("[%s] Dumped HTTP request for %s\n\n", request.options.TemplateID, request.debugRedactor.Redact(formedURL))
 
 			if request.options.Options.Debug || request.options.Options.DebugRequests {
 				gologger.Info().Msg(msg)
@@ -3238,7 +3239,7 @@ func dumpResponse(event *output.InternalWrappedEvent, request *Request, redirect
 		if isResponseTruncated {
 			msg = "[%s] Dumped HTTP response (Truncated) %s\n\n%s"
 		}
-		fMsg := fmt.Sprintf(msg, request.options.TemplateID, formedURL, highlightedResult)
+		fMsg := fmt.Sprintf(msg, request.options.TemplateID, request.debugRedactor.Redact(formedURL), highlightedResult)
 		if cliOptions.Debug || cliOptions.DebugResponse {
 			gologger.Debug().Msg(fMsg)
 		}

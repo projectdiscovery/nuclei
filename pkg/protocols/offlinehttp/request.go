@@ -139,7 +139,7 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	decodeSavedBody(resp, int64(request.options.Options.ResponseReadSize))
 
 	dumpSavedResponse(request, data)
-	gologger.Verbose().Msgf("[%s] Sent OFFLINE-HTTP request to %s", request.options.TemplateID, data)
+	gologger.Verbose().Msgf("[%s] Sent OFFLINE-HTTP request to %s", request.options.TemplateID, request.debugRedactor.Redact(data))
 
 	dumpedResponse, err := httputil.DumpResponse(resp, true)
 	if err != nil {

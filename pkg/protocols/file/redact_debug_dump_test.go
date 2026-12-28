@@ -41,10 +41,21 @@ func TestDumpedFileSnippetMasksCredentials(t *testing.T) {
 	request := &Request{options: executerOpts}
 	request.debugRedactor = output.NewRedactor(options.Redact, options.NoRedact)
 
+	// the operators result carries the matched word, so the highlighter decorates
+	// the header name before the value: masking after that would miss it
+	result := &operators.Result{Matched: true}
+	result.Matches["Authorization"] = []string{"Authorization"}
 	matches := []FileMatch{{Raw: "Authorization: Bearer S3CRET-TOKEN-VALUE", Line: 3, Match: true}}
-	dumpResponse(&output.InternalWrappedEvent{OperatorsResult: &operators.Result{}}, executerOpts, request.debugRedactor, matches, "/tmp/account.txt")
+	dumpResponse(&output.InternalWrappedEvent{OperatorsResult: result}, executerOpts, request.debugRedactor, matches, "/tmp/account.txt")
 
 	require.Contains(t, printed.text.String(), "Dumped match/extract file snippet", "the snippet was not dumped")
 	require.NotContains(t, printed.text.String(), "S3CRET-TOKEN-VALUE", "the printed snippet carries the credential")
 	require.Contains(t, printed.text.String(), "***")
+
+	// a binary snippet is hex-dumped, and the credential bytes have to be masked
+	// before that happens or they stay readable in the hex columns
+	printed.text.Reset()
+	binary := []FileMatch{{Raw: "Authorization: Bearer S3CRET-TOKEN-VALUE\x00\x01", Line: 4, Match: true}}
+	dumpResponse(&output.InternalWrappedEvent{OperatorsResult: result}, executerOpts, request.debugRedactor, binary, "/tmp/binary.bin")
+	require.NotContains(t, printed.text.String(), "S3CRET-TOKEN-VALUE", "the hex dump carries the credential")
 }

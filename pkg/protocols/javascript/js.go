@@ -886,7 +886,7 @@ func (request *Request) executeRequestWithPayloads(
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
 		// the variables a script was handed can hold a token, so the copy that is
 		// printed and stored is masked; the script runs with the real values
-		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(argsCopy.Args)))
+		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(request.debugRedactor.MaskValues(argsCopy.Args))))
 
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
 			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
@@ -917,7 +917,7 @@ func (request *Request) executeRequestWithPayloads(
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), data)
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
-	dumpScriptResults(request, vardump.DumpVariables(results), input.MetaInput.Input)
+	dumpScriptResults(request, results, input.MetaInput.Input)
 
 	if _, ok := data["error"]; ok {
 		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(data, payloadValues), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
@@ -1262,12 +1262,15 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 // dumpScriptResults prints and stores what the script returned. The copy that
 // leaves the process is masked, because a result can hold a token the script was
 // handed; the event keeps the real values, so matchers and extractors see them.
-func dumpScriptResults(request *Request, results, input string) {
+func dumpScriptResults(request *Request, results map[string]interface{}, input string) {
 	options := request.options.Options
 	if !options.Debug && !options.DebugRequests && !options.StoreResponse {
 		return
 	}
-	msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", request.options.TemplateID, input, results))
+	// the values are masked before they are formatted: a formatter quotes and
+	// decorates a key, which hides it from the text patterns
+	masked := request.debugRedactor.MaskValues(results)
+	msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", request.options.TemplateID, input, vardump.DumpVariables(masked)))
 	if options.Debug || options.DebugRequests {
 		gologger.Debug().Str("address", input).Msg(msg)
 	}

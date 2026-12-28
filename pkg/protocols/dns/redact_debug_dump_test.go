@@ -59,5 +59,7 @@ func TestDumpedDNSResponseMasksCredentials(t *testing.T) {
 
 	require.Len(t, store.entries, 1, "the response was not stored")
 	require.NotContains(t, store.entries[0], "S3CRET-TOKEN-VALUE", "the stored dump carries the credential")
+	require.Contains(t, printed.text.String(), "Dumped DNS response", "the dump was not printed")
 	require.NotContains(t, printed.text.String(), "S3CRET-TOKEN-VALUE", "the printed dump carries the credential")
+	require.Contains(t, printed.text.String(), "***", "the printed dump is not masked")
 }

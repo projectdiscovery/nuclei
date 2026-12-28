@@ -52,7 +52,10 @@ func TestDumpedScriptResultsMasksCredentials(t *testing.T) {
 	request := &Request{options: executerOpts}
 	request.debugRedactor = output.NewRedactor(options.Redact, options.NoRedact)
 
-	dumpScriptResults(request, "Authorization: Bearer S3CRET-TOKEN-VALUE", "http://example.com/")
+	dumpScriptResults(request, map[string]interface{}{
+		"Authorization": "Bearer S3CRET-TOKEN-VALUE",
+		"status":        "ok",
+	}, "http://example.com/")
 
 	require.Len(t, store.entries, 1, "the results were not stored")
 	require.NotContains(t, store.entries[0], "S3CRET-TOKEN-VALUE", "the stored dump carries the credential")

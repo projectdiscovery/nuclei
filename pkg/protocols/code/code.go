@@ -755,7 +755,7 @@ func dumpExecution(event *output.InternalWrappedEvent, request *Request, dataOut
 		gologger.Debug().Msg(msg)
 		gologger.Print().Msgf("%s\n\n", responsehighlighter.Highlight(event.OperatorsResult, dataOutputString, request.options.Options.NoColor, false))
 		if stderr != "" {
-			gologger.Debug().Msgf("[%s] Code Stderr:\n%s", request.options.TemplateID, stderr)
+			gologger.Debug().Msgf("[%s] Code Stderr:\n%s", request.options.TemplateID, request.debugRedactor.Redact(stderr))
 		}
 	}
 	if request.options.Options.StoreResponse {

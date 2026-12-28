@@ -580,16 +580,18 @@ func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.
 	cliOptions := requestOptions.Options
 	if cliOptions.Debug || cliOptions.DebugResponse {
 		for _, fileMatch := range filematches {
-			lineContent := fileMatch.Raw
+			// The snippet is masked before it is hex-dumped or highlighted: a match
+			// on the header name makes the highlighter put an escape between the name
+			// and its colon, and a binary snippet keeps its bytes in the hex columns,
+			// so masking the rendered copy would miss the value in both cases.
+			lineContent := redactor.Redact(fileMatch.Raw)
 			hexDump := false
 			if responsehighlighter.HasBinaryContent(lineContent) {
 				hexDump = true
 				lineContent = hex.Dump([]byte(lineContent))
 			}
 			highlightedResponse := responsehighlighter.Highlight(event.OperatorsResult, lineContent, cliOptions.NoColor, hexDump)
-			// a snippet can hold a credential the file carries, so the printed copy
-			// is masked; the match itself is unaffected
-			gologger.Debug().Msgf("[%s] Dumped match/extract file snippet for %s at line %d\n\n%s", requestOptions.TemplateID, filePath, fileMatch.Line, redactor.Redact(highlightedResponse))
+			gologger.Debug().Msgf("[%s] Dumped match/extract file snippet for %s at line %d\n\n%s", requestOptions.TemplateID, filePath, fileMatch.Line, highlightedResponse)
 		}
 	}
 }
