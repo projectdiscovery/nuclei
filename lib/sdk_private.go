@@ -187,9 +187,46 @@ func (e *NucleiEngine) loadIgnoreFile() error {
 }
 
 // init
-// protocolInitMu serializes claiming the protocol state of an execution id, so
-// exactly one engine creates it and owns closing it.
-var protocolInitMu sync.Mutex
+// protocolInitMu guards protocolInitClaims and nothing else. It used to be held
+// across the initialization itself, which performs a network lookup for every
+// ASN exclusion, so a constructor of one execution id waited for the lookup of
+// another id it shares nothing with.
+var (
+	protocolInitMu     sync.Mutex
+	protocolInitClaims = map[string]*protocolInitClaim{}
+)
+
+// protocolInitClaim is the initialization of one execution id: the constructor
+// that creates the claim runs it, and the ones that arrive while it runs wait
+// for its outcome instead of starting a second initialization.
+type protocolInitClaim struct {
+	done chan struct{}
+	err  error
+}
+
+// claimProtocolInit makes the caller the owner of id's initialization, or hands
+// it the claim that is already running.
+func claimProtocolInit(id string) (*protocolInitClaim, bool) {
+	protocolInitMu.Lock()
+	defer protocolInitMu.Unlock()
+	if claim, ok := protocolInitClaims[id]; ok {
+		return claim, false
+	}
+	claim := &protocolInitClaim{done: make(chan struct{})}
+	protocolInitClaims[id] = claim
+	return claim, true
+}
+
+// finishProtocolInit publishes the outcome to the waiting constructors and
+// releases the id: a failed initialization leaves no state behind, so the next
+// constructor may claim it again.
+func finishProtocolInit(id string, claim *protocolInitClaim, err error) {
+	protocolInitMu.Lock()
+	claim.err = err
+	delete(protocolInitClaims, id)
+	protocolInitMu.Unlock()
+	close(claim.done)
+}
 
 func (e *NucleiEngine) init(ctx context.Context) error {
 	if err := config.DefaultConfig.InitializationError(); err != nil {
@@ -241,21 +278,25 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 	}
 
 	if protocolstate.ShouldInit(e.opts.ExecutionId) {
-		// The check, the initialization and the ownership claim are one step: two
-		// constructors on the same execution id can both pass the check above, and
-		// the second would replace the first entry without closing it while both
-		// engines believed they owned it.
-		protocolInitMu.Lock()
-		if protocolstate.ShouldInit(e.opts.ExecutionId) {
+		// Exactly one constructor creates the state of an execution id and owns
+		// closing it. The claim is made under the lock; the initialization runs
+		// outside it, so a lookup for one id does not hold up another.
+		claim, owner := claimProtocolInit(e.opts.ExecutionId)
+		if owner {
 			// a failed initialization leaves the engine without dialers, and a
 			// request from a caller that never saw the error panics on them
-			if err := protocolinit.Init(e.opts); err != nil {
-				protocolInitMu.Unlock()
+			err := protocolinit.Init(e.opts)
+			finishProtocolInit(e.opts.ExecutionId, claim, err)
+			if err != nil {
 				return err
 			}
 			e.protocolInitialized = true
+		} else {
+			<-claim.done
+			if claim.err != nil {
+				return claim.err
+			}
 		}
-		protocolInitMu.Unlock()
 	}
 
 	if e.opts.ProxyInternal && (e.opts.AliveHttpProxy != "" || e.opts.AliveSocksProxy != "") {
