@@ -1,8 +1,10 @@
 package nosqli
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -102,6 +104,11 @@ func TestMatchEngineError(t *testing.T) {
 			hit:  false,
 		},
 		{
+			name: "a unique-index write conflict",
+			body: `E11000 duplicate key error collection: app.users index: username_1 dup key: { username: "bob" }`,
+			hit:  false,
+		},
+		{
 			name: "a generic server error",
 			body: `{"error":"internal server error","status":500}`,
 			hit:  false,
@@ -186,6 +193,40 @@ func TestAnalyzeIgnoresAnErrorTheControlProduces(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, hit, "an error the control produced was reported as an injection")
 	require.Equal(t, 2, requests, "a probe was sent after the control already produced the error")
+}
+
+// a unique-index write conflict is not a parse error: an endpoint that stores a
+// slug of the value collides with the row the baseline wrote once the probe's
+// quote is stripped, and that conflict says nothing about an injection
+func TestAnalyzeIgnoresADuplicateKeyTheBaselineCreated(t *testing.T) {
+	seen := map[string]bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the probes reach the body unescaped, so the fixture reads it raw rather
+		// than through ParseForm, which rejects a bare semicolon
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		value, err := url.QueryUnescape(strings.TrimPrefix(string(raw), "q="))
+		if err != nil {
+			value = strings.TrimPrefix(string(raw), "q=")
+		}
+		slug := strings.Map(func(c rune) rune {
+			if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+				return c
+			}
+			return -1
+		}, strings.ToLower(value))
+		if seen[slug] {
+			_, _ = w.Write([]byte(`{"errmsg":"E11000 duplicate key error collection: app.posts index: slug_1 dup key: { slug: \"` + slug + `\" }"}`))
+			return
+		}
+		seen[slug] = true
+		_, _ = w.Write([]byte(`{"ok":1}`))
+	}))
+	defer server.Close()
+
+	hit, evidence, err := (&Analyzer{}).Analyze(newFormOptions(t, server.URL))
+	require.NoError(t, err)
+	require.False(t, hit, "a duplicate key the baseline created was reported as an injection: %s", evidence)
 }
 
 // a generated request that names no field cannot carry a probe, so the analyzer

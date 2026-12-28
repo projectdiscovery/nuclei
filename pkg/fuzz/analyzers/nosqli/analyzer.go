@@ -78,7 +78,6 @@ var engineErrors = []engineError{
 	{"MongoDB", regexp.MustCompile(`(?i)\bBSON(Type|Object)?Error\b`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Cast to ObjectId failed for value`)},
 	{"MongoDB", regexp.MustCompile(`(?i)unknown (top level )?operator: \$`)},
-	{"MongoDB", regexp.MustCompile(`(?i)E11000 duplicate key error`)},
 	{"MongoDB", regexp.MustCompile(`(?i)com\.mongodb\.(Mongo|BSON)`)},
 	{"MongoDB", regexp.MustCompile(`(?i)Unrecognized field .* in \$`)},
 	{"CouchDB", regexp.MustCompile(`(?i)\bquery_parse_error\b`)},
