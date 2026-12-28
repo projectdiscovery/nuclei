@@ -60,6 +60,16 @@ func TestLogRequestErrorIgnoresOtherErrors(t *testing.T) {
 		"an error that is not the missing interactsh client must not be counted")
 }
 
+// TestShouldReportInteractshCause covers which error earns the one line printed
+// at the default verbosity: a caller that loses the client initialization race
+// gets the bare sentinel, and printing that alone tells the user nothing.
+func TestShouldReportInteractshCause(t *testing.T) {
+	require.False(t, shouldReportInteractshCause(interactsh.ErrInteractshClientNotInitialized),
+		"the bare sentinel carries no cause to print")
+	require.True(t, shouldReportInteractshCause(interactshUnavailableError()),
+		"an error that carries the initialization cause has to be printed")
+}
+
 // TestResetInteractshUnavailableClearsTheReport covers the scan boundary: the
 // count lives in the process-wide stats store, so a scan that starts after a
 // failing one has to report its own failures and nothing else.

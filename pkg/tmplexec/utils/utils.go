@@ -43,13 +43,21 @@ func NoteInteractshUnavailable(templateID string, err error) {
 	if !errors.Is(err, commoninteractsh.ErrInteractshClientNotInitialized) {
 		return
 	}
-	if _, seen := interactshUnavailableTemplates.LoadOrStore(templateID, struct{}{}); seen {
-		return
+	if _, seen := interactshUnavailableTemplates.LoadOrStore(templateID, struct{}{}); !seen {
+		stats.Increment(interactshUnavailableStats)
 	}
-	stats.Increment(interactshUnavailableStats)
-	if !interactshUnavailableReported.Swap(true) {
+	if shouldReportInteractshCause(err) && !interactshUnavailableReported.Swap(true) {
 		gologger.Print().Msgf("[%v] Could not get an interaction URL, so templates that need one cannot run: %s", "WRN", err)
 	}
+}
+
+// shouldReportInteractshCause reports whether err carries the cause of the
+// missing client. Only the caller that runs the client's initialization gets it:
+// a caller that waited for that initialization and lost the race gets the bare
+// sentinel, which says nothing a user can act on. Waiting for a detailed error
+// keeps the one line worth reading from being spent on an empty one.
+func shouldReportInteractshCause(err error) bool {
+	return err.Error() != commoninteractsh.ErrInteractshClientNotInitialized.Error()
 }
 
 // ResetInteractshUnavailable clears the report for a new scan. The count lives in
