@@ -558,7 +558,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					cloned.Form = url.Values{}
 					for k, v := range values {
-						for _, item := range formFieldValues(v) {
+						for _, item := range formFieldValuesForEncoding(v, mediaEncoding(value, k)) {
 							cloned.Form.Add(k, item)
 						}
 					}
@@ -577,11 +577,13 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 						v := values[k]
 						// This is a file if format is binary, otherwise field
 						if property, ok := value.Schema.Value.Properties[k]; ok && property.Value.Format == "binary" {
-							if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {
-								_, _ = writer.Write([]byte(types.ToString(v)))
+							for _, item := range formFieldValues(v) {
+								if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {
+									_, _ = writer.Write([]byte(item))
+								}
 							}
 						} else {
-							for _, item := range formFieldValues(v) {
+							for _, item := range formFieldValuesForEncoding(v, mediaEncoding(value, k)) {
 								_ = multipartWriter.WriteField(k, item)
 							}
 						}
@@ -682,6 +684,43 @@ func formFieldValues(value interface{}) []string {
 	}
 }
 
+// formFieldValuesForEncoding returns the values one form field carries, as the
+// media type's encoding for that property asks. A form body repeats the key per
+// item unless the encoding sets explode false, which joins the items into one
+// value with the separator its style names.
+func formFieldValuesForEncoding(value interface{}, encoding *openapi3.Encoding) []string {
+	items := formFieldValues(value)
+	if len(items) < 2 || encoding == nil {
+		return items
+	}
+	// A form body explodes by default; the spaceDelimited and pipeDelimited
+	// styles only describe the non-exploded form, so they default to false.
+	explode := encoding.Style == "" || encoding.Style == "form"
+	if encoding.Explode != nil {
+		explode = *encoding.Explode
+	}
+	if explode {
+		return items
+	}
+	separator := ","
+	switch encoding.Style {
+	case "spaceDelimited":
+		separator = " "
+	case "pipeDelimited":
+		separator = "|"
+	}
+	return []string{strings.Join(items, separator)}
+}
+
+// mediaEncoding returns the encoding a media type declares for a property, or
+// nil when it declares none.
+func mediaEncoding(mediaType *openapi3.MediaType, property string) *openapi3.Encoding {
+	if mediaType == nil || mediaType.Encoding == nil {
+		return nil
+	}
+	return mediaType.Encoding[property]
+}
+
 // multipartBoundaryFor returns a deterministic boundary that does not occur
 // in any part name or content, so a field value cannot end the body early.
 //
@@ -692,7 +731,11 @@ func multipartBoundaryFor(values map[string]interface{}) string {
 	occupied := make(map[int]struct{})
 	for key, value := range values {
 		recordBoundarySuffixes(occupied, key)
-		recordBoundarySuffixes(occupied, types.ToString(value))
+		// The part text is what formFieldValues writes for the property, one part
+		// per item, so each item's own text has to be scanned for the boundary.
+		for _, item := range formFieldValues(value) {
+			recordBoundarySuffixes(occupied, item)
+		}
 	}
 
 	for suffix := 0; ; suffix++ {
