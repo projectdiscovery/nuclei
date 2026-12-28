@@ -76,3 +76,22 @@ func TestWriteResultLogsOrdinaryError(t *testing.T) {
 	_, logged := writeWith(t, errors.New("disk full"))
 	require.Contains(t, logged, "disk full")
 }
+
+// A result the output would not take is warned about per event; the scan counts
+// it too, so a run whose output stopped taking data does not end looking clean.
+func TestWriteResultCountsAWriteThatFailed(t *testing.T) {
+	event := &output.InternalWrappedEvent{
+		OperatorsResult: &operators.Result{Matched: true},
+		Results:         []*output.ResultEvent{{TemplateID: "t"}},
+	}
+
+	output.ResetWriteFailures()
+	writer.WriteResult(event, &failingWriter{err: errors.New("no space left on device")}, &testutils.MockProgressClient{}, nil)
+	require.EqualValues(t, 1, output.WriteFailureCount(), "a result the output refused has to be counted")
+	require.Contains(t, output.WriteFailureCause(), "no space left on device")
+
+	// a suppressed honeypot result is what the user asked for, not a failure
+	output.ResetWriteFailures()
+	writer.WriteResult(event, &failingWriter{err: output.ErrHoneypotSuppressed}, &testutils.MockProgressClient{}, nil)
+	require.Zero(t, output.WriteFailureCount(), "a suppression is not a write failure")
+}
