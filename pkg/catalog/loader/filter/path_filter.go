@@ -1,6 +1,9 @@
 package filter
 
 import (
+	"fmt"
+	"sort"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 )
 
@@ -17,18 +20,35 @@ type PathFilterConfig struct {
 }
 
 // NewPathFilter creates a new path filter from provided config
-func NewPathFilter(config *PathFilterConfig, catalogClient catalog.Catalog) *PathFilter {
-	paths, _ := catalogClient.GetTemplatesPath(config.ExcludedTemplates)
+func NewPathFilter(config *PathFilterConfig, catalogClient catalog.Catalog) (*PathFilter, error) {
+	paths, excludeErrs := catalogClient.GetTemplatesPath(config.ExcludedTemplates)
 	filter := &PathFilter{
 		excludedTemplates:          paths,
 		alwaysIncludedTemplatesMap: make(map[string]struct{}),
 	}
 
-	alwaysIncludeTemplates, _ := catalogClient.GetTemplatesPath(config.IncludedTemplates)
+	alwaysIncludeTemplates, includeErrs := catalogClient.GetTemplatesPath(config.IncludedTemplates)
 	for _, tpl := range alwaysIncludeTemplates {
 		filter.alwaysIncludedTemplatesMap[tpl] = struct{}{}
 	}
-	return filter
+	// A path that cannot be resolved names a template the user asked for and
+	// will not get, so it is reported instead of dropped in silence.
+	return filter, joinPathErrors(excludeErrs, includeErrs)
+}
+
+// joinPathErrors reports every path the catalog could not resolve.
+func joinPathErrors(errMaps ...map[string]error) error {
+	var failures []string
+	for _, errMap := range errMaps {
+		for path, err := range errMap {
+			failures = append(failures, fmt.Sprintf("%s: %s", path, err))
+		}
+	}
+	if len(failures) == 0 {
+		return nil
+	}
+	sort.Strings(failures)
+	return fmt.Errorf("could not resolve template path option(s): %v", failures)
 }
 
 // Match performs match for path filter on templates and returns final list

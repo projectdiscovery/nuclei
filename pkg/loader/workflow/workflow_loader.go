@@ -64,10 +64,13 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 	if err != nil {
 		return nil, err
 	}
-	pathFilter := filter.NewPathFilter(&filter.PathFilterConfig{
+	pathFilter, pathErrs := filter.NewPathFilter(&filter.PathFilterConfig{
 		IncludedTemplates: options.Options.IncludeTemplates,
 		ExcludedTemplates: options.Options.ExcludedTemplates,
 	}, options.Catalog)
+	if pathErrs != nil {
+		options.Logger.Warning().Msgf("Could not resolve a template path option for workflows: %s", pathErrs)
+	}
 
 	var configuredDomains []string
 	if options != nil && options.Options != nil {
