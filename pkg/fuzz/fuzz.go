@@ -63,6 +63,7 @@ type Rule struct {
 	//       []string{"url", "file", "host"}
 	Keys    []string `yaml:"keys,omitempty" json:"keys,omitempty" jsonschema:"title=keys of parameters to fuzz,description=Keys of parameters to fuzz"`
 	keysMap map[string]struct{}
+
 	// description: |
 	//   KeysRegex is the optional list of regex key parameters to fuzz.
 	// examples:

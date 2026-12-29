@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/gologger"
@@ -60,6 +61,31 @@ type ExecuteRuleInput struct {
 	// to transform the payload initially based on analyzer rules
 	ApplyPayloadInitialTransformation func(string, map[string]interface{}) string
 	AnalyzerParams                    map[string]interface{}
+
+	// skipped counts the fuzz points a component refused the payload for in this
+	// run, such as a numeric field and a payload that is not a number. They are
+	// not fuzzed, so the caller reports them when the rule is done: a scan that
+	// skipped a fuzz point looks exactly like a scan that found nothing there.
+	skipped atomic.Int64
+}
+
+// recordSkippedFuzzPoint counts a fuzz point the component refused the payload
+// for. It is per run, not per rule, so the count a caller reads after Execute is
+// the one that run produced.
+func (input *ExecuteRuleInput) recordSkippedFuzzPoint() {
+	if input != nil {
+		input.skipped.Add(1)
+	}
+}
+
+// SkippedFuzzPoints is the number of fuzz points this run could not fuzz because
+// the payload could not be written to the value, as a number does not take "abc"
+// and an empty property name is refused outright.
+func (input *ExecuteRuleInput) SkippedFuzzPoints() int64 {
+	if input == nil {
+		return 0
+	}
+	return input.skipped.Load()
 }
 
 // GeneratedRequest is a single generated request for rule

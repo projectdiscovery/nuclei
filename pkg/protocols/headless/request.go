@@ -402,12 +402,18 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 	}
 
 	for _, rule := range request.Fuzzing {
-		err := rule.Execute(&fuzz.ExecuteRuleInput{
+		fuzzInput := &fuzz.ExecuteRuleInput{
 			Input:       input,
 			Callback:    fuzzRequestCallback,
 			Values:      payloads,
 			BaseRequest: baseRequest,
-		})
+		}
+		err := rule.Execute(fuzzInput)
+		if skipped := fuzzInput.SkippedFuzzPoints(); skipped > 0 {
+			// The points were not fuzzed at all, so the run says so once per rule
+			// and target, as the http protocol does.
+			gologger.Warning().Msgf("[%s] fuzz: %d fuzz point(s) were skipped because the payload could not be written to the value", request.options.TemplateID, skipped)
+		}
 		if err == types.ErrNoMoreRequests {
 			return nil
 		}

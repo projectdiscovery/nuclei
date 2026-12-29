@@ -102,7 +102,11 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 		}
 
 		if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
-			// gologger.Warning().Msgf("could not set value due to format restriction original(%s, %s[%T]) , new(%s,%s[%T])", key, valueStr, value, key, evaluated, evaluated)
+			// The payload does not fit the type the value has, as a number does not
+			// take "abc". The point is not fuzzed, so it is counted and reported
+			// instead of dropped in silence: a scan that skipped a fuzz point looks
+			// exactly like a scan that found nothing there.
+			input.recordSkippedFuzzPoint()
 			return nil
 		}
 		if rule.modeType == multipleModeType {
