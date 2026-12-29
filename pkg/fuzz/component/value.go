@@ -27,6 +27,15 @@ type Value struct {
 	encoder    dataformat.DataFormat
 	// decoded holds the parsed XML values before any were set
 	decoded map[string]interface{}
+	// nested is the document the flat map describes, kept between payloads. The
+	// flat map is the source of truth; this is the tree an encoder writes, and it
+	// is rebuilt only when a key the flat map no longer has is gone or a path it
+	// cannot patch in place changes, because unflattening the whole document for
+	// every payload was most of the cost of a fuzzed request.
+	nested map[string]interface{}
+	// nestedSeen is the value each key had when nested was last built or patched,
+	// so a payload that changes one key patches one path.
+	nestedSeen map[string]interface{}
 }
 
 // NewValue returns a new value component
@@ -225,6 +234,78 @@ func (v *Value) encode(data dataformat.KV) (string, error) {
 	return dataformat.Encode(data, v.dataFormat)
 }
 
+// nestedDocument returns the tree the flat map describes. It is built once and
+// then patched for the keys a payload changed: unflattening the whole document
+// again for every payload was most of the cost of a fuzzed request. A change the
+// patch cannot make in place, such as one that reaches through an array or
+// removes a key, rebuilds the tree, so the result is always what a full
+// unflatten would produce.
+func (v *Value) nestedDocument() (map[string]interface{}, error) {
+	if v.nested != nil {
+		if v.patchNested() {
+			return v.nested, nil
+		}
+	}
+	nested, err := flat.Unflatten(v.parsed.Map, flatOpts)
+	if err != nil {
+		v.nested, v.nestedSeen = nil, nil
+		return nil, err
+	}
+	v.nested = nested
+	v.nestedSeen = maps.Clone(v.parsed.Map)
+	return nested, nil
+}
+
+// patchNested writes the keys whose value changed since the tree was built, and
+// reports whether it could. A key the tree no longer has, or a path that runs
+// through a slice, cannot be patched and asks for a rebuild.
+func (v *Value) patchNested() bool {
+	if v.nestedSeen == nil {
+		return false
+	}
+	for key, value := range v.parsed.Map {
+		if seen, ok := v.nestedSeen[key]; ok && reflect.DeepEqual(seen, value) {
+			continue
+		}
+		if !patchNestedValue(v.nested, key, value) {
+			return false
+		}
+	}
+	if len(v.parsed.Map) != len(v.nestedSeen) {
+		// a key was removed from the document
+		return false
+	}
+	v.nestedSeen = maps.Clone(v.parsed.Map)
+	return true
+}
+
+// patchNestedValue writes value at the flat key's path, and reports whether the
+// path could be followed without rebuilding. An intermediate slice cannot be
+// patched through a map it does not own, so such a path is left to the rebuild.
+func patchNestedValue(root map[string]interface{}, key string, value interface{}) bool {
+	parts := strings.Split(key, flatOpts.Delimiter)
+	node := root
+	for i, part := range parts {
+		if i == len(parts)-1 {
+			node[part] = value
+			return true
+		}
+		next, ok := node[part]
+		if !ok {
+			child := make(map[string]interface{}, 1)
+			node[part] = child
+			node = child
+			continue
+		}
+		child, ok := next.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		node = child
+	}
+	return true
+}
+
 func (v *Value) Encode() (string, error) {
 	toEncodeStr := v.data
 	if v.parsed.OrderedMap != nil {
@@ -239,7 +320,7 @@ func (v *Value) Encode() (string, error) {
 		return toEncodeStr, nil
 	}
 
-	nested, err := flat.Unflatten(v.parsed.Map, flatOpts)
+	nested, err := v.nestedDocument()
 	if err != nil {
 		return "", err
 	}
