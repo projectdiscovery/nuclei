@@ -153,6 +153,16 @@ func TestCodeProtocolSuccessResponse(t *testing.T) {
 	require.False(t, hasStderr, "stderr should not be present on success")
 }
 
+// A precondition that exports a list under success is not a satisfied
+// precondition, so the code request must not run.
+func TestCodePreConditionRefusesSuccessList(t *testing.T) {
+	request, info := newTestRequest(t, []string{"sh"}, "echo ran")
+	request.PreCondition = `ExportAsList("success", ["a"]); return true;`
+	gotEvent, err := executeRequest(t, request, info)
+	require.NoError(t, err)
+	require.Empty(t, gotEvent, "a list exported under success must not satisfy the precondition")
+}
+
 func TestCodeProtocolStderrCapture(t *testing.T) {
 	request, info := newTestRequest(t, []string{"sh"}, "echo error-output >&2")
 	gotEvent, err := executeRequest(t, request, info)

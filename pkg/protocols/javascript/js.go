@@ -613,6 +613,11 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 
 			results := map[string]interface{}(withEncodedLists(result))
 			results["error"] = outError.Error()
+			if _, isList := result["success"].(compiler.ExportedList); isList {
+				// A list exported under success is refused, so the failure
+				// event must not carry its encoded form as a success value.
+				results["success"] = false
+			}
 
 			// generate and return failed event
 			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort, preConditionDials.dialedIP(requestOptions.Options.ExecutionId))
@@ -975,7 +980,7 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	if len(listExports) > 0 && len(interactshURLs) == 0 {
-		return request.emitListEvents(ctx, data, payload, listExports, callback)
+		return request.emitListEvents(ctx, data, payload, payloadValues, listExports, callback)
 	}
 
 	var event *output.InternalWrappedEvent
@@ -1002,7 +1007,7 @@ func (request *Request) executeRequestWithPayloads(
 // the lists have to be the same length. An empty list emits no event: there is
 // no row to report. The keys are the caller's to check: the only caller refuses
 // a reserved one before it gets here.
-func (request *Request) emitListEvents(ctx context.Context, data map[string]interface{}, payload map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
+func (request *Request) emitListEvents(ctx context.Context, data map[string]interface{}, payload, payloadValues map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
 	length, err := listEventCount(lists)
 	if err != nil {
 		return request.emitListFailure(data, payload, err, callback)
@@ -1015,11 +1020,11 @@ func (request *Request) emitListEvents(ctx context.Context, data map[string]inte
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// The payload keeps the precedence it has on the single-event path, so
-		// it is merged into the base event first. The element of an exported
-		// list is what the event is about, so it is assigned after the merge
-		// and wins over a payload value of the same name.
-		eventData := generators.MergeMaps(data, payload)
+		// The row merges the payload values the same way as the single-event
+		// path. The element of an exported list is what the event is about, so
+		// it is assigned after the merge and wins over a payload value of the
+		// same name.
+		eventData := generators.MergeMaps(data, payloadValues)
 		for key, list := range lists {
 			element, err := listElementString(list[i])
 			if err != nil {
@@ -1069,6 +1074,7 @@ var reservedListKeys = map[string]struct{}{
 	"request":               {},
 	"request-pre-condition": {},
 	"response":              {},
+	"success":               {},
 	"stop-at-first-match":   {},
 }
 

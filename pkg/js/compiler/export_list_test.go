@@ -95,6 +95,31 @@ func TestExportAsListKeepsAReservedKeyForTheProtocolToReject(t *testing.T) {
 	require.Len(t, lists["response"], 2, "the list survives for the protocol to reject")
 }
 
+// The success key is reserved too: the compiler must keep the list so the
+// protocol rejects it, and the kept list is not a successful result.
+func TestExportAsListKeepsTheSuccessKeyForTheProtocolToReject(t *testing.T) {
+	t.Parallel()
+
+	script := `
+		ExportAsList("success", ["a", "b"]);
+		Export("ok");
+		return true;
+	`
+	program, err := compiler.SourceAutoMode(script, false)
+	require.NoError(t, err)
+
+	opts := &compiler.ExecuteOptions{
+		ExecutionId:     t.Name(),
+		Source:          &script,
+		TimeoutVariants: types.NewTimeoutVariant(5),
+	}
+	result, err := compiler.New().ExecuteWithOptions(t.Context(), program, compiler.NewExecuteArgs(), opts)
+	require.NoError(t, err)
+
+	require.Len(t, result.ExportedLists()["success"], 2, "the list survives for the protocol to reject")
+	require.False(t, result.GetSuccess(), "a list exported under success is not a successful result")
+}
+
 // A value the event encoder cannot write is refused where the script exported
 // it, rather than reaching a caller that formats the list itself: the code
 // protocol's pre-condition stringifies an export with types.ToString, and a

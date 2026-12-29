@@ -185,13 +185,15 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 	} else {
 		res = NewExecuteResult()
 	}
-	// A list exported under the response key stays the list: the protocol
+	// A list exported under a reserved key stays the list: the protocol
 	// rejects a reserved key before it emits anything, and overwriting the
 	// registration here would hide it and let the run report a success.
 	if _, isList := res["response"].(ExportedList); !isList {
 		res["response"] = opts.exportedResult
 	}
-	res["success"] = opts.resultSuccess
+	if _, isList := res["success"].(ExportedList); !isList {
+		res["success"] = opts.resultSuccess
+	}
 	return res, nil
 }
 

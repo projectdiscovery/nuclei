@@ -175,6 +175,22 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 	})
 }
 
+// A precondition that exports a list under success fails, and its failure
+// event does not carry the encoded list as success.
+func TestExportAsListSuccessKeyInPreconditionIsNotASuccess(t *testing.T) {
+	request := &javascript.Request{
+		ID:           "export-as-list-success-key-precondition",
+		PreCondition: `ExportAsList("success", ["a"]); return true;`,
+		Code:         `Export("ok");`,
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].InternalEvent["error"], "pre-condition not satisfied")
+	require.Equal(t, false, events[0].InternalEvent["success"], "a precondition with a success list is not a success")
+}
+
 // A structured element is JSON, and the characters a query string carries have
 // to survive it: an escaped "&" makes a word matcher and a json extractor miss
 // the value they are looking for.
@@ -236,6 +252,79 @@ func TestExportAsListRejectsTheResponseKey(t *testing.T) {
 	require.Len(t, events, 1)
 	require.Contains(t, events[0].InternalEvent["error"], "cannot use the reserved key")
 	require.Equal(t, false, events[0].InternalEvent["success"], "a rejected export is not a success")
+}
+
+// A list exported under the success key is rejected too: the compiler keeps
+// the registration and the event path refuses it before emitting a row.
+func TestExportAsListRejectsTheSuccessKey(t *testing.T) {
+	request := &javascript.Request{
+		ID: "export-as-list-success-key",
+		Code: `
+			ExportAsList("success", ["a"]);
+			return true;
+		`,
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].InternalEvent["error"], "cannot use the reserved key")
+	require.Contains(t, events[0].InternalEvent["error"], "success")
+	require.Equal(t, false, events[0].InternalEvent["success"], "a rejected export is not a success")
+}
+
+// In a flow, a multi-value extract reaches the script as the whole list in the
+// template context while the request payload carries its first value. Each row
+// of an exported list must merge the same payload values as the single event,
+// so an unrelated field is not the raw list in a row and a scalar in a single
+// event.
+//
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestExportAsListRowsCarrySingleEventPayloadValues(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID: "javascript-export-list-flow",
+	})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.Flow = "javascript();"
+
+	target := contextargs.NewWithInput(context.Background(), "https://example.com:443")
+	executorOptions.GetTemplateCtx(target.MetaInput).Set("token", []string{"alpha", "beta"})
+
+	single := &javascript.Request{
+		ID:   "export-single-event-flow",
+		Code: `ExportAs("users", ["a"]); Export("ok");`,
+	}
+	require.NoError(t, single.Compile(executorOptions))
+
+	var singleToken interface{}
+	err := single.ExecuteWithResults(target, map[string]interface{}{"token": "alpha"}, nil, func(event *output.InternalWrappedEvent) {
+		singleToken = event.InternalEvent["token"]
+	})
+	require.NoError(t, err)
+	require.Equal(t, "alpha", singleToken)
+
+	request := &javascript.Request{
+		ID:   "export-as-list-flow",
+		Code: `ExportAsList("users", ["a", "b"]); Export("ok");`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	var rows []*output.InternalWrappedEvent
+	err = request.ExecuteWithResults(target, map[string]interface{}{"token": "alpha"}, nil, func(event *output.InternalWrappedEvent) {
+		rows = append(rows, event)
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for i, event := range rows {
+		require.Equal(t, []string{"a", "b"}[i], event.InternalEvent["users"])
+		require.Equal(t, singleToken, event.InternalEvent["token"], "a row carries the same unrelated payload value as a single event")
+	}
 }
 
 // The payload keeps the precedence it has on the single-event path for a key
