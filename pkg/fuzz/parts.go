@@ -79,7 +79,7 @@ func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrK
 func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadStr, originalPayload string, ruleComponent component.Component) error {
 	var fuzzedKeys []string
 	finalErr := ruleComponent.Iterate(func(key string, value interface{}) error {
-		valueStr := types.ToString(value)
+		valueStr := componentValueString(value)
 		if !rule.matchComponentKeyOrValue(ruleComponent, key, valueStr) {
 			// ignore non-matching keys
 			return nil
@@ -119,7 +119,7 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 				return qerr
 			}
 
-			err = ruleComponent.SetValue(key, restoreComponentValue(ruleComponent, value, valueStr)) // change back to previous value for temp
+			err = restoreComponentValue(ruleComponent, key, value, valueStr) // change back to previous value for temp
 			if err != nil {
 				return err
 			}
@@ -187,7 +187,7 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 
 			// after building change back to original value to avoid repeating it in further requests
 			if origKey != "" {
-				err = ruleComponent.SetValue(origKey, restoreComponentValue(ruleComponent, origValue, types.ToString(origValue))) // change back to previous value for temp
+				err = restoreComponentValue(ruleComponent, origKey, origValue, types.ToString(origValue)) // change back to previous value for temp
 				if err != nil {
 					return err
 				}
@@ -280,6 +280,16 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	return replaced, result.InteractURLs, nil
 }
 
+// componentValueString returns the text a rule works on for a value a component
+// yields. A container with nothing in it has no text, so a payload joined to it
+// is not joined to the Go representation of an empty map.
+func componentValueString(value interface{}) string {
+	if typed, ok := value.(map[string]interface{}); ok && len(typed) == 0 {
+		return ""
+	}
+	return types.ToString(value)
+}
+
 // escapePayload escapes a plain payload for components that escape decoded
 // values while keeping markup payloads as they are.
 func escapePayload(ruleComponent component.Component, key, value string) string {
@@ -289,17 +299,18 @@ func escapePayload(ruleComponent component.Component, key, value string) string 
 	return value
 }
 
-// restoreComponentValue returns the value to set to restore a component value.
-// Components that escape decoded values keep repeated elements as a slice whose
-// last element is the one SetValue changes, so restore that element instead of
-// the string form of the whole slice.
-func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
-	if _, ok := ruleComponent.(component.ValueEscaper); ok {
-		if list, ok := value.([]interface{}); ok && len(list) > 0 {
-			return types.ToString(list[len(list)-1])
+// restoreComponentValue puts a value back after a single-mode fuzz, so the next
+// iteration starts from the document as it was decoded. A component that keeps
+// decoded values which are not strings restores the value itself: a repeated
+// XML element is a list of maps, and restoring its string form writes
+// "map[id:2]" into the element for every request that follows.
+func restoreComponentValue(ruleComponent component.Component, key string, value interface{}, fallback string) error {
+	if restorer, ok := ruleComponent.(component.ValueRestorer); ok {
+		if _, ok := value.([]interface{}); ok {
+			return restorer.RestoreValue(key, value)
 		}
 	}
-	return fallback
+	return ruleComponent.SetValue(key, fallback)
 }
 
 // setEvaluatedValue sets a value returned by executeEvaluateOn for

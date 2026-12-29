@@ -2,6 +2,7 @@ package fuzz
 
 import (
 	"context"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"strings"
@@ -46,6 +47,9 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 		{name: "replace tag breakout payload", ruleType: "replace", payload: `</b><admin>1</admin><b>`, expected: `<r><a></b><admin>1</admin><b></a><b>1</b></r>`},
 		{name: "replace cdata payload", ruleType: "replace", payload: `<![CDATA[a & b]]>suffix`, expected: `<r><a><![CDATA[a & b]]>suffix</a><b>1</b></r>`},
 		{name: "replace-regex template markup", body: `<r><a>a b</a><b>1</b></r>`, ruleType: "replace-regex", replaceRegex: "(a) (b)", payload: `<${1}/>`, expected: `<r><a><a/></a><b>1</b></r>`},
+		// An element whose only content was a namespace declaration is empty,
+		// so a rule that adds to its content adds to nothing, not to a map.
+		{name: "prefix declaration-only element", body: `<r><a xmlns="urn:x"/><b>1</b></r>`, ruleType: "prefix", payload: "p", expected: `<r><a xmlns="urn:x">p</a><b>1</b></r>`},
 	}
 
 	for _, item := range items {
@@ -250,4 +254,102 @@ func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) 
 	got = nil
 	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "a & b"}, bodyComponent))
 	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
+}
+
+// A plain payload written by a rule into a single-quoted attribute is escaped
+// for the quote, so an apostrophe cannot end the attribute.
+func TestExecuteXMLBodyEscapesSingleQuotedAttributePayload(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/xml"
+		body   = `<r id='old'>1</r>`
+	)
+	for _, tc := range []struct {
+		payload, expected string
+	}{
+		{"O'Reilly", `<r id='O&#39;Reilly'>1</r>`},
+		{"' OR 1=1--", `<r id='&#39; OR 1=1--'>1</r>`},
+		{`'/><probe/><r id='`, `<r id=''/><probe/><r id=''>1</r>`},
+	} {
+		rule := &Rule{
+			Part: component.RequestBodyComponent,
+			Type: "replace",
+			Mode: "single",
+			Keys: []string{"r~-id"},
+			Fuzz: SliceOrMapSlice{Value: []string{tc.payload}},
+		}
+		require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+			Variables:  newFuzzTestVariables(),
+			Options:    &types.Options{},
+			Interactsh: &interactsh.Client{},
+		}))
+
+		req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/xml")
+
+		var got []string
+		err = rule.Execute(&ExecuteRuleInput{
+			Input:       contextargs.NewWithInput(context.Background(), target),
+			BaseRequest: req,
+			Callback: func(gr GeneratedRequest) bool {
+				data, err := io.ReadAll(gr.Request.Body)
+				require.NoError(t, err)
+				got = append(got, string(data))
+				return true
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{tc.expected}, got)
+		require.NoError(t, xml.Unmarshal([]byte(got[0]), new(interface{})), "encoded document is not well formed: %s", got[0])
+	}
+}
+
+// A SOAP body fuzzed through a rule reaches the target as the envelope it was,
+// with the payload in the parameter under test and nothing else changed.
+func TestExecuteXMLBodyKeepsSOAPEnvelope(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/Svc.svc"
+		body   = `<?xml version="1.0" encoding="utf-8"?>` +
+			`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+			`<soap:Header><Auth><Token>abc</Token></Auth></soap:Header>` +
+			`<soap:Body><Add xmlns="http://tempuri.org/"><intA>1</intA><intB>2</intB></Add></soap:Body>` +
+			`</soap:Envelope>`
+	)
+
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"Envelope~Body~Add~intA"},
+		Fuzz: SliceOrMapSlice{Value: []string{"7"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	var got []string
+	err = rule.Execute(&ExecuteRuleInput{
+		Input:       contextargs.NewWithInput(context.Background(), target),
+		BaseRequest: req,
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	})
+	require.NoError(t, err)
+
+	want := `<?xml version="1.0" encoding="utf-8"?>` +
+		`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+		`<soap:Header><Auth><Token>abc</Token></Auth></soap:Header>` +
+		`<soap:Body><Add xmlns="http://tempuri.org/"><intA>7</intA><intB>2</intB></Add></soap:Body>` +
+		`</soap:Envelope>`
+	require.Equal(t, []string{want}, got)
 }

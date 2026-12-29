@@ -119,7 +119,19 @@ func (v *Value) Escape(key, value string) string {
 		return value
 	}
 	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
-	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+	attribute := strings.HasPrefix(name, "-")
+	escaped := dataformat.EscapeXML(value, attribute)
+	if !attribute {
+		return escaped
+	}
+	// an apostrophe only ends an attribute the document put in single quotes.
+	// Escaping it in a double-quoted attribute hid the payload from the
+	// analyzer, which looks for the value the target reflects as it was sent.
+	path := strings.ReplaceAll(key, flatOpts.Delimiter, dataformat.XMLPathSeparator)
+	if quote, ok := dataformat.XMLAttributeQuote(v.parsed, path); ok && quote != '\'' {
+		return escaped
+	}
+	return strings.ReplaceAll(escaped, "'", "&#39;")
 }
 
 // EscapePayload escapes a payload joined with decoded values unless the payload
@@ -149,6 +161,18 @@ func (v *Value) SetRawParsedValue(key, value string) bool {
 	return v.setParsedValue(key, value, stored)
 }
 
+// SetParsedRestoredValue puts a decoded value back under key exactly as it was
+// decoded. A repeated XML element is yielded as a list of maps, and its string
+// form is not the element: restoring it that way writes "map[...]" into the
+// document for every request that follows.
+func (v *Value) SetParsedRestoredValue(key string, value interface{}) bool {
+	if key == "" {
+		return false
+	}
+	v.parsed.Set(key, value)
+	return true
+}
+
 func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 	if key == "" {
 		return false
@@ -156,6 +180,13 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 
 	origValue := v.parsed.Get(key)
 	if origValue == nil {
+		v.parsed.Set(key, stored)
+		return true
+	}
+
+	// an XML element with nothing in it is yielded as a fuzz point and takes the
+	// value in place of its content; other formats keep their containers as is
+	if _, ok := origValue.(map[string]interface{}); ok && v.dataFormat == dataformat.XMLDataFormat {
 		v.parsed.Set(key, stored)
 		return true
 	}

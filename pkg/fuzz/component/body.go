@@ -169,6 +169,14 @@ func (b *Body) SetRawValue(key string, value string) error {
 	return nil
 }
 
+// RestoreValue puts a decoded value back under key as it was decoded
+func (b *Body) RestoreValue(key string, value interface{}) error {
+	if !b.value.SetParsedRestoredValue(key, value) {
+		return ErrSetValue
+	}
+	return nil
+}
+
 // EscapeValue escapes a decoded value of key the way the body encoder writes it
 func (b *Body) EscapeValue(key, value string) string {
 	if b.value == nil {
