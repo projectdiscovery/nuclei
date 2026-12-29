@@ -617,8 +617,10 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 		}
 	}
 	if options.DisableRedirects {
-		options.FollowRedirects = false
-		options.FollowHostRedirects = false
+		// The options value is shared by every template of a run, so the
+		// caller's flags are left alone here: the flow below is what this
+		// client is built from, and -dr is rejected together with either
+		// follow flag before a run starts.
 		redirectFlow = DontFollowRedirect
 		maxRedirects = 0
 	}

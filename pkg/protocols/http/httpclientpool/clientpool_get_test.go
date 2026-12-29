@@ -1,6 +1,7 @@
 package httpclientpool
 
 import (
+	"net/http"
 	"net/http/cookiejar"
 	"sync"
 	"testing"
@@ -207,4 +208,28 @@ func TestPerHostConnectionStats(t *testing.T) {
 	require.Equal(t, int64(2), byHost["a.example.com"].Reused)
 	require.Equal(t, int64(1), byHost["b.example.com"].New)
 	require.Equal(t, int64(0), byHost["b.example.com"].Reused)
+}
+
+// A run shares one options value across its templates, so the pool must not
+// write to it: -dr used to clear the follow-redirect flags on the shared value
+// while building a client, and every template of the run then read the cleared
+// flags, on top of the write racing with the clients built concurrently.
+func TestGet_DisableRedirectsLeavesTheSharedFlagsUntouched(t *testing.T) {
+	opts := newTestOptions(t, "test-disable-redirects-shared-flags")
+	opts.DisableRedirects = true
+	opts.FollowRedirects = true
+
+	client, err := Get(opts, &Configuration{}, "example.com")
+	require.NoError(t, err)
+	require.NotNil(t, client)
+
+	require.True(t, opts.FollowRedirects,
+		"the pool cleared a follow-redirect flag on the options value every template of the run reads")
+	require.False(t, opts.FollowHostRedirects)
+
+	req, err := http.NewRequest(http.MethodGet, "http://example.com/next", nil)
+	require.NoError(t, err)
+	via := []*http.Request{{URL: req.URL}}
+	require.ErrorIs(t, client.HTTPClient.CheckRedirect(req, via), http.ErrUseLastResponse,
+		"a client built with -dr must not follow the redirect")
 }
