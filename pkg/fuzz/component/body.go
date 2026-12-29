@@ -37,6 +37,17 @@ func (b *Body) Name() string {
 	return RequestBodyComponent
 }
 
+// DataFormat returns the name of the data format the body was parsed as. That
+// is the encoder its values are written back with, so it decides how a value
+// has to be escaped: a form encoder writes a value as it stands, a JSON or an
+// XML encoder escapes it itself.
+func (b *Body) DataFormat() string {
+	if b.value == nil {
+		return ""
+	}
+	return b.value.dataFormat
+}
+
 // Parse parses the component and returns the
 // parsed component
 func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
