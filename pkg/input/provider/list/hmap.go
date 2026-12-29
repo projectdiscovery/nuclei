@@ -61,6 +61,9 @@ type ListInputProvider struct {
 	// patterns caps how many targets of one structural shape are kept. Nil or
 	// disabled keeps every target.
 	patterns *normalize.Fingerprinter
+	// asnResolver resolves an ASN target or an ASN exclusion. Nil uses the API
+	// lookup; a test supplies one that fails.
+	asnResolver expand.ASNResolver
 	sync.Once
 }
 
@@ -111,6 +114,9 @@ func New(opts *Options) (*ListInputProvider, error) {
 		input.hostMapStream = fkv
 	}
 	if initErr := input.initializeInputSources(opts); initErr != nil {
+		// the hybrid store, and the stream store when it is open, are held by
+		// the provider the caller never receives
+		input.Close()
 		return nil, initErr
 	}
 	if input.excludedCount > 0 {
@@ -394,12 +400,13 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 			case iputil.IsCIDR(target):
 				i.removeTargets([]string{target})
 			case asn.IsASN(target):
-				cidrs, _ := asn.GetCIDRsForASNNum(target)
-				cidrStrs := make([]string, 0, len(cidrs))
-				for _, cidr := range cidrs {
-					cidrStrs = append(cidrStrs, cidr.String())
+				// an exclusion that cannot be resolved excludes nothing, and the
+				// scan then runs against the hosts it was told to leave alone
+				cidrs, err := i.resolveASNRanges(target)
+				if err != nil {
+					return errors.Wrapf(err, "could not resolve the excluded ASN %s", target)
 				}
-				i.removeTargets(cidrStrs)
+				i.removeTargets(cidrs)
 			default:
 				i.Del(options.ExecutionId, target)
 			}
@@ -407,6 +414,26 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 	}
 
 	return nil
+}
+
+// resolveASNRanges resolves an ASN to the ranges it announces, as strings.
+func (i *ListInputProvider) resolveASNRanges(value string) ([]string, error) {
+	resolve := i.asnResolver
+	if resolve == nil {
+		resolve = expand.DefaultASNResolver
+	}
+	cidrs, err := resolve(value)
+	if err != nil {
+		return nil, err
+	}
+	if len(cidrs) == 0 {
+		return nil, fmt.Errorf("%s resolved to no range", value)
+	}
+	cidrStrs := make([]string, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		cidrStrs = append(cidrStrs, cidr.String())
+	}
+	return cidrStrs, nil
 }
 
 // maxInputLineSize is the longest target line read from a list or stdin.
@@ -454,9 +481,17 @@ func (i *ListInputProvider) addInput(executionId string, item string) error {
 
 	switch {
 	case iputil.IsCIDR(item):
-		i.addTargets(executionId, expand.CIDR(item), selection)
+		ips, err := expand.CIDR(item)
+		if err != nil {
+			return errors.Wrapf(err, "could not expand the range %s", item)
+		}
+		i.addTargets(executionId, ips, selection)
 	case asn.IsASN(item):
-		i.addTargets(executionId, expand.ASN(item), selection)
+		ips, err := expand.ASN(item, i.asnResolver)
+		if err != nil {
+			return errors.Wrapf(err, "could not expand the ASN %s", item)
+		}
+		i.addTargets(executionId, ips, selection)
 	default:
 		i.set(executionId, item, selection)
 	}
