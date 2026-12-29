@@ -1113,6 +1113,13 @@ func (options *Options) LoadHelperFile(helperFile, templatePath string, catalog 
 	return options.defaultLoadHelperFile(helperFile, templatePath, catalog)
 }
 
+// MaxHelperFileSize bounds the size of a file a template names: a helper file
+// it references as a code, javascript or flow source, or a payload file it
+// names. A template is small, and the file it names is read into memory and,
+// for a code reference, kept on the template for the rest of the run, so a
+// file past this bound is refused instead of being read.
+const MaxHelperFileSize int64 = 64 << 20
+
 // defaultLoadHelperFile loads a helper file needed for the template
 // this respects the sandbox rules and only loads files from
 // allowed directories
@@ -1137,11 +1144,50 @@ func (options *Options) defaultLoadHelperFile(helperFile, templatePath string, c
 	if !info.Mode().IsRegular() {
 		return nil, errkit.Newf("helper file %v is not a regular file", helperFile)
 	}
+	if info.Size() > MaxHelperFileSize {
+		return nil, errkit.Newf("helper file %v is %d bytes, past the %d byte limit", helperFile, info.Size(), MaxHelperFileSize)
+	}
 	f, err := os.Open(helperFile)
 	if err != nil {
 		return nil, errkit.Wrapf(err, "could not open file %v", helperFile)
 	}
-	return f, nil
+	// the size above is the pathname's at Stat time. The reader bounds what it
+	// hands out as well, so a file replaced or grown between the two calls is
+	// refused when it passes the limit instead of being read whole.
+	return &helperFileReader{file: f, name: helperFile, remaining: MaxHelperFileSize}, nil
+}
+
+// helperFileReader is an opened helper file that refuses to hand out more than
+// MaxHelperFileSize bytes.
+type helperFileReader struct {
+	file      *os.File
+	name      string
+	remaining int64
+}
+
+// Read hands out at most the bytes left before the limit. A file that reaches
+// the limit exactly still reads to its end; one that has more left is refused
+// with an error that names the file.
+func (r *helperFileReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		var probe [1]byte
+		n, err := r.file.Read(probe[:])
+		if n == 0 {
+			return 0, err
+		}
+		return 0, errkit.Newf("helper file %v is past the %d byte limit", r.name, MaxHelperFileSize)
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.file.Read(p)
+	r.remaining -= int64(n)
+	return n, err
+}
+
+// Close closes the opened file.
+func (r *helperFileReader) Close() error {
+	return r.file.Close()
 }
 
 // GetValidAbsPath returns absolute path of helper file if it is allowed to be loaded
