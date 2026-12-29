@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -551,7 +552,10 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	// and it is released as unsuccessful: a claim that ran nothing must not settle
 	// the origin, or a later scan that reuses this engine would skip it.
 	started := false
-	defer func() { finish(started && err == nil && ctx.Err() == nil) }()
+	// A record the sink refused is not a failed execution: the template ran and
+	// matched, and settling the origin on it would run the same template again
+	// for every URL on the host, repeating the finding that was already lost.
+	defer func() { finish(started && ctx.Err() == nil && (err == nil || writer.OnlyWriteFailures(err))) }()
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
 	if ctx.Err() != nil {

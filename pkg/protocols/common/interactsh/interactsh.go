@@ -460,11 +460,13 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 	if issuesClient == nil {
 		issuesClient = c.options.IssuesClient
 	}
-	if !data.Event.InteractshMatched.Load() && writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient) {
-		data.Event.InteractshMatched.Store(true)
-		c.matched.Store(true)
-		if requestShouldStopAtFirstMatch(data) || c.options.StopAtFirstMatch {
-			_ = c.matchedTemplates.SetWithExpire(eventHash(data.Event), true, defaultInteractionDuration)
+	if !data.Event.InteractshMatched.Load() {
+		if matched, _ := writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient); matched {
+			data.Event.InteractshMatched.Store(true)
+			c.matched.Store(true)
+			if requestShouldStopAtFirstMatch(data) || c.options.StopAtFirstMatch {
+				_ = c.matchedTemplates.SetWithExpire(eventHash(data.Event), true, defaultInteractionDuration)
+			}
 		}
 	}
 

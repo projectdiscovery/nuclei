@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -864,5 +865,26 @@ func TestExecuteTemplateWithTargetsDoesNotWaitOnTheSlotItHolds(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("executeTemplateWithTargets waited on the slot it holds")
+	}
+}
+
+// A record the sink refused is not a failed execution: the origin settles, so
+// the same template is not run again for every URL on the host and the finding
+// that was already lost is not repeated.
+func TestOriginScopedSettlesAfterAWriteFailureOnly(t *testing.T) {
+	e := newTestEngine()
+	exec := &scriptedExecuter{errs: []error{&writer.WriteFailure{Err: errors.New("no space left on device")}}}
+	tpl := originScopedTemplate("{{RootURL}}/health")
+	tpl.Executer = exec
+
+	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"})
+	if err == nil {
+		t.Fatal("a lost record is reported to the caller")
+	}
+	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"}); err != nil {
+		t.Fatalf("second target: %v", err)
+	}
+	if exec.calls != 1 {
+		t.Fatalf("calls = %d, want 1: a lost record must not run the template again for the next URL", exec.calls)
 	}
 }

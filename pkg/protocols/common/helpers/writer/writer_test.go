@@ -2,6 +2,7 @@ package writer_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +42,7 @@ func (l *logCapture) text() string {
 	return strings.Join(l.lines, "\n")
 }
 
-func writeWith(t *testing.T, err error) (matched bool, logged string) {
+func writeWith(t *testing.T, err error) (matched bool, logged string, writeErr error) {
 	t.Helper()
 	capture := &logCapture{}
 	previous := gologger.DefaultLogger
@@ -55,24 +56,52 @@ func writeWith(t *testing.T, err error) (matched bool, logged string) {
 		OperatorsResult: &operators.Result{Matched: true},
 		Results:         []*output.ResultEvent{{TemplateID: "t"}},
 	}
-	matched = writer.WriteResult(event, &failingWriter{err: err}, &testutils.MockProgressClient{}, nil)
-	return matched, capture.text()
+	matched, writeErr = writer.WriteResult(event, &failingWriter{err: err}, &testutils.MockProgressClient{}, nil)
+	return matched, capture.text(), writeErr
 }
 
 func TestWriteResultSuppressionAloneIsNotLogged(t *testing.T) {
-	matched, logged := writeWith(t, output.ErrHoneypotSuppressed)
+	matched, logged, writeErr := writeWith(t, output.ErrHoneypotSuppressed)
 	require.True(t, matched)
+	require.NoError(t, writeErr)
 	require.Empty(t, logged)
 }
 
 func TestWriteResultLogsOrdinaryErrorAlongsideSuppression(t *testing.T) {
 	combined := multierr.Combine(errors.New("disk full"), output.ErrHoneypotSuppressed)
-	_, logged := writeWith(t, combined)
+	_, logged, writeErr := writeWith(t, combined)
 	require.Contains(t, logged, "disk full")
 	require.NotContains(t, logged, "honeypot")
+	require.ErrorContains(t, writeErr, "disk full")
 }
 
 func TestWriteResultLogsOrdinaryError(t *testing.T) {
-	_, logged := writeWith(t, errors.New("disk full"))
+	_, logged, writeErr := writeWith(t, errors.New("disk full"))
 	require.Contains(t, logged, "disk full")
+	require.ErrorContains(t, writeErr, "disk full")
+}
+
+// A result the sink refused is returned to the caller, so the code that knows
+// which template and target it belonged to can act on it instead of leaving a
+// log line as the only trace.
+func TestWriteResultReturnsTheWriteFailure(t *testing.T) {
+	_, _, writeErr := writeWith(t, errors.New("no space left on device"))
+	require.ErrorContains(t, writeErr, "no space left on device")
+}
+
+// A wrapper around a join still carries what the join carried, so a timed-out
+// execution that also lost a record is not write-only: the caller must run the
+// template again rather than settle the target on a lost record.
+func TestOnlyWriteFailuresWalksWrappersAndEveryBranch(t *testing.T) {
+	writeFailure := &writer.WriteFailure{Err: errors.New("no space left on device")}
+	executionFailure := errors.New("context deadline exceeded")
+
+	require.True(t, writer.OnlyWriteFailures(writeFailure))
+	require.True(t, writer.OnlyWriteFailures(fmt.Errorf("context: %w", writeFailure)))
+	require.True(t, writer.OnlyWriteFailures(errors.Join(writeFailure, &writer.WriteFailure{Err: errors.New("closed pipe")})))
+
+	require.False(t, writer.OnlyWriteFailures(executionFailure))
+	require.False(t, writer.OnlyWriteFailures(errors.Join(executionFailure, writeFailure)))
+	require.False(t, writer.OnlyWriteFailures(fmt.Errorf("context: %w", errors.Join(executionFailure, writeFailure))))
+	require.True(t, writer.OnlyWriteFailures(fmt.Errorf("wrapped twice: %w", fmt.Errorf("context: %w", writeFailure))))
 }
