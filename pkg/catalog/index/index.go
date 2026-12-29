@@ -21,7 +21,7 @@ const (
 
 	// IndexVersion is the schema version for cache invalidation on breaking
 	// changes.
-	IndexVersion = 4
+	IndexVersion = 5
 
 	// DefaultMaxSize is the default maximum number of templates to cache.
 	DefaultMaxSize = 50000
@@ -180,6 +180,9 @@ func (i *Index) SetFromTemplate(path string, tpl *templates.Template) (*Metadata
 	}
 	metadata.ModTime = info.ModTime()
 	metadata.Size = info.Size()
+	if changed, ok := changeTimeOf(info); ok {
+		metadata.ChangeTime = changed
+	}
 
 	if i.cache == nil {
 		return metadata, false

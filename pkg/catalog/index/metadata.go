@@ -36,8 +36,15 @@ type Metadata struct {
 
 	// Size is the size of the template file in bytes. [Metadata.IsValid]
 	// compares it with ModTime to catch most rewrites that keep the
-	// modification time; a rewrite that also keeps the size still matches.
+	// modification time; a rewrite that also keeps the size is caught by
+	// ChangeTime where the platform exposes it.
 	Size int64 `gob:"size,omitempty"`
+
+	// ChangeTime is the inode change time of the template file where the
+	// platform has one. It is zero when the platform has none or when the entry
+	// was written before this field existed, and [Metadata.IsValid] then falls
+	// back to size and modification time.
+	ChangeTime time.Time `gob:"change_time,omitempty"`
 
 	// Name is the name of the template.
 	Name string `gob:"name"`
@@ -137,15 +144,26 @@ func templateProduct(tpl *templates.Template) string {
 	return strings.ToLower(strings.TrimSpace(product))
 }
 
-// IsValid reports whether the file still has the cached size and modification
-// time.
+// IsValid reports whether the file still has the cached size, modification time
+// and, where the platform exposes one, change time.
 func (m *Metadata) IsValid() bool {
 	info, err := os.Stat(m.FilePath)
 	if err != nil {
 		return false
 	}
 
-	return m.Size == info.Size() && m.ModTime.Equal(info.ModTime())
+	if m.Size != info.Size() || !m.ModTime.Equal(info.ModTime()) {
+		return false
+	}
+
+	// A copy that preserves the modification time still moves the change time,
+	// so a rewrite at the same size would otherwise keep serving the metadata of
+	// the file it replaced.
+	if changed, ok := changeTimeOf(info); ok && !m.ChangeTime.IsZero() {
+		return m.ChangeTime.Equal(changed)
+	}
+
+	return true
 }
 
 // MatchesSeverity checks if the metadata matches the given severity.
