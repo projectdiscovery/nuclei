@@ -269,6 +269,12 @@ func (request *Request) getDnsClient(options *protocols.ExecutorOptions, metadat
 	dnsClientOptions := &dnsclientpool.Configuration{
 		Retries: request.Retries,
 		Proxy:   options.Options.AliveSocksProxy,
+		// -timeout bounds a DNS query the same way it bounds every other
+		// protocol's request; without it a silent resolver held the scan for the
+		// client's own default however short the user's timeout was. It can only
+		// shorten the wait: the client caps it at its own default, which is what
+		// a scan that sets no shorter -timeout gets.
+		Timeout: time.Duration(options.Options.Timeout) * time.Second,
 	}
 	if len(request.Resolvers) > 0 {
 		// Build the resolver list one entry at a time so that:
