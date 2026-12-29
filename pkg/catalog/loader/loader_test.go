@@ -201,7 +201,7 @@ func TestCacheValidatedMetadataReturnsReplacement(t *testing.T) {
 		metadataIndex: metadataIndex,
 	}
 
-	metadata := store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "replacement"})
+	metadata := store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "replacement"}, nil, stampTemplateFile(templatePath))
 	require.Equal(t, "replacement", metadata.ID)
 	cached, found := metadataIndex.Get(templatePath)
 	require.True(t, found)
@@ -2005,11 +2005,11 @@ func TestCacheValidatedMetadataSkipsATemplateWithIncludes(t *testing.T) {
 		metadataIndex: metadataIndex,
 	}
 
-	store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "included", ExpandedIncludes: true})
+	store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "included", ExpandedIncludes: true}, nil, stampTemplateFile(templatePath))
 	_, found := metadataIndex.Get(templatePath)
 	require.False(t, found, "a template with includes was stored in the metadata index")
 
-	store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "included"})
+	store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "included"}, nil, stampTemplateFile(templatePath))
 	_, found = metadataIndex.Get(templatePath)
 	require.True(t, found, "a template without includes is still stored")
 }
