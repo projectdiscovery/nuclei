@@ -3546,12 +3546,11 @@ func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *ht
 	case httpcache.ServedFromCache(resp):
 		detail.ServedFrom = "cache"
 	}
-	// A request no response of which came from the target was never sent.
+	// A request no response of which came from the target was never sent, and
+	// it had no exchange to time: what was timed was a lookup, or the wait for
+	// another template's send.
 	if fromProject || (detail.ServedFrom != "" && !reachedTarget(resp)) {
 		detail.SentAt = time.Time{}
-	}
-	// A replay from the project file had no exchange to time.
-	if fromProject {
 		detail.Duration = 0
 	}
 	return detail

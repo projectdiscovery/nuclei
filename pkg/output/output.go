@@ -668,8 +668,8 @@ type RequestDetail struct {
 	// matchers see it), -1 when no response was received or its body could not be read.
 	ResponseBytes int
 	// Duration is the last exchange, as a template's `duration` reads it: for a
-	// failed send, the time until it failed. It is zero when there was no
-	// exchange to time (a project-file replay), and then left out of the log.
+	// failed send, the time until it failed. It is zero when no request reached
+	// the target (see ServedFrom), and then left out of the log.
 	Duration time.Duration
 	// SentAt is zero when no request reached the target (see ServedFrom).
 	SentAt time.Time

@@ -20,6 +20,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -66,10 +68,18 @@ func runThreeGets(t *testing.T, target string, detail bool) *detailWriter {
 // their own, so no response is shared with another test.
 func tracedOptions(t *testing.T) *types.Options {
 	t.Helper()
+	return tracedOptionsWith(t, func(*types.Options) {})
+}
+
+// tracedOptionsWith is tracedOptions with configure applied before the
+// execution starts.
+func tracedOptionsWith(t *testing.T, configure func(*types.Options)) *types.Options {
+	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = fmt.Sprintf("trace-detail-%s-%d", t.Name(), time.Now().UnixNano())
 	options.Logger = &gologger.Logger{}
 	options.TraceLogDetail = true
+	configure(options)
 	testutils.Init(options)
 	t.Cleanup(func() { protocolstate.Close(options.ExecutionId) })
 	return options
@@ -79,6 +89,12 @@ func tracedOptions(t *testing.T) *types.Options {
 // its trace log lines.
 func runTraced(t *testing.T, options *types.Options, templateID string, req *Request, target string) *detailWriter {
 	t.Helper()
+	return runTracedWith(t, options, templateID, req, target, func(*protocols.ExecutorOptions) {})
+}
+
+// runTracedWith is runTraced with configure applied to the executer options.
+func runTracedWith(t *testing.T, options *types.Options, templateID string, req *Request, target string, configure func(*protocols.ExecutorOptions)) *detailWriter {
+	t.Helper()
 	req.ID = templateID
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID:   templateID,
@@ -86,6 +102,7 @@ func runTraced(t *testing.T, options *types.Options, templateID string, req *Req
 	})
 	writer := &detailWriter{MockOutputWriter: testutils.NewMockOutputWriter(false)}
 	executerOpts.Output = writer
+	configure(executerOpts)
 	require.NoError(t, req.Compile(executerOpts))
 
 	ctxArgs := contextargs.NewWithInput(context.Background(), target)
@@ -269,5 +286,67 @@ func TestTraceDetailOfASharedResponse(t *testing.T) {
 	require.Len(t, second.details, 1)
 	require.Equal(t, "shared", second.details[0].ServedFrom)
 	require.True(t, second.details[0].SentAt.IsZero(), "a request that never reached the target has no send time")
+	require.Zero(t, second.details[0].Duration, "the wait for the first template's send is not an exchange")
 	require.Equal(t, http.StatusOK, second.details[0].StatusCode)
+}
+
+// A second run against a project file is answered from it: the line says so,
+// with no send time and no duration, and the target got one request.
+func TestTraceDetailOfAProjectFileReplay(t *testing.T) {
+	var hits atomic.Int32
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	})
+	project, err := projectfile.New(&projectfile.Options{Path: t.TempDir(), Cleanup: true})
+	require.NoError(t, err)
+	t.Cleanup(project.Close)
+	withProject := func(executerOpts *protocols.ExecutorOptions) { executerOpts.ProjectFile = project }
+	get := func() *Request {
+		return &Request{Method: HTTPMethodTypeHolder{MethodType: HTTPGet}, Path: []string{"{{BaseURL}}/same"}}
+	}
+
+	first := runTracedWith(t, tracedOptions(t), "project-replay", get(), target, withProject)
+	second := runTracedWith(t, tracedOptions(t), "project-replay", get(), target, withProject)
+
+	require.EqualValues(t, 1, hits.Load(), "the second run is answered from the project file")
+	require.Len(t, first.details, 1)
+	require.Empty(t, first.details[0].ServedFrom)
+	require.False(t, first.details[0].SentAt.IsZero())
+	require.Positive(t, first.details[0].Duration)
+	require.Len(t, second.details, 1)
+	replay := second.details[0]
+	require.Equal(t, "project", replay.ServedFrom)
+	require.True(t, replay.SentAt.IsZero(), "a replay has no send time")
+	require.Zero(t, replay.Duration, "a replay had no exchange to time")
+	require.Equal(t, http.StatusOK, replay.StatusCode)
+}
+
+// A repeat GET answered by the HTTP cache says so, with no send time and no
+// duration, and the target got one request.
+func TestTraceDetailOfAnHTTPCacheHit(t *testing.T) {
+	var hits atomic.Int32
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Cache-Control", "max-age=600")
+		_, _ = w.Write([]byte("ok"))
+	})
+	options := tracedOptionsWith(t, func(options *types.Options) { options.EnableHTTPCache = true })
+	get := func() *Request {
+		return &Request{Method: HTTPMethodTypeHolder{MethodType: HTTPGet}, Path: []string{"{{BaseURL}}/cached"}}
+	}
+
+	first := runTraced(t, options, "cached-get", get(), target)
+	second := runTraced(t, options, "cached-get", get(), target)
+
+	require.EqualValues(t, 1, hits.Load(), "the repeat GET is answered by the cache")
+	require.Len(t, first.details, 1)
+	require.Empty(t, first.details[0].ServedFrom)
+	require.False(t, first.details[0].SentAt.IsZero())
+	require.Len(t, second.details, 1)
+	hit := second.details[0]
+	require.Equal(t, "cache", hit.ServedFrom)
+	require.True(t, hit.SentAt.IsZero(), "a cache hit has no send time")
+	require.Zero(t, hit.Duration, "a cache hit had no exchange to time")
+	require.Equal(t, http.StatusOK, hit.StatusCode)
 }
