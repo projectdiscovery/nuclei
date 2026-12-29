@@ -40,8 +40,13 @@ func SplitCookieHeader(header string) []string {
 	start := 0
 	quoted := false
 	for i := 0; i < len(header); i++ {
-		if quoted && header[i] == '\\' {
-			i++ // Preserve an escaped quote without ending the quoted value.
+		// A backslash escapes the character after it, whether or not a quoted
+		// value is open. Reading the quote after a backslash as the start of a
+		// quoted value swallowed the next separator, so the pairs of a header
+		// like `sid=ab\"cd; lang=en` came back as one field and the cookie after
+		// it was lost.
+		if header[i] == '\\' {
+			i++
 			continue
 		}
 		switch header[i] {
