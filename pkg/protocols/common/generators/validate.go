@@ -24,7 +24,7 @@ func (g *PayloadGenerator) validate(payloads map[string]interface{}, templatePat
 			// If we're using a custom helper function, then we need to skip any validation beyond just checking the string syntax.
 			// Actually attempting to load the file will determine whether or not it exists.
 			if g.options.LoadHelperFileFunction != nil {
-				return nil
+				continue
 			}
 
 			// check if it's a file and try to load it
@@ -64,7 +64,7 @@ func (g *PayloadGenerator) validate(payloads map[string]interface{}, templatePat
 		case interface{}:
 			loadedPayloads := types.ToStringSlice(payloadType)
 			if len(loadedPayloads) == 0 {
-				return fmt.Errorf("the payload %s does not contain enough elements", name)
+				return emptyPayloadError(name)
 			}
 		default:
 			return fmt.Errorf("the payload %s has invalid type", name)
