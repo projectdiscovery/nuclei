@@ -28,6 +28,9 @@ func TestPayloadCacheRejectsARewriteThatKeepsSizeAndModTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not stat the payload: %v", err)
 	}
+	if _, ok := changeTimeOf(original); !ok {
+		t.Skip("this platform exposes no change time, so size and modification time are all there is")
+	}
 	modTime := original.ModTime()
 
 	cache := newPayloadFileCache(1 << 20)
