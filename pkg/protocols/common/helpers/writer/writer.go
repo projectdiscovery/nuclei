@@ -10,15 +10,23 @@ import (
 	"go.uber.org/multierr"
 )
 
-// WriteResult is a helper for writing results to the output
-func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress progress.Progress, issuesClient reporting.Client) bool {
+// WriteResult is a helper for writing results to the output.
+//
+// The bool reports whether the event held a result, which is what it always
+// meant; it does not say whether the record reached its sinks. The error is the
+// first failure to persist one. A record a required sink refused is not a
+// warning between results: the caller is the only place that knows which
+// template and which target lost it, so the failure is returned as well as
+// logged. The callers that cannot act on it still get the log line.
+func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress progress.Progress, issuesClient reporting.Client) (bool, error) {
 	// Handle the case where no result found for the template.
 	// In this case, we just show misc information about the failed
 	// match for the template.
 	if !data.HasOperatorResult() {
-		return false
+		return false, nil
 	}
 	var matched bool
+	var writeErr error
 	for _, result := range data.Results {
 		var suppressed bool
 		if err := out.Write(result); err != nil {
@@ -33,7 +41,9 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 				}
 			}
 			if len(writeErrs) > 0 {
-				gologger.Warning().Msgf("Could not write output event: %s\n", multierr.Combine(writeErrs...))
+				failure := multierr.Combine(writeErrs...)
+				gologger.Warning().Msgf("Could not write output event: %s\n", failure)
+				writeErr = multierr.Append(writeErr, failure)
 			}
 		}
 
@@ -50,5 +60,10 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 			progress.IncrementMatched()
 		}
 	}
-	return matched
+	if writeErr != nil {
+		// Typed on the way out so the code that owns the target's progress can
+		// tell a lost result from a template that failed on the target.
+		return matched, &output.ResultNotPersistedError{Err: writeErr}
+	}
+	return matched, nil
 }

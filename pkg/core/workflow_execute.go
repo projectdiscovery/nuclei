@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"net/http/cookiejar"
 	"sync"
@@ -16,9 +17,19 @@ import (
 
 const workflowStepExecutionError = "[%s] Could not execute workflow step: %s\n"
 
-// executeWorkflow runs a workflow on an input and returns true or false
+// executeWorkflow runs a workflow on an input and returns true or false.
 func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) bool {
+	matched, _ := e.executeWorkflowWithError(ctx, w)
+	return matched
+}
+
+// executeWorkflowWithError runs a workflow and reports the first step whose
+// result was not persisted. A step that lost a result is not a warning: the
+// finding exists and was not written, so the caller has to keep the target in
+// flight. The other step failures keep the meaning they had.
+func (e *Engine) executeWorkflowWithError(ctx *scan.ScanContext, w *workflows.Workflow) (bool, error) {
 	results := &atomic.Bool{}
+	var stepErr error
 
 	// at this point we should be at the start root execution of a workflow tree, hence we create global shared instances
 	workflowCookieJar, _ := cookiejar.New(nil)
@@ -52,11 +63,14 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		err := e.runWorkflowStep(template, newCtx, results, swg, nil, extracted)
 		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
+			if output.IsResultNotPersisted(err) && stepErr == nil {
+				stepErr = err
+			}
 		}
 		promoteStepExtracts(ctx.Input, extracted)
 	}
 
-	return results.Load()
+	return results.Load(), stepErr
 }
 
 // promoteStepExtracts carries what a step extracted into the workflow store: a
@@ -109,6 +123,24 @@ func (e *Engine) runWorkflowStep(
 	// one branch still run in parallel with each other.
 	var children sync.WaitGroup
 	defer children.Wait()
+
+	// A child step reports its own lost result, and the branch's error has to
+	// carry it back to the scan: the child only logged it before, so a workflow
+	// whose subtemplate could not write its result completed and a resumed scan
+	// skipped the target. The remaining steps still run, and the match flag is
+	// untouched: only the completion is withheld.
+	var lostMu sync.Mutex
+	var lost error
+	recordLost := func(err error) {
+		if err == nil || !output.IsResultNotPersisted(err) {
+			return
+		}
+		lostMu.Lock()
+		defer lostMu.Unlock()
+		if lost == nil {
+			lost = err
+		}
+	}
 
 	var firstMatched bool
 	// parentMatched records that the step's own template matched, which is what
@@ -167,6 +199,11 @@ func (e *Engine) runWorkflowStep(
 					mainErr = err
 				} else {
 					gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
+					// one executer of the step lost a result: the step reports it
+					// even though the other executers still run
+					if output.IsResultNotPersisted(err) && mainErr == nil {
+						mainErr = err
+					}
 				}
 				continue
 			}
@@ -236,6 +273,7 @@ func (e *Engine) runWorkflowStep(
 							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
+								recordLost(stepErr)
 							}
 						})
 					}
@@ -280,9 +318,16 @@ func (e *Engine) runWorkflowStep(
 				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
 				if stepErr != nil {
 					gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
+					recordLost(stepErr)
 				}
 			})
 		}
+	}
+	// the children are the branch's, so their result has to be in the error
+	// this step hands back
+	children.Wait()
+	if lost != nil {
+		return errors.Join(mainErr, lost)
 	}
 	return mainErr
 }

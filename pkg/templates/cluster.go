@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -397,6 +398,9 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// callback can run on more than one goroutine and after the request
 	// returned. The match is recorded behind an atomic for that reason.
 	var results atomic.Bool
+	// a member's result the sink refused, reported to the caller
+	var writeErrMu sync.Mutex
+	var clusterWriteErr error
 
 	clusterOperators := e.operatorsFor(ctx.Input.MetaInput)
 	if len(clusterOperators) == 0 {
@@ -451,7 +455,16 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 				// writing the result here, so the callback observes the result
 				// instead of owning it, as in ExecuteWithResults.
 				ctx.LogEvent(clonedEvent)
-				_ = writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient)
+				// A sink that refuses the result is reported to the caller: the
+				// target it belongs to has to stay in flight, or a resumed scan
+				// skips the finding.
+				if _, writeErr := writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient); writeErr != nil {
+					writeErrMu.Lock()
+					if clusterWriteErr == nil {
+						clusterWriteErr = writeErr
+					}
+					writeErrMu.Unlock()
+				}
 			} else if !matched && e.options.Options.MatcherStatus {
 				if err := e.options.Output.WriteFailure(clonedEvent); err != nil {
 					gologger.Warning().Msgf("Could not write failure event to output: %s\n", err)
@@ -502,6 +515,12 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// failure event, without a warning.
 	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		err = nil
+	}
+
+	writeErrMu.Lock()
+	defer writeErrMu.Unlock()
+	if clusterWriteErr != nil && err == nil {
+		err = clusterWriteErr
 	}
 	return results.Load(), err
 }

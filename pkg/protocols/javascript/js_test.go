@@ -382,7 +382,7 @@ func TestMatchedCountsEachPayloadResultOnce(t *testing.T) {
 
 			target := contextargs.NewWithInput(context.Background(), "127.0.0.1:1")
 			require.NoError(t, request.ExecuteWithResults(target, nil, nil, func(event *output.InternalWrappedEvent) {
-				if writer.WriteResult(event, executorOptions.Output, progress, nil) {
+				if matched, _ := writer.WriteResult(event, executorOptions.Output, progress, nil); matched {
 					written.Add(1)
 				}
 			}))

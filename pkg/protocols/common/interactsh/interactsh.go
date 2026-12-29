@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
@@ -460,15 +461,37 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 	if issuesClient == nil {
 		issuesClient = c.options.IssuesClient
 	}
-	if !data.Event.InteractshMatched.Load() && writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient) {
-		data.Event.InteractshMatched.Store(true)
-		c.matched.Store(true)
-		if requestShouldStopAtFirstMatch(data) || c.options.StopAtFirstMatch {
-			_ = c.matchedTemplates.SetWithExpire(eventHash(data.Event), true, defaultInteractionDuration)
+	if !data.Event.InteractshMatched.Load() {
+		matched, writeErr := writer.WriteResult(data.Event, outputWriter, progressClient, issuesClient)
+		// the result never reached a sink, so the target it belongs to has to be
+		// kept for the next resume instead of being counted as done
+		// the input is only named in the warning: a request that carries none,
+		// which the code and network protocols build, still has to leave its
+		// target resumable
+		if writeErr != nil && c.options.OnResultNotPersisted != nil {
+			c.options.OnResultNotPersisted(data.Input, data.Owner)
+		}
+		if matched {
+			data.Event.InteractshMatched.Store(true)
+			c.matched.Store(true)
+			if requestShouldStopAtFirstMatch(data) || c.options.StopAtFirstMatch {
+				_ = c.matchedTemplates.SetWithExpire(eventHash(data.Event), true, defaultInteractionDuration)
+			}
 		}
 	}
 
 	return true
+}
+
+// SetResultNotPersistedHook installs the callback the poll loop calls for an
+// interaction whose result could not be written, with the input the request ran
+// for and the resume entry that owns it. The execution that has to keep that
+// target is gone by then, so the hook is how the scan hears about it.
+func (c *Client) SetResultNotPersistedHook(hook func(input string, owner *contextargs.InteractionOwner)) {
+	if c == nil || c.options == nil {
+		return
+	}
+	c.options.OnResultNotPersisted = hook
 }
 
 func (c *Client) AlreadyMatched(data *RequestData) bool {
@@ -618,6 +641,17 @@ type RequestData struct {
 
 	Parameter string
 	Request   *retryablehttp.Request
+
+	// Input is the target the request that registered this interaction ran for.
+	// The event does not carry it, and a delayed result that cannot be written
+	// has to name the target the execution must keep.
+	Input string
+
+	// Owner is the resume entry of the execution that registered the request.
+	// A result that cannot be written reopens that entry, so the next resume
+	// runs the target again. It is nil for an execution the scan does not save
+	// progress for, such as a self-contained template.
+	Owner *contextargs.InteractionOwner
 
 	// These fields route delayed results back to the execution that registered
 	// the request when the Interactsh client is shared concurrently.

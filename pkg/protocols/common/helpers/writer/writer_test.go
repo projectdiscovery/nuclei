@@ -41,7 +41,7 @@ func (l *logCapture) text() string {
 	return strings.Join(l.lines, "\n")
 }
 
-func writeWith(t *testing.T, err error) (matched bool, logged string) {
+func writeWith(t *testing.T, err error) (matched bool, logged string, writeErr error) {
 	t.Helper()
 	capture := &logCapture{}
 	previous := gologger.DefaultLogger
@@ -55,24 +55,42 @@ func writeWith(t *testing.T, err error) (matched bool, logged string) {
 		OperatorsResult: &operators.Result{Matched: true},
 		Results:         []*output.ResultEvent{{TemplateID: "t"}},
 	}
-	matched = writer.WriteResult(event, &failingWriter{err: err}, &testutils.MockProgressClient{}, nil)
-	return matched, capture.text()
+	matched, writeErr = writer.WriteResult(event, &failingWriter{err: err}, &testutils.MockProgressClient{}, nil)
+	return matched, capture.text(), writeErr
 }
 
 func TestWriteResultSuppressionAloneIsNotLogged(t *testing.T) {
-	matched, logged := writeWith(t, output.ErrHoneypotSuppressed)
+	matched, logged, writeErr := writeWith(t, output.ErrHoneypotSuppressed)
 	require.True(t, matched)
+	require.NoError(t, writeErr)
 	require.Empty(t, logged)
 }
 
 func TestWriteResultLogsOrdinaryErrorAlongsideSuppression(t *testing.T) {
 	combined := multierr.Combine(errors.New("disk full"), output.ErrHoneypotSuppressed)
-	_, logged := writeWith(t, combined)
+	_, logged, writeErr := writeWith(t, combined)
 	require.Contains(t, logged, "disk full")
 	require.NotContains(t, logged, "honeypot")
+	require.ErrorContains(t, writeErr, "disk full")
 }
 
 func TestWriteResultLogsOrdinaryError(t *testing.T) {
-	_, logged := writeWith(t, errors.New("disk full"))
+	_, logged, writeErr := writeWith(t, errors.New("disk full"))
 	require.Contains(t, logged, "disk full")
+	require.ErrorContains(t, writeErr, "disk full")
+}
+
+// A result the sink refused is returned to the caller, so the code that knows
+// which template and target it belonged to can act on it instead of leaving a
+// log line as the only trace.
+func TestWriteResultReturnsTheWriteFailure(t *testing.T) {
+	_, _, writeErr := writeWith(t, errors.New("no space left on device"))
+	require.ErrorContains(t, writeErr, "no space left on device")
+}
+
+// The failure is typed so the code that owns a target's progress can tell a lost
+// result from a template that failed on the target.
+func TestWriteResultTypesTheWriteFailure(t *testing.T) {
+	_, _, writeErr := writeWith(t, errors.New("no space left on device"))
+	require.True(t, output.IsResultNotPersisted(writeErr))
 }

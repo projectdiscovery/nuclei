@@ -188,6 +188,9 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	resumeFromInfo = e.resumeWindowOrNone("host-spray", target.Count(), resumeFromInfo)
 
 	var index uint32
+	// A result that could not be persisted keeps its target in flight and keeps
+	// the scan from being marked complete.
+	var writeFailed atomic.Bool
 
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		select {
@@ -216,14 +219,18 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 
 		go func(targetval *contextargs.MetaInput) {
 			defer wp.Done()
-			e.executeTemplatesOnTarget(ctx, templatesList, targetval, results)
+			persisted := e.executeTemplatesOnTarget(ctx, templatesList, targetval, position, results)
 
-			// A target that cancellation cut off didn't finish. It stays in flight,
-			// so the resumed scan runs it again.
-			if ctx.Err() == nil {
+			// A target that cancellation cut off didn't finish, and neither did one
+			// whose result never reached a sink. Both stay in flight, so the resumed
+			// scan runs them again.
+			if ctx.Err() == nil && persisted {
 				currentInfo.Lock()
 				delete(currentInfo.InFlight, position)
 				currentInfo.Unlock()
+			}
+			if !persisted {
+				writeFailed.Store(true)
 			}
 		}(value)
 		return true
@@ -231,11 +238,12 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	wp.Wait()
 
 	// A cancelled loop never took the remaining targets, so the scan isn't
-	// complete.
-	if ctx.Err() == nil {
-		currentInfo.Lock()
-		currentInfo.Completed = true
-		currentInfo.Unlock()
+	// complete. Neither is one that lost a result: a completed entry would make
+	// the next resume skip the target the finding belonged to.
+	// Interaction traffic does not hold the completion here either: a result that
+	// arrives later and cannot be written reopens its own target.
+	if ctx.Err() == nil && !writeFailed.Load() {
+		currentInfo.MarkCompleted()
 	}
 
 	return results

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+
 	"errors"
 
 	"github.com/logrusorgru/aurora/v4"
@@ -722,4 +724,58 @@ func TestLiveUnmatchedInteractionMarksFuzzFailure(t *testing.T) {
 
 	require.True(t, options.FuzzParamsFrequency.IsParameterFrequent("a", request.String(), op.TemplateID),
 		"a live unmatched callback must count as a fuzzing failure")
+}
+
+// failingResultWriter refuses every result, the way a full disk or a closed
+// file does.
+type failingResultWriter struct{ requestRoutingWriter }
+
+func (*failingResultWriter) Write(*output.ResultEvent) error {
+	return errors.New("could not write output event")
+}
+
+// An interaction whose result never reached a sink has to leave its target
+// resumable, and the code and network protocols build their request data
+// without an Input. The input is only named in the warning, so a request that
+// carries none must not be the reason the target is counted as done.
+func TestLostInteractionWithoutInputStillReportsTheFailure(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	client := &Client{options: DefaultOptions(&failingResultWriter{}, nil, &requestRoutingProgress{})}
+	client.initializeCaches()
+
+	var lost []string
+	var owners []*contextargs.InteractionOwner
+	client.SetResultNotPersistedHook(func(input string, owner *contextargs.InteractionOwner) {
+		lost = append(lost, input)
+		owners = append(owners, owner)
+	})
+	owner := &contextargs.InteractionOwner{ResumeKey: "no-input-oob.yaml", Index: 2}
+
+	data := &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{
+			templateIdAttribute: "no-input-oob",
+		}},
+		Operators: op,
+		MatchFunc: func(_ map[string]interface{}, _ *matchers.Matcher) (bool, []string) {
+			return true, []string{"dns"}
+		},
+		ExtractFunc: func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil },
+		MakeResultFunc: func(*output.InternalWrappedEvent) []*output.ResultEvent {
+			return []*output.ResultEvent{{TemplateID: "no-input-oob", MatcherStatus: true}}
+		},
+		Progress: &requestRoutingProgress{},
+		Owner:    owner,
+	}
+
+	client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data, false)
+
+	require.Equal(t, []string{""}, lost, "the failure is reported even when the request carries no input")
+	require.Equal(t, []*contextargs.InteractionOwner{owner}, owners, "the resume entry that owns the request is passed on, so the scan reopens that target")
 }

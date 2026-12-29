@@ -229,3 +229,33 @@ func TestResumeCfgApplyInputsDigest(t *testing.T) {
 	require.Empty(t, cfg.ResumeFrom)
 	require.Equal(t, "list-2", cfg.InputsDigest)
 }
+
+// A result that could not be written reopens its target, and the completion the
+// loop reaches afterwards must not hide it: a completed entry with a target in
+// flight is what Compile empties, and the resume then skips the finding.
+func TestReopenedTargetSurvivesTheCompletionThatFollows(t *testing.T) {
+	info := &ResumeInfo{}
+	info.InitInFlight()
+
+	info.ReopenTarget(4)
+	info.MarkCompleted()
+
+	require.False(t, info.IsCompleted(), "the entry is not complete once it lost a result")
+	require.True(t, info.IsInFlight(4), "the target stays in flight")
+
+	info.MarkCompleted()
+	require.False(t, info.IsCompleted(), "a later completion is refused as well")
+}
+
+// The other order is the usual one: the loop finished, the entry is complete,
+// and the interaction result arrives from the poll loop afterwards.
+func TestReopenClearsACompletionAlreadyReached(t *testing.T) {
+	info := &ResumeInfo{}
+	info.InitInFlight()
+
+	info.MarkCompleted()
+	info.ReopenTarget(4)
+
+	require.False(t, info.IsCompleted(), "the entry goes back to unfinished")
+	require.True(t, info.IsInFlight(4), "the target is in flight again")
+}

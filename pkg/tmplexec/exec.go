@@ -165,6 +165,11 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// reported from, so it is kept behind its own lock.
 	var lastMatcherEventMu sync.Mutex
 	var lastMatcherEvent *output.InternalWrappedEvent
+	// A result that could not be persisted is a failure of this template on this
+	// target, not a warning between results. The callback cannot return an error,
+	// so the first one is kept here and reported with the execution error.
+	var writeFailureMu sync.Mutex
+	var writeFailure error
 	setLastMatcherEvent := func(event *output.InternalWrappedEvent) {
 		lastMatcherEventMu.Lock()
 		lastMatcherEvent = event
@@ -228,7 +233,14 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			// one of the templates has `global-matchers` enabled. This way,
 			// non-`global-matchers` templates can enter the `writeFailureCallback`
 			// func to log failure output.
-			wr := writer.WriteResult(event, e.options.Output, e.options.Progress, e.options.IssuesClient)
+			wr, writeErr := writer.WriteResult(event, e.options.Output, e.options.Progress, e.options.IssuesClient)
+			if writeErr != nil {
+				writeFailureMu.Lock()
+				if writeFailure == nil {
+					writeFailure = writeErr
+				}
+				writeFailureMu.Unlock()
+			}
 			if wr && !isGlobalMatchers {
 				matched.Store(true)
 			} else {
@@ -260,6 +272,21 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		errx = flowexec.ExecuteWithResults(ctx)
 	} else {
 		errx = e.engine.ExecuteWithResults(ctx)
+	}
+	// The result callback has no error return, so a record that could not be
+	// written is reported here, with what the template execution returned.
+	writeFailureMu.Lock()
+	writeErr := writeFailure
+	writeFailureMu.Unlock()
+	if writeErr != nil {
+		// Joined rather than folded into one message: the caller looks for the
+		// failure by type, and a string would lose it. The execution error is kept
+		// as it was, so what the template reported still comes back.
+		if errx == nil {
+			errx = writeErr
+		} else {
+			errx = errors.Join(errx, writeErr)
+		}
 	}
 	ctx.LogError(errx)
 

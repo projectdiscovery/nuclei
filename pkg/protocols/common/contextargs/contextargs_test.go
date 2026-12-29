@@ -350,3 +350,16 @@ func TestUseNetworkPortIdempotent(t *testing.T) {
 		require.Equal(t, "example.com:80", ctx.MetaInput.Input)
 	}
 }
+
+// A workflow runs its templates on a copy of the step's context, and an
+// interaction one of them registers has to reach the target the scan saved the
+// progress of, so the copy carries the owner.
+func TestCloneKeepsTheInteractionOwner(t *testing.T) {
+	parent := NewWithInput(context.Background(), "https://example.com")
+	owner := &InteractionOwner{ResumeKey: "workflow.yaml", Index: 3}
+	parent.InteractionOwner = owner
+
+	child := parent.Clone()
+
+	require.Same(t, owner, child.InteractionOwner, "the copy names the same resume entry as the context it came from")
+}

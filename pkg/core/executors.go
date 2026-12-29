@@ -86,7 +86,12 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, pool *WorkPool, al
 			}
 			if err != nil {
 				e.options.Logger.Warning().Msgf("[%s] Could not execute step (self-contained): %s\n", e.executerOpts.Colorizer.BrightBlue(template.ID), err)
-			} else if ctx.Context().Err() == nil {
+			}
+			// A result that could not be persisted still ran, but it is not done:
+			// the plan's done log is what -run-plan skips on, and it cannot be
+			// combined with -resume, so recording the pair would lose the finding
+			// for good. Only a clean run settles the plan.
+			if ctx.Context().Err() == nil && err == nil {
 				planned()
 			}
 			results.CompareAndSwap(false, match)
@@ -105,6 +110,9 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	var (
 		index uint32
 	)
+	// A result that could not be persisted keeps this template from being marked
+	// complete: a completed entry makes every later resume skip the template.
+	var writeFailed atomic.Bool
 
 	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
 
@@ -139,9 +147,12 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 			for t := range tasks {
 				func() {
 					// A target that cancellation cut off didn't finish. It stays in
-					// flight, so the resumed scan runs it again.
+					// flight, so the resumed scan runs it again. So does a target
+					// whose result never reached a sink: the finding exists, and
+					// skipping the target on resume would lose it for good.
+					persisted := true
 					defer func() {
-						if ctx.Err() == nil {
+						if ctx.Err() == nil && persisted {
 							cleanupInFlight(t.index)
 						}
 					}()
@@ -154,8 +165,12 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 						return
 					}
 
-					match, err := e.executeTemplateOnInput(ctx, template, t.value)
+					match, err := e.executeTemplateOnInput(ctx, template, t.value, &contextargs.InteractionOwner{ResumeKey: template.ID, Index: t.index})
 					if err != nil {
+						if output.IsResultNotPersisted(err) {
+							persisted = false
+							writeFailed.Store(true)
+						}
 						e.options.Logger.Warning().Msgf("[%s] Could not execute step on %s: %s\n", template.ID, t.value.Input, err)
 					}
 					results.CompareAndSwap(false, match)
@@ -252,11 +267,17 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	if ctx.Err() != nil {
 		return
 	}
+	// Neither is a template with a result that never reached a sink: the target
+	// it belongs to is still in flight, and a completed template would make the
+	// next resume skip it along with everything else.
+	if writeFailed.Load() {
+		return
+	}
 
-	// on completion marks the template as completed
-	currentInfo.Lock()
-	currentInfo.Completed = true
-	currentInfo.Unlock()
+	// Interaction traffic does not hold the completion: a result that arrives
+	// later and cannot be written reopens its own target, so the entry here is
+	// settled as it always was, unless that already happened.
+	currentInfo.MarkCompleted()
 }
 
 // resumeWindowOrNone drops a saved resume window that starts past the last
@@ -339,8 +360,15 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 }
 
 // executeTemplatesOnTarget execute given templates on given single target
-func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
+func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, position uint32, results *atomic.Bool) (persisted bool) {
 	// all templates are executed on single target
+
+	// The target counts as done only when every result it produced reached a
+	// sink: one that was not persisted keeps the target in flight, so a resumed
+	// scan runs it again instead of skipping a finding that was never written.
+	persisted = true
+	var writeFailed atomic.Bool
+	defer func() { persisted = persisted && !writeFailed.Load() }()
 
 	// Host spray keeps a pool of its own: -c is per host in this mode, as
 	// lib/config.go documents TemplateConcurrency and HeadlessTemplateConcurrency,
@@ -423,13 +451,18 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 				defer e.options.ReleaseTemplateThread()
 			}
 
-			match, err := e.executeTemplateOnInput(ctx, template, value)
+			match, err := e.executeTemplateOnInput(ctx, template, value, &contextargs.InteractionOwner{ResumeKey: hostSprayResumeID, Index: position})
 			if err != nil {
+				if output.IsResultNotPersisted(err) {
+					writeFailed.Store(true)
+				}
 				e.options.Logger.Warning().Msgf("[%s] Could not execute step on %s: %s\n", template.ID, value.Input, err)
 			}
 			results.CompareAndSwap(false, match)
 		}(tpl, target, sg, usesSharedTemplateBudget)
 	}
+
+	return
 }
 
 // hostDown reports whether the host errors cache marks value unresponsive for
@@ -525,14 +558,23 @@ func (e *Engine) tasksDone(count int64) {
 }
 
 // executeTemplateOnInput performs template execution for a single input and returns match status and error
-func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (matched bool, err error) {
+func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates.Template, value *contextargs.MetaInput, owner *contextargs.InteractionOwner) (matched bool, err error) {
 	// a pair skipped as a repeat of its origin is done as well
 	defer e.tasksDone(1)
 	planned, skip := e.claimPlanned(template, value)
 	if skip {
 		return false, nil
 	}
-	// an origin a sibling already covered is settled too, so it is recorded
+	// A result that could not be persisted does not undo the run: the template
+	// executed, so the origin it covered is settled as it was before. What it
+	// undoes is the target being done, and the caller decides that from the error.
+	ranCleanly := func() bool {
+		return ctx.Err() == nil && (err == nil || output.IsResultNotPersisted(err))
+	}
+	// an origin a sibling already covered is settled too, so it is recorded. The
+	// plan's done log is not: a pair whose result was not persisted is left out of
+	// it, because -run-plan skips what it holds and cannot be combined with
+	// -resume, so a recorded pair would take the finding with it.
 	defer func() {
 		if err == nil && ctx.Err() == nil {
 			planned()
@@ -551,7 +593,7 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	// and it is released as unsuccessful: a claim that ran nothing must not settle
 	// the origin, or a later scan that reuses this engine would skip it.
 	started := false
-	defer func() { finish(started && err == nil && ctx.Err() == nil) }()
+	defer func() { finish(started && ranCleanly()) }()
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
 	if ctx.Err() != nil {
@@ -565,11 +607,14 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	pinnedCtx := contextargs.WithCustomIP(ctx, value)
 	ctxArgs := contextargs.New(pinnedCtx)
 	ctxArgs.MetaInput = value
+	// the resume entry this execution owns, so an interaction whose result
+	// cannot be written reopens this target rather than the whole template
+	ctxArgs.InteractionOwner = owner
 	scanCtx := scan.NewScanContext(pinnedCtx, ctxArgs)
 
 	switch template.Type() {
 	case types.WorkflowProtocol:
-		return e.executeWorkflow(scanCtx, template.CompiledWorkflow), nil
+		return e.executeWorkflowWithError(scanCtx, template.CompiledWorkflow)
 	default:
 		if e.Callback != nil {
 			results, execErr := template.Executer.ExecuteWithResults(scanCtx)

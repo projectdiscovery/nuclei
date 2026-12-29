@@ -498,6 +498,7 @@ func TestWorkflowStepsKeepHostErrors(t *testing.T) {
 
 type mockExecuter struct {
 	result          bool
+	err             error
 	executeHook     func(input *contextargs.MetaInput)
 	executeScanHook func(ctx *scan.ScanContext)
 	outputs         []*output.InternalWrappedEvent
@@ -521,7 +522,7 @@ func (m *mockExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	if m.executeScanHook != nil {
 		m.executeScanHook(ctx)
 	}
-	return m.result, nil
+	return m.result, m.err
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -736,4 +737,65 @@ func TestWorkflowExecutionKeepsConfiguredMatcherModeWhenNoMatchersSurvive(t *tes
 	require.False(t, engine.executeWorkflow(ctx, workflow))
 	require.False(t, stepExecuterRan.Load())
 	require.False(t, directSubRan.Load())
+}
+
+// TestExecuteWorkflowReportsAnUnpersistedResult guards the workflow path: a step
+// whose result never reached a sink was logged and dropped, so the target was
+// marked done and a resumed scan skipped the finding.
+func TestExecuteWorkflowReportsAnUnpersistedResult(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	writeErr := &output.ResultNotPersistedError{Err: errors.New("no space left on device")}
+
+	workflow := &workflows.Workflow{Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}}, Workflows: []*workflows.WorkflowTemplate{
+		{Executers: []*workflows.ProtocolExecuterPair{{
+			Executer: &mockExecuter{result: true, err: writeErr}, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+		}},
+	}}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	matched, err := engine.executeWorkflowWithError(ctx, workflow)
+	require.True(t, matched, "the step matched")
+	require.True(t, output.IsResultNotPersisted(err), "the step's lost result was not reported")
+}
+
+// TestExecuteWorkflowReportsAnUnpersistedChildResult guards the child path: a
+// subtemplate whose result never reached a sink only logged the failure, so the
+// workflow completed and a resumed scan skipped the target whose finding was
+// never written.
+func TestExecuteWorkflowReportsAnUnpersistedChildResult(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	writeErr := &output.ResultNotPersistedError{Err: errors.New("no space left on device")}
+
+	var childRan atomic.Bool
+	childExecuter := &mockExecuter{result: true, err: writeErr, executeHook: func(_ *contextargs.MetaInput) {
+		childRan.Store(true)
+	}}
+
+	workflow := &workflows.Workflow{Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}}, Workflows: []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: &mockExecuter{result: true, outputs: []*output.InternalWrappedEvent{{
+					OperatorsResult: &operators.Result{Matches: map[string][]string{"other": {}}},
+					Results:         []*output.ResultEvent{{}},
+				}}}, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+			},
+			Subtemplates: []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: childExecuter, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+				},
+			}},
+		},
+	}}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	matched, err := engine.executeWorkflowWithError(ctx, workflow)
+	require.True(t, childRan.Load(), "the child step still runs")
+	require.True(t, matched, "the step that matched is still reported as a match")
+	require.True(t, output.IsResultNotPersisted(err), "the child's lost result was not reported")
 }

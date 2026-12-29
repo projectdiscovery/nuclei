@@ -58,6 +58,49 @@ type Engine struct {
 	Logger                    *gologger.Logger
 }
 
+// InteractionResultNotPersisted records that an interaction result never reached
+// a sink. The interaction arrives from the poll loop after the request that
+// registered it returned, so the target it belonged to is reopened here: the
+// entry goes back in flight and stops being complete, and the next resume runs
+// that target again instead of skipping a finding that was never written.
+// Every other entry keeps the completion it earned, so a scan with one lost
+// interaction does not rerun the templates that never sent OOB traffic.
+func (e *Engine) InteractionResultNotPersisted(input string, owner *contextargs.InteractionOwner) {
+	reopened := e.reopenResumeTarget(owner)
+	if e.Logger == nil {
+		return
+	}
+	if input == "" {
+		e.Logger.Warning().Msgf("An interaction result could not be written; the target that produced it stays resumable")
+		return
+	}
+	if reopened {
+		e.Logger.Warning().Msgf("Interaction result for %q could not be written; that target stays resumable", input)
+		return
+	}
+	e.Logger.Warning().Msgf("Interaction result for %q could not be written; no progress is saved for the execution that produced it", input)
+}
+
+// reopenResumeTarget puts the target of an execution whose interaction result
+// was not written back in flight, and clears the completion of its entry, which
+// is what makes the next resume run that target instead of skipping the entry.
+// It reports whether there was progress to reopen: an execution the scan does
+// not save progress for, such as a self-contained template, has none.
+func (e *Engine) reopenResumeTarget(owner *contextargs.InteractionOwner) bool {
+	if owner == nil || owner.ResumeKey == "" || e.executerOpts == nil || e.executerOpts.ResumeCfg == nil {
+		return false
+	}
+	cfg := e.executerOpts.ResumeCfg
+
+	cfg.Lock()
+	info, _ := resumeInfoLocked(cfg, owner.ResumeKey)
+	cfg.Unlock()
+
+	info.ReopenTarget(owner.Index)
+
+	return true
+}
+
 // ResultHook observes the results of a template run on a target.
 type ResultHook func(input *contextargs.MetaInput, results []*output.ResultEvent)
 
