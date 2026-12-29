@@ -239,7 +239,7 @@ func includeDirectives(data []byte) []includeDirective {
 		match []int
 		path  string
 	}
-	pendings := make([]pendingDirective, 0, len(matches))
+	pendingDirectives := make([]pendingDirective, 0, len(matches))
 	candidates := make([]directiveCandidate, 0, len(matches))
 	for _, match := range matches {
 		if len(match) < 6 || match[4] < 0 {
@@ -249,15 +249,15 @@ func includeDirectives(data []byte) []includeDirective {
 		if !ok {
 			continue
 		}
-		pendings = append(pendings, pendingDirective{match: match, path: path})
+		pendingDirectives = append(pendingDirectives, pendingDirective{match: match, path: path})
 		candidates = append(candidates, directiveCandidate{nameStart: match[4] + start})
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
 	text := directiveTextInScalars(data, candidates)
-	directives := make([]includeDirective, 0, len(pendings))
-	for index, pending := range pendings {
+	directives := make([]includeDirective, 0, len(pendingDirectives))
+	for index, pending := range pendingDirectives {
 		if text[index] {
 			// the text is part of a scalar value, not a directive
 			continue
