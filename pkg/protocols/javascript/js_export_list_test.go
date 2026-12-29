@@ -337,8 +337,8 @@ func TestExportAsListHoleIsANullElement(t *testing.T) {
 }
 
 // A list the encoder refuses must not reach the event: a matcher on that key
-// formats its value, and a cycle never ends. The failure is reported with the
-// key absent instead of carrying the value the encoder refused.
+// formats its value, and a cycle never ends. The export is refused where it is
+// made, so the value cannot reach the event at all.
 func TestExportAsListEncodeErrorLeavesTheValueOut(t *testing.T) {
 	request := &javascript.Request{
 		ID: "export-as-list-cycle",
@@ -356,9 +356,8 @@ func TestExportAsListEncodeErrorLeavesTheValueOut(t *testing.T) {
 	}
 
 	events, err := runJavascriptRequest(t, request)
-	require.NoError(t, err)
-	require.Len(t, events, 1)
-	require.Contains(t, events[0].InternalEvent["error"], "cycle")
+	require.ErrorContains(t, err, "cannot export an element the event encoder cannot write")
+	require.Len(t, events, 1, "the refused export still produces the event that carries the failure")
 	// the value the encoder refused is not in the event, so the matcher above
 	// has nothing to format
 	require.NotContains(t, events[0].InternalEvent, "items")
@@ -454,9 +453,9 @@ func TestExportAsListEncodeErrorLeavesTheResponseDump(t *testing.T) {
 		Code: cyclicList("items") + `Export("ok");`,
 	}
 	events, err := runJavascriptRequestWithOptions(t, request, debugAndStore)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "cannot export an element the event encoder cannot write")
 	require.Len(t, events, 1)
-	require.Contains(t, events[0].InternalEvent["error"], "cycle")
+	require.NotContains(t, events[0].InternalEvent, "items", "the dump must not carry the list the encoder refused")
 }
 
 // A precondition that fails emits an event with what the precondition script
@@ -476,14 +475,15 @@ func TestExportAsListInAPreconditionLeavesItsEvent(t *testing.T) {
 		}},
 	}
 	events, err := runJavascriptRequestWithOptions(t, request, debugAndStore)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "cannot export an element the event encoder cannot write")
 	require.Len(t, events, 1)
 	require.NotContains(t, events[0].InternalEvent, "items")
 }
 
 // The init script's error and response are formatted when the template
 // compiles, so a list it exported under either key must not reach them as the
-// raw list.
+// raw list. The export is refused while the init script runs, which is at
+// compile time, so the refusal is the error the compile returns.
 func TestExportAsListInInitLeavesItsResult(t *testing.T) {
 	if !runInChild(t) {
 		return
@@ -493,9 +493,19 @@ func TestExportAsListInInitLeavesItsResult(t *testing.T) {
 		Init: cyclicList("error") + cyclicList("response"),
 		Code: `Export("ok");`,
 	}
-	events, err := runJavascriptRequestWithOptions(t, request, debugAndStore)
-	require.NoError(t, err)
-	require.Len(t, events, 1)
+
+	options := testutils.DefaultOptions.Copy()
+	debugAndStore(options)
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-export-list"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+
+	err := request.Compile(executorOptions)
+	require.ErrorContains(t, err, "cannot export an element the event encoder cannot write")
 }
 
 // The synthetic failure fields win over a payload key of the same name, so the
