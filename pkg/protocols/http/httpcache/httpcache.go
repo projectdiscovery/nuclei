@@ -141,11 +141,55 @@ func (t *transport) Unwrap() http.RoundTripper {
 	return t.next
 }
 
-// carriesIdentity reports whether req has a credential or browser-origin
-// field the cache key does not include. Header keys are compared
-// case-insensitively because a builder can store a non-canonical key.
+// keylessHeader is a request header whose value does not identify the caller:
+// content negotiation, framing, caching and conditional-request fields. The
+// cache key is the URL alone, so a response to a request carrying any other
+// header is not stored: the origin may answer that header differently, and the
+// stored response would then be served to a request without it. Authorization,
+// Cookie and Origin are not on the list, so they keep bypassing the cache as
+// they always have, and so does every credential a caller carries in a header
+// of its own, such as X-Api-Key or Private-Token.
+var keylessHeaders = map[string]struct{}{
+	"Accept":                    {},
+	"Accept-Charset":            {},
+	"Accept-Encoding":           {},
+	"Accept-Language":           {},
+	"Cache-Control":             {},
+	"Connection":                {},
+	"Content-Length":            {},
+	"Content-Type":              {},
+	"Dnt":                       {},
+	"Expect":                    {},
+	"If-Match":                  {},
+	"If-Modified-Since":         {},
+	"If-None-Match":             {},
+	"If-Range":                  {},
+	"If-Unmodified-Since":       {},
+	"Keep-Alive":                {},
+	"Pragma":                    {},
+	"Range":                     {},
+	"Te":                        {},
+	"Trailer":                   {},
+	"Transfer-Encoding":         {},
+	"Upgrade":                   {},
+	"Upgrade-Insecure-Requests": {},
+	"User-Agent":                {},
+}
+
+// carriesIdentity reports whether req has a header the cache key does not
+// include: a credential, a browser-origin field, or any header outside the
+// list above. Header keys are compared case-insensitively because a builder
+// can store a non-canonical key.
 func carriesIdentity(req *http.Request) bool {
-	return headerHas(req.Header, "Authorization") || headerHas(req.Header, "Cookie") || headerHas(req.Header, "Origin")
+	for key, values := range req.Header {
+		if len(values) == 0 {
+			continue
+		}
+		if _, ok := keylessHeaders[http.CanonicalHeaderKey(key)]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 func headerHas(h http.Header, name string) bool {
