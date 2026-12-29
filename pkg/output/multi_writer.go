@@ -62,8 +62,11 @@ func (mw *MultiWriter) RequestStatsLog(statusCode, response string) {
 func (mw *MultiWriter) ResultCount() int {
 	count := 0
 	for _, writer := range mw.writers {
-		if count := writer.ResultCount(); count > 0 {
-			return count
+		// A writer that drops results, or never counts them (the stats writer
+		// reports 0), must not set the scan's match count, so the largest count
+		// wins whatever order the writers were added in.
+		if n := writer.ResultCount(); n > count {
+			count = n
 		}
 	}
 	return count
