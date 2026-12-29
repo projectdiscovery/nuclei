@@ -187,6 +187,9 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 		return nil
 	}
 	if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
+		// the dump carries whatever the query holds, so it is masked where it is
+		// printed and stored; the event keeps the request as sent
+		requestString = request.debugRedactor.Redact(requestString)
 		msg := fmt.Sprintf("[%s] Dumped DNS request for %s", request.options.TemplateID, question)
 		if request.options.Options.Debug || request.options.Options.DebugRequests {
 			gologger.Info().Str("domain", domain).Msg(msg)
@@ -282,6 +285,7 @@ func (request *Request) parseDNSInput(host string) (string, error) {
 func dumpResponse(event *output.InternalWrappedEvent, request *Request, _ *protocols.ExecutorOptions, response, domain string) {
 	cliOptions := request.options.Options
 	if cliOptions.Debug || cliOptions.DebugResponse || cliOptions.StoreResponse {
+		response = request.debugRedactor.Redact(response)
 		hexDump := false
 		if responsehighlighter.HasBinaryContent(response) {
 			hexDump = true

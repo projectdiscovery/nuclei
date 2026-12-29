@@ -86,7 +86,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 					request.options.Progress.IncrementFailedRequestsBy(1)
 					return
 				}
-				dumpResponse(event, request.options, fileMatches, filePath)
+				dumpResponse(event, request.options, request.debugRedactor, fileMatches, filePath)
 				callback(event)
 				request.options.Progress.IncrementRequests()
 				return
@@ -138,7 +138,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 							request.options.Progress.IncrementFailedRequestsBy(1)
 							return err
 						}
-						dumpResponse(event, request.options, fileMatches, filePath)
+						dumpResponse(event, request.options, request.debugRedactor, fileMatches, filePath)
 						callback(event)
 						// file elaborated and matched
 						request.options.Progress.IncrementRequests()
@@ -173,7 +173,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 						request.options.Progress.IncrementFailedRequestsBy(1)
 						return
 					}
-					dumpResponse(event, request.options, fileMatches, filePath)
+					dumpResponse(event, request.options, request.debugRedactor, fileMatches, filePath)
 					callback(event)
 					if readErr != nil {
 						request.options.Progress.IncrementFailedRequestsBy(1)
@@ -197,7 +197,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 					request.options.Progress.IncrementFailedRequestsBy(1)
 					return
 				}
-				dumpResponse(event, request.options, fileMatches, filePath)
+				dumpResponse(event, request.options, request.debugRedactor, fileMatches, filePath)
 				callback(event)
 				// file elaborated and matched
 				request.options.Progress.IncrementRequests()
@@ -582,11 +582,15 @@ func (request *Request) buildEvent(input, filePath string, fileSize int64, fileM
 	return event
 }
 
-func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.ExecutorOptions, filematches []FileMatch, filePath string) {
+func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.ExecutorOptions, redactor *output.Redactor, filematches []FileMatch, filePath string) {
 	cliOptions := requestOptions.Options
 	if cliOptions.Debug || cliOptions.DebugResponse {
 		for _, fileMatch := range filematches {
-			lineContent := fileMatch.Raw
+			// The snippet is masked before it is hex-dumped or highlighted: a match
+			// on the header name makes the highlighter put an escape between the name
+			// and its colon, and a binary snippet keeps its bytes in the hex columns,
+			// so masking the rendered copy would miss the value in both cases.
+			lineContent := redactor.Redact(fileMatch.Raw)
 			hexDump := false
 			if responsehighlighter.HasBinaryContent(lineContent) {
 				hexDump = true

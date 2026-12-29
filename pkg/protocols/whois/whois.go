@@ -56,11 +56,14 @@ type Request struct {
 	// cache any variables that may be needed for operation.
 	client          *rdapclientpool.Client
 	options         *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 	parsedServerURL *url.URL
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	var err error
 	if request.Server != "" {
 		request.parsedServerURL, err = url.Parse(request.Server)
@@ -236,10 +239,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
 	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
-	if request.options.Options.Debug || request.options.Options.DebugResponse {
-		gologger.Debug().Msgf("[%s] Dumped WHOIS response for %s", request.options.TemplateID, query)
-		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, jsonDataString, request.options.Options.NoColor, false))
-	}
+	dumpResponse(event, request, jsonDataString, query)
 
 	callback(event)
 	return nil
@@ -314,4 +314,14 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	}
 	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// dumpResponse prints the registry answer. The copy that leaves the process is
+// masked, because an answer can echo a token back; the event keeps it as read.
+func dumpResponse(event *output.InternalWrappedEvent, request *Request, response, query string) {
+	if !request.options.Options.Debug && !request.options.Options.DebugResponse {
+		return
+	}
+	gologger.Debug().Msgf("[%s] Dumped WHOIS response for %s", request.options.TemplateID, query)
+	gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, request.debugRedactor.Redact(response), request.options.Options.NoColor, false))
 }

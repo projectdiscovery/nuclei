@@ -293,7 +293,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		event.UsesInteractsh = true
 	}
 
-	dumpResponse(event, request.options, responseBody, input.MetaInput.Input)
+	dumpResponse(event, request.options, request.debugRedactor, responseBody, input.MetaInput.Input)
 	shouldStopAtFirstMatch := request.StopAtFirstMatch || request.options.StopAtFirstMatch || request.options.Options.StopAtFirstMatch
 	if shouldStopAtFirstMatch && event.HasOperatorResult() {
 		return types.ErrNoMoreRequests
@@ -360,9 +360,12 @@ func addHeadlessDurationFields(event output.InternalEvent, actionDurations []tim
 	}
 }
 
-func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.ExecutorOptions, responseBody string, input string) {
+func dumpResponse(event *output.InternalWrappedEvent, requestOptions *protocols.ExecutorOptions, redactor *output.Redactor, responseBody string, input string) {
 	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Headless response for %s\n\n", requestOptions.TemplateID, input)
+		// a page can echo a token the template sent it, so the copy that is
+		// printed and stored is masked; the event keeps the page as read
+		responseBody = redactor.Redact(responseBody)
+		msg := fmt.Sprintf("[%s] Dumped Headless response for %s\n\n", requestOptions.TemplateID, redactor.Redact(input))
 		if requestOptions.Options.Debug || requestOptions.Options.DebugResponse {
 			resp := responsehighlighter.Highlight(event.OperatorsResult, responseBody, requestOptions.Options.NoColor, false)
 			gologger.Debug().Msgf("%s%s", msg, resp)

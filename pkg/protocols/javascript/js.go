@@ -99,6 +99,8 @@ type Request struct {
 
 	// cache any variables that may be needed for operation.
 	options *protocols.ExecutorOptions `yaml:"-" json:"-"`
+	// debugRedactor masks credentials in the dumps -debug prints and -svd writes.
+	debugRedactor *output.Redactor
 
 	preConditionCompiled *goja.Program `yaml:"-" json:"-"`
 
@@ -110,6 +112,7 @@ type Request struct {
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 	request.options = options
 	request.nonHTTPOnly = speaksOnlyNonHTTP(request.Code, request.PreCondition)
 
@@ -881,10 +884,12 @@ func (request *Request) executeRequestWithPayloads(
 	gologger.Verbose().Msgf("[%s] Sent Javascript request to %s", request.options.TemplateID, hostPort)
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(argsCopy.Args))
+		// the variables a script was handed can hold a token, so the copy that is
+		// printed and stored is masked; the script runs with the real values
+		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript request for %s:\nVariables:\n %v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(request.debugRedactor.MaskValues(argsCopy.Args))))
 
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
-			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
+			gologger.Debug().Str("address", request.debugRedactor.Redact(input.MetaInput.Input)).Msg(msg)
 			var highlightFormatter = "terminal256"
 			if requestOptions.Options.NoColor {
 				highlightFormatter = "text"
@@ -912,15 +917,7 @@ func (request *Request) executeRequestWithPayloads(
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), data)
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
-	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(results))
-		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
-			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
-		}
-		if requestOptions.Options.StoreResponse {
-			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), msg)
-		}
-	}
+	dumpScriptResults(request, results, input.MetaInput.Input)
 
 	if _, ok := data["error"]; ok {
 		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(data, payloadValues), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
@@ -1260,4 +1257,24 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	}
 	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// dumpScriptResults prints and stores what the script returned. The copy that
+// leaves the process is masked, because a result can hold a token the script was
+// handed; the event keeps the real values, so matchers and extractors see them.
+func dumpScriptResults(request *Request, results map[string]interface{}, input string) {
+	options := request.options.Options
+	if !options.Debug && !options.DebugRequests && !options.StoreResponse {
+		return
+	}
+	// the values are masked before they are formatted: a formatter quotes and
+	// decorates a key, which hides it from the text patterns
+	masked := request.debugRedactor.MaskValues(results)
+	msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", request.options.TemplateID, input, vardump.DumpVariables(masked)))
+	if options.Debug || options.DebugRequests {
+		gologger.Debug().Str("address", request.debugRedactor.Redact(input)).Msg(msg)
+	}
+	if options.StoreResponse {
+		request.options.Output.WriteStoreDebugData(input, request.options.TemplateID, request.Type().String(), msg)
+	}
 }

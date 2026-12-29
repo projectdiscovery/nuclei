@@ -6,6 +6,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	useragent "github.com/projectdiscovery/nuclei/v3/pkg/model/types/userAgent"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -55,6 +56,9 @@ type Request struct {
 	// cache any variables that may be needed for operation.
 	options   *protocols.ExecutorOptions
 	generator *generators.PayloadGenerator
+	// debugRedactor masks credentials in the dumps -debug prints and -svd
+	// writes; the event keeps the page as it was read.
+	debugRedactor *output.Redactor
 
 	// Fuzzing describes schema to fuzz headless requests
 	Fuzzing []*fuzz.Rule `yaml:"fuzzing,omitempty" json:"fuzzing,omitempty" jsonschema:"title=fuzzin rules for http fuzzing,description=Fuzzing describes rule schema to fuzz headless requests"`
@@ -104,6 +108,7 @@ func (request *Request) GetID() string {
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 
 	// TODO: logic similar to network + http => probably can be refactored
 	// Resolve payload paths from vars if they exists

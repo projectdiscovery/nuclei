@@ -690,7 +690,9 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	request.options.Progress.IncrementRequests()
 
 	if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
-		requestBytes := []byte(reqBuilder.String())
+		// the request carries whatever the template sends, so every copy that is
+		// printed or stored is masked; the bytes actually sent are untouched
+		requestBytes := []byte(request.debugRedactor.Redact(reqBuilder.String()))
 		msg := fmt.Sprintf("[%s] Dumped Network request for %s\n%s", request.options.TemplateID, actualAddress, hex.Dump(requestBytes))
 		if request.options.Options.Debug || request.options.Options.DebugRequests {
 			gologger.Info().Str("address", actualAddress).Msg(msg)
@@ -860,6 +862,7 @@ func addDurationFields(event output.InternalEvent, durations []time.Duration) {
 func dumpResponse(event *output.InternalWrappedEvent, request *Request, response string, actualAddress, address string) {
 	cliOptions := request.options.Options
 	if cliOptions.Debug || cliOptions.DebugResponse || cliOptions.StoreResponse {
+		response = request.debugRedactor.Redact(response)
 		requestBytes := []byte(response)
 		highlightedResponse := responsehighlighter.Highlight(event.OperatorsResult, hex.Dump(requestBytes), cliOptions.NoColor, true)
 		msg := fmt.Sprintf("[%s] Dumped Network response for %s\n\n", request.options.TemplateID, actualAddress)

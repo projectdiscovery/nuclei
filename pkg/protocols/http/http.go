@@ -28,6 +28,7 @@ import (
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/xss"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -153,6 +154,10 @@ type Request struct {
 
 	options                 *protocols.ExecutorOptions
 	connConfiguration       *httpclientpool.Configuration
+	// debugRedactor masks credentials in the dumps -debug prints and -svd
+	// writes. The event keeps the request as sent, so matchers and extractors
+	// still see the real header.
+	debugRedactor *output.Redactor
 	totalRequests           int
 	customHeaders           map[string]string
 	generator               *generators.PayloadGenerator // optional, only enabled when using payloads
@@ -465,6 +470,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	}
 	request.dialer = dialer
 	request.bodySize = &bodySizeEstimate{}
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 
 	request.options = options
 	for _, option := range request.options.Options.CustomHeaders {
