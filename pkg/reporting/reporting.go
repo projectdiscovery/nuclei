@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/gologger"
@@ -49,7 +50,10 @@ type Tracker interface {
 	CreateIssue(event *output.ResultEvent) (*filters.CreateIssueResponse, error)
 	// CloseIssue closes an issue in the tracker
 	CloseIssue(event *output.ResultEvent) error
-	// ShouldFilter determines if the event should be filtered out
+	// ShouldFilter reports whether this tracker wants the event: a tracker that
+	// returns false is skipped, and every implementation returns true to keep
+	// it. The name reads as the opposite, which is why the caller's condition
+	// is easy to get wrong.
 	ShouldFilter(event *output.ResultEvent) bool
 }
 
@@ -377,32 +381,56 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 	if unique {
 		event.IssueTrackers = make(map[string]output.IssueTrackerMetadata)
 
+		// Each tracker is a network call to a different service, so the
+		// trackers of one result run together and the result waits for the
+		// slowest one instead of their sum.
+		var (
+			mu   sync.Mutex
+			wg   sync.WaitGroup
+			errs []error
+		)
 		for _, tracker := range c.trackers {
 			// process tracker specific allow/deny list
 			if !tracker.ShouldFilter(event) {
 				continue
 			}
 
-			trackerName := tracker.Name()
-			stats, statsOk := c.stats[trackerName]
+			wg.Add(1)
+			go func(tracker Tracker) {
+				defer wg.Done()
 
-			reportData, trackerErr := tracker.CreateIssue(event)
-			if trackerErr != nil {
-				if statsOk {
-					_ = stats.Failed.Add(1)
+				trackerName := tracker.Name()
+				reportData, trackerErr := tracker.CreateIssue(event)
+
+				mu.Lock()
+				defer mu.Unlock()
+
+				stats, statsOk := c.stats[trackerName]
+				if trackerErr != nil {
+					if statsOk {
+						_ = stats.Failed.Add(1)
+					}
+					errs = append(errs, trackerErr)
+					return
 				}
-				err = multierr.Append(err, trackerErr)
-				continue
-			}
-			if statsOk {
-				_ = stats.Created.Add(1)
-			}
+				if statsOk {
+					_ = stats.Created.Add(1)
+				}
 
-			event.IssueTrackers[tracker.Name()] = output.IssueTrackerMetadata{
-				IssueID:  reportData.IssueID,
-				IssueURL: reportData.IssueURL,
-			}
+				event.IssueTrackers[trackerName] = output.IssueTrackerMetadata{
+					IssueID:  reportData.IssueID,
+					IssueURL: reportData.IssueURL,
+				}
+			}(tracker)
 		}
+		wg.Wait()
+		// The dedupe error is kept: it says a result could not be recorded as
+		// seen, which is why the same issue may be reported twice.
+		if err != nil {
+			errs = append([]error{err}, errs...)
+		}
+		err = multierr.Combine(errs...)
+
 		for _, exporter := range c.exporters {
 			if exportErr := exporter.Export(event); exportErr != nil {
 				err = multierr.Append(err, exportErr)
