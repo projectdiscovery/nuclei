@@ -252,14 +252,9 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 			}
 			continue
 		}
-		// A glob is a directory listing with a pattern, so it selects the
-		// same files the walk does. A README, a payload or any other file that
-		// happens to match the pattern is not a template: appending it made the
-		// loader read it and fail to parse it, and the scan then reported an
-		// error for a file the same directory given as a path never loads.
-		// The exclusion is checked against the path relative to the glob's
-		// search root, as the walk does, so a search root that is itself named
-		// like an excluded directory does not exclude every match below it.
+		// A glob selects the files the directory walk would: templates only,
+		// with excluded directories checked relative to the glob's search root,
+		// so a root named like an excluded directory still yields its templates.
 		checkPath := match
 		if rel, relErr := filepath.Rel(searchRoot, match); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			checkPath = rel
