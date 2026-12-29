@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/invopop/jsonschema"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/code"
@@ -175,7 +176,9 @@ type Template struct {
 	// store it: after an included file changes the entry still looks valid.
 	ExpandedIncludes bool `yaml:"-" json:"-"`
 	// importedFileContents contains the immutable contents loaded for ImportedFiles.
-	importedFileContents         [][]byte
+	importedFileContents [][]byte
+	// importedFilePaths contains the files ImportedFiles were read from, absolute.
+	importedFilePaths            []string
 	importedFileContentsCaptured bool
 }
 
@@ -448,8 +451,21 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	template.importedFileContentsCaptured = true
 
 	loadFile := func(source string) (string, bool) {
+		// A helper that sits next to the template is read from there. Without
+		// this the reference goes to the loader as written, and the loader's
+		// rule (GetValidAbsPath) looks in the templates directory and then the
+		// template's own directory: a sibling outside the templates directory is
+		// reached by that second rule, not by the process working directory,
+		// which no helper read uses. A reference with no sibling keeps the
+		// loader's own order, so a helper in the templates directory still wins
+		// over a same-named file beside the template.
+		helperPath := source
+		if sibling, ok := helperFileSibling(source, options.TemplatePath); ok {
+			helperPath = sibling
+		}
+
 		// load file respecting sandbox
-		data, err := options.Options.LoadHelperFile(source, options.TemplatePath, options.Catalog)
+		data, err := options.Options.LoadHelperFile(helperPath, options.TemplatePath, options.Catalog)
 		if err == nil {
 			defer func() {
 				_ = data.Close()
@@ -459,6 +475,7 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 			if err == nil {
 				template.ImportedFiles = append(template.ImportedFiles, source)
 				template.importedFileContents = append(template.importedFileContents, bytes.Clone(bin))
+				template.importedFilePaths = append(template.importedFilePaths, openedFilePath(data, helperPath))
 				return string(bin), true
 			} else {
 				errs = append(errs, err)
@@ -470,31 +487,72 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		return "", false
 	}
 
-	// for code protocol requests
-	for _, request := range template.RequestsCode {
-		// simple test to check if source is a file or a snippet
-		if !strings.ContainsRune(request.Source, '\n') && fileutil.FileExists(request.Source) {
-			if val, ok := loadFile(request.Source); ok {
-				request.Source = val
+	// helperFile resolves a single-line source to the file it references, or
+	// reports that it is an inline snippet. A reference is looked up the way
+	// the loader resolves every other helper file: relative to the template's
+	// own directory, then as given. Resolving it against the process working
+	// directory only made an import depend on where nuclei was started from, so
+	// the same template was signed, verified and run against different content
+	// depending on the directory.
+	helperFile := func(source string) bool {
+		if strings.ContainsRune(source, '\n') {
+			return false
+		}
+		for _, candidate := range helperFileCandidates(source, options.TemplatePath) {
+			if fileutil.FileExists(candidate) {
+				return true
 			}
 		}
+		return false
+	}
+
+	// for code protocol requests
+	//
+	// The same request is reachable through its protocol list and through
+	// RequestsQueue, so a field is resolved once. A second pass would read the
+	// loaded contents as a reference and could replace them with the contents
+	// of a file that happens to carry that name.
+	resolved := make(map[*string]struct{})
+	resolve := func(source *string) {
+		if source == nil {
+			return
+		}
+		if _, ok := resolved[source]; ok {
+			return
+		}
+		resolved[source] = struct{}{}
+
+		// simple test to check if source is a file or a snippet. The probe only
+		// decides that the reference names a file at all; loadFile reads the
+		// sibling when the template has one, and otherwise hands the reference to
+		// the loader as written: in the sandbox that resolves it against the
+		// templates directory and then the working directory, and with
+		// -allow-local-file-access the loader opens it from the working directory
+		// alone.
+		if !helperFile(*source) {
+			return
+		}
+		if val, ok := loadFile(*source); ok {
+			*source = val
+		}
+	}
+
+	for _, request := range template.RequestsCode {
+		resolve(&request.Source)
 	}
 
 	// for javascript protocol code references
 	for _, request := range template.RequestsJavascript {
-		// simple test to check if source is a file or a snippet
-		if !strings.ContainsRune(request.Code, '\n') && fileutil.FileExists(request.Code) {
-			if val, ok := loadFile(request.Code); ok {
-				request.Code = val
-			}
-		}
+		resolve(&request.Code)
 	}
 
 	// flow code references
 	if template.IsFlowTemplate() {
-		if filepath.Ext(template.Flow) == ".js" && fileutil.FileExists(template.Flow) {
-			if val, ok := loadFile(template.Flow); ok {
-				template.Flow = val
+		if filepath.Ext(template.Flow) == ".js" {
+			if helperFile(template.Flow) {
+				if val, ok := loadFile(template.Flow); ok {
+					template.Flow = val
+				}
 			}
 		}
 
@@ -505,28 +563,12 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// mutually exclusive with flow
 	if HasRequest(template.RequestsQueue) && template.Flow == "" {
 		// this is most likely a multiprotocol template
-		for _, req := range template.RequestsQueue {
-			if req.Type() == types.CodeProtocol {
-				request := req.(*code.Request)
-				// simple test to check if source is a file or a snippet
-				if !strings.ContainsRune(request.Source, '\n') && fileutil.FileExists(request.Source) {
-					if val, ok := loadFile(request.Source); ok {
-						request.Source = val
-					}
-				}
-			}
-		}
-
-		// for javascript protocol code references
-		for _, req := range template.RequestsQueue {
-			if req.Type() == types.JavascriptProtocol {
-				request := req.(*javascript.Request)
-				// simple test to check if source is a file or a snippet
-				if !strings.ContainsRune(request.Code, '\n') && fileutil.FileExists(request.Code) {
-					if val, ok := loadFile(request.Code); ok {
-						request.Code = val
-					}
-				}
+		for _, request := range template.RequestsQueue {
+			switch request := request.(type) {
+			case *code.Request:
+				resolve(&request.Source)
+			case *javascript.Request:
+				resolve(&request.Code)
 			}
 		}
 	}
@@ -534,9 +576,81 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	return multierr.Combine(errs...)
 }
 
+// helperFileSibling returns the path of a helper that sits next to the
+// template, when there is one.
+func helperFileSibling(source, templatePath string) (string, bool) {
+	if strings.ContainsRune(source, '\n') || filepath.IsAbs(source) || templatePath == "" {
+		return "", false
+	}
+
+	sibling := filepath.Join(filepath.Dir(templatePath), source)
+	if absolute, err := filepath.Abs(sibling); err == nil {
+		sibling = absolute
+	}
+	if sibling == source || !fileutil.FileExists(sibling) {
+		return "", false
+	}
+
+	return sibling, true
+}
+
+// helperFileCandidates returns the paths a helper reference can name, in the
+// order they are looked up: relative to the template's own directory, then in
+// the templates directory, then as given. They are only probed for existence. A
+// candidate found by the probe is what loadFile then reads; with none the
+// reference goes to the loader as written, and which file that names is the
+// loader's rule: the templates directory, then the template's own directory
+// (GetValidAbsPath). The process working directory is not one of them: a helper
+// is opened from there only with -allow-local-file-access, which skips the
+// resolution entirely.
+func helperFileCandidates(source, templatePath string) []string {
+	if filepath.IsAbs(source) {
+		return []string{source}
+	}
+
+	candidates := make([]string, 0, 3)
+	if templatePath != "" {
+		if sibling := filepath.Join(filepath.Dir(templatePath), source); sibling != source {
+			candidates = append(candidates, sibling)
+		}
+	}
+	// A helper that lives in the configured templates directory is loaded from
+	// there by the sandbox rules, so the probe has to look there too or the
+	// reference would be taken for an inline snippet.
+	if templatesDir := config.DefaultConfig.GetTemplateDir(); templatesDir != "" {
+		candidates = append(candidates, filepath.Join(templatesDir, source))
+	}
+
+	return append(candidates, source)
+}
+
 // GetFileImports returns a list of files that are imported by the template
 func (template *Template) GetFileImports() []string {
 	return template.ImportedFiles
+}
+
+// GetFileImportPaths returns the files whose contents the signature binds,
+// absolute, in the order they were read. A template's payload files are loaded
+// through the same loader but are not part of the signed content, so they are
+// not listed here.
+func (template *Template) GetFileImportPaths() []string {
+	return template.importedFilePaths
+}
+
+// openedFilePath reports the file a helper read came from, absolute so a report
+// names one file wherever the command was run from. The loader opens the file it
+// resolved, so that name is the file the signature binds, not the reference the
+// template wrote.
+func openedFilePath(data io.ReadCloser, fallback string) string {
+	path := fallback
+	if named, ok := data.(interface{ Name() string }); ok && named.Name() != "" {
+		path = named.Name()
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		return absolute
+	}
+
+	return path
 }
 
 // GetFileImportContents returns a copy of the imported-file content snapshot.
