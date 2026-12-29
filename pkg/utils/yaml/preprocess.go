@@ -318,7 +318,7 @@ func includeDirectiveName(rest []byte) (string, int, bool) {
 	if len(line) > 1 {
 		if first, last := line[0], line[len(line)-1]; (first == '"' && last == '"') || (first == '\'' && last == '\'') {
 			if name, ok := templateNameEndingAt(line[1 : len(line)-1]); ok {
-				return name, left + 1, true
+				return name, left, true
 			}
 		}
 	}

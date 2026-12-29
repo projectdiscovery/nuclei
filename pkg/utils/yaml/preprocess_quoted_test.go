@@ -190,6 +190,7 @@ func TestPreProcessLeavesDirectiveWithOddNameInQuotedValueAndManyInBlockScalar(t
 		"info:\n  description: \"line\n  # !include:child'[odd].yaml\n  end\"\n",
 		"info:\n  description: 'line\n  # !include:child''\"[odd]\".yaml\n  end'\n",
 		"info:\n  description: \"line\n  # !include:child\\\"[odd]#2.yaml\n  end\"\n",
+		"a: 'x\n# !include:''child.yaml'\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)
