@@ -76,7 +76,9 @@ func TestCustomHeaderWithoutExpressionIsUnchanged(t *testing.T) {
 // the header from setCustomHeaders. It drives real request generation and reads
 // the resulting wire bytes, otherwise it would not guard that wiring.
 func TestUnsafeRawCustomHeaderIsEvaluated(t *testing.T) {
-	options := testutils.DefaultOptions
+	// A copy: the default options are shared with every other test in the
+	// package, and custom headers set on the shared value leak into them.
+	options := testutils.DefaultOptions.Copy()
 	options.CustomHeaders = []string{"User-Agent: {{rand_user_agent()}} myprop/value"}
 	testutils.Init(options)
 
