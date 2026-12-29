@@ -321,12 +321,22 @@ func isCompleteReply(code int) bool {
 	return code >= 200 && code < 300
 }
 
+// maxPreliminaryReplies bounds the preliminary replies a server may send before
+// its final answer. RFC 959 section 4.2 allows one 1yz reply per command, so this
+// bound is leniency towards servers that send more, not a limit the RFC sets: it
+// is here because a server that only ever sends 1yz replies would otherwise hold
+// the client until its deadline expires.
+const maxPreliminaryReplies = 8
+
 // readFinalResponse reads replies until one is not preliminary, so every caller
 // that decides on a code decides on the server's final answer. A server may send
 // 120 before its 220 greeting.
 func readFinalResponse(r *bufio.Reader) (int, string, []string, error) {
 	code, msg, lines, err := readResponse(r)
-	for err == nil && isPreliminaryReply(code) {
+	for preliminary := 0; err == nil && isPreliminaryReply(code); preliminary++ {
+		if preliminary >= maxPreliminaryReplies {
+			return 0, "", nil, fmt.Errorf("FTP server sent more than %d preliminary replies without answering", maxPreliminaryReplies)
+		}
 		code, msg, lines, err = readResponse(r)
 	}
 	return code, msg, lines, err
