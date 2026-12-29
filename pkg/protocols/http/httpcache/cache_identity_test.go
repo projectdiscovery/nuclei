@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -125,3 +126,61 @@ func BenchmarkCarriesIdentity(b *testing.B) {
 		})
 	}
 }
+
+// TestCacheKeysTheHostHeaderOnTheURL pins that the Host header nuclei sets on
+// every request does not disable the cache, while a Host that names another
+// site does: a vhost request is answered by a different site for the same URL.
+func TestCacheKeysTheHostHeaderOnTheURL(t *testing.T) {
+	server, hits := identityServer(t)
+
+	withHost := func(rt http.RoundTripper, url, host string) string {
+		t.Helper()
+
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Host", host)
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := make([]byte, 64)
+		n, _ := resp.Body.Read(body)
+		_ = resp.Body.Close()
+
+		return string(body[:n])
+	}
+
+	t.Run("a Host that matches the URL still caches", func(t *testing.T) {
+		c := openCache(filepath.Join(t.TempDir(), "snapshot"))
+		rt := newCachingTransport(c, &countingTransport{next: server.Client().Transport})
+
+		withHost(rt, server.URL+"/x", strings.TrimPrefix(server.URL, "http://"))
+		withHost(rt, server.URL+"/x", strings.TrimPrefix(server.URL, "http://"))
+
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("the origin saw %d requests, want 1: a matching Host header must not disable the cache", got)
+		}
+	})
+
+	t.Run("a Host naming another site bypasses", func(t *testing.T) {
+		var other atomic.Int32
+		c := openCache(filepath.Join(t.TempDir(), "snapshot"))
+		rt := newCachingTransport(c, &countingTransport{next: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			other.Add(1)
+			return server.Client().Transport.RoundTrip(req)
+		})})
+
+		withHost(rt, server.URL+"/y", "vhost.example")
+		withHost(rt, server.URL+"/y", "vhost.example")
+
+		if got := other.Load(); got != 2 {
+			t.Fatalf("the origin saw %d requests, want 2: a vhost Host header must bypass the cache", got)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
