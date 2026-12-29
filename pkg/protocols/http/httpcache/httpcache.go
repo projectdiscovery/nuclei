@@ -141,58 +141,38 @@ func (t *transport) Unwrap() http.RoundTripper {
 	return t.next
 }
 
-// keylessHeader is a request header whose value does not identify the caller:
-// content negotiation, framing, caching and conditional-request fields. Referer
-// is on the list because the client adds one to every redirect hop it follows,
-// and a hop that bypassed the cache would contact a site the previous response
-// already answered.
-// content negotiation, framing, caching and conditional-request fields. The
-// cache key is the URL alone, so a response to a request carrying any other
-// header is not stored: the origin may answer that header differently, and the
-// stored response would then be served to a request without it. Authorization,
-// Cookie and Origin are not on the list, so they keep bypassing the cache as
-// they always have, and so does every credential a caller carries in a header
-// of its own, such as X-Api-Key or Private-Token.
-var keylessHeaders = map[string]struct{}{
-	"Accept":                    {},
-	"Accept-Charset":            {},
-	"Accept-Encoding":           {},
-	"Accept-Language":           {},
-	"Cache-Control":             {},
-	"Connection":                {},
-	"Content-Length":            {},
-	"Content-Type":              {},
-	"Dnt":                       {},
-	"Expect":                    {},
-	"Host":                      {},
-	"If-Match":                  {},
-	"If-Modified-Since":         {},
-	"If-None-Match":             {},
-	"If-Range":                  {},
-	"If-Unmodified-Since":       {},
-	"Keep-Alive":                {},
-	"Pragma":                    {},
-	"Range":                     {},
-	"Referer":                   {},
-	"Te":                        {},
-	"Trailer":                   {},
-	"Transfer-Encoding":         {},
-	"Upgrade":                   {},
-	"Upgrade-Insecure-Requests": {},
-	"User-Agent":                {},
+// credentialHeaderWords are the words a request header name uses when it
+// carries a credential. The cache key is the URL alone, so a response to a
+// request carrying one of these is not stored: the origin may answer that
+// header differently, and the stored response would then be served to a request
+// without it, in either direction. Authorization, Cookie and Origin were the
+// only names checked before, which left X-Api-Key, Private-Token, X-Auth-Token
+// and the rest of the family free to be cached and cross-served.
+var credentialHeaderWords = []string{
+	"auth",
+	"cookie",
+	"credential",
+	"key",
+	"origin",
+	"password",
+	"secret",
+	"session",
+	"token",
 }
 
-// carriesIdentity reports whether req has a header the cache key does not
-// include: a credential, a browser-origin field, or any header outside the
-// list above. Header keys are compared case-insensitively because a builder
-// can store a non-canonical key.
+// carriesIdentity reports whether req has a credential or browser-origin field
+// the cache key does not include. Header keys are compared case-insensitively
+// because a builder can store a non-canonical key.
 func carriesIdentity(req *http.Request) bool {
 	for key, values := range req.Header {
 		if len(values) == 0 {
 			continue
 		}
-		if _, ok := keylessHeaders[http.CanonicalHeaderKey(key)]; !ok {
-			return true
+		name := strings.ToLower(key)
+		for _, word := range credentialHeaderWords {
+			if strings.Contains(name, word) {
+				return true
+			}
 		}
 	}
 	return false
