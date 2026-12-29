@@ -142,7 +142,20 @@ func TestAdmitSkipsEndpointLimitUnderQueue(t *testing.T) {
 	ticket, err := r.admitToEndpoint(&generatedRequest{request: rr, original: &Request{}})
 	require.NoError(t, err)
 	require.Nil(t, ticket)
-	ticket, err = r.admitURLToEndpoint(context.Background(), nil, "http://example.com/")
+	ticket, err = r.admitURLToEndpoint(context.Background(), &generatedRequest{original: &Request{}}, "http://example.com/")
 	require.NoError(t, err)
 	require.Nil(t, ticket)
+	require.True(t, r.holdsQueueSlot(&generatedRequest{request: rr, original: &Request{}}))
+
+	// pipelined and race requests take no queue slot, so the endpoint limiter
+	// still bounds them
+	for _, original := range []*Request{{Pipeline: true}, {Race: true}} {
+		require.False(t, r.holdsQueueSlot(&generatedRequest{request: rr, original: original}))
+	}
+	pipelined := &generatedRequest{request: rr, original: &Request{Pipeline: true}}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	pipelined.waitCtx = ctx
+	_, err = r.admitToEndpoint(pipelined)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

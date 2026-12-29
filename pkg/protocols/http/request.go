@@ -2308,7 +2308,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if admitErr != nil {
 			return admitErr
 		}
-		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+		if (ticket != nil || request.holdsQueueSlot(generatedRequest)) && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
 			ticket.Release(hostlimit.Outcome{})
 			return hosterrorscache.ErrUnresponsiveHost
 		}
@@ -2375,7 +2375,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if admitErr != nil {
 			return admitErr
 		}
-		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+		if (ticket != nil || request.holdsQueueSlot(generatedRequest)) && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
 			ticket.Release(hostlimit.Outcome{})
 			return hosterrorscache.ErrUnresponsiveHost
 		}
@@ -2536,7 +2536,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if admitErr != nil {
 				return admitErr
 			}
-			if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			if (ticket != nil || request.holdsQueueSlot(generatedRequest)) && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
 				ticket.Release(hostlimit.Outcome{})
 				return hosterrorscache.ErrUnresponsiveHost
 			}
