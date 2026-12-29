@@ -192,15 +192,6 @@ func carriesIdentity(req *http.Request) bool {
 	return false
 }
 
-func headerHas(h http.Header, name string) bool {
-	for key, values := range h {
-		if len(values) > 0 && strings.EqualFold(key, name) {
-			return true
-		}
-	}
-	return false
-}
-
 func nonCanonicalHeader(h http.Header) bool {
 	for key := range h {
 		if key != http.CanonicalHeaderKey(key) {
