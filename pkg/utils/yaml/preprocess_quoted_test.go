@@ -19,16 +19,17 @@ func TestPreProcessLeavesADirectiveInsideAQuotedValue(t *testing.T) {
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	yamlChildPath := filepath.ToSlash(childPath)
 
 	for _, data := range []string{
 		// a quoted value on one line
 		`info:
-  description: "usage: # !include:` + childPath + ` in a template"
+  description: "usage: # !include:` + yamlChildPath + ` in a template"
 `,
 		// a quoted value that runs over several lines
 		`info:
   description: "line one
-  # !include:` + childPath + `
+  # !include:` + yamlChildPath + `
   line three"
 `,
 		// a single-quoted value with an escaped quote in it
@@ -58,13 +59,14 @@ func TestPreProcessLeavesADirectiveInsideAQuotedValueOfAnAnchoredFlowCollection(
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	yamlChildPath := filepath.ToSlash(childPath)
 
 	for _, data := range []string{
-		"a: &x [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"a: !!seq [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"a: &x !!seq [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"a: &x { k: \"line\n# !include:" + childPath + "\n\" }\n",
-		"- &x [ \"line\n# !include:" + childPath + "\n\" ]\n",
+		"a: &x [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"a: !!seq [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"a: &x !!seq [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"a: &x { k: \"line\n# !include:" + yamlChildPath + "\n\" }\n",
+		"- &x [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)
@@ -82,15 +84,16 @@ func TestPreProcessLeavesADirectiveInsideAQuotedValueOfADocumentRoot(t *testing.
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	yamlChildPath := filepath.ToSlash(childPath)
 
 	for _, data := range []string{
-		"--- [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"--- &x [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"--- !!seq [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"---\n[ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"--- [\n  \"line\n# !include:" + childPath + "\n\"\n]\n",
-		"--- \"line\n# !include:" + childPath + "\n\"\n",
-		"---\n\"line\n# !include:" + childPath + "\n\"\n",
+		"--- [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"--- &x [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"--- !!seq [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"---\n[ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"--- [\n  \"line\n# !include:" + yamlChildPath + "\n\"\n]\n",
+		"--- \"line\n# !include:" + yamlChildPath + "\n\"\n",
+		"---\n\"line\n# !include:" + yamlChildPath + "\n\"\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)
@@ -108,10 +111,11 @@ func TestPreProcessLeavesADirectiveInsideAQuotedValueAfterCommentLines(t *testin
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	yamlChildPath := filepath.ToSlash(childPath)
 
 	for _, data := range []string{
-		"a:\n# comment\n\n  [ \"line\n  # !include:" + childPath + "\n  \" ]\n",
-		"a: # comment\n\n# comment\n  \"line\n  # !include:" + childPath + "\n  \"\n",
+		"a:\n# comment\n\n  [ \"line\n  # !include:" + yamlChildPath + "\n  \" ]\n",
+		"a: # comment\n\n# comment\n  \"line\n  # !include:" + yamlChildPath + "\n  \"\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)
@@ -137,11 +141,12 @@ func TestPreProcessLeavesADirectiveInsideAQuotedValueAfterAQuotedKeyWithHash(t *
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	yamlChildPath := filepath.ToSlash(childPath)
 
 	for _, data := range []string{
-		"\"foo # bar\":\n \"line\n # !include:" + childPath + "\n \"\n",
-		"'foo # bar':\n \"line\n # !include:" + childPath + "\n \"\n",
-		"\"foo # bar\": # note\n \"line\n # !include:" + childPath + "\n \"\n",
+		"\"foo # bar\":\n \"line\n # !include:" + yamlChildPath + "\n \"\n",
+		"'foo # bar':\n \"line\n # !include:" + yamlChildPath + "\n \"\n",
+		"\"foo # bar\": # note\n \"line\n # !include:" + yamlChildPath + "\n \"\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)
@@ -159,14 +164,15 @@ func TestPreProcessLeavesDirectiveInsideValidYAMLValues(t *testing.T) {
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	yamlChildPath := filepath.ToSlash(childPath)
 
 	for _, data := range []string{
-		"# comment\n[ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"\"foo # bar\":\n  \"line\n  # !include:" + childPath + "\n  \"\n",
-		"a: &x\n  [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"a: !!seq\n  [ \"line\n# !include:" + childPath + "\n\" ]\n",
-		"a:\n  # comment\n  \"line\n  # !include:" + childPath + "\n  \"\n",
-		"a: # comment\n  \"line\n  # !include:" + childPath + "\n  \"\n",
+		"# comment\n[ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"\"foo # bar\":\n  \"line\n  # !include:" + yamlChildPath + "\n  \"\n",
+		"a: &x\n  [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"a: !!seq\n  [ \"line\n# !include:" + yamlChildPath + "\n\" ]\n",
+		"a:\n  # comment\n  \"line\n  # !include:" + yamlChildPath + "\n  \"\n",
+		"a: # comment\n  \"line\n  # !include:" + yamlChildPath + "\n  \"\n",
 	} {
 		out, err := PreProcess([]byte(data), filepath.Join(dir, "root.yaml"))
 		require.NoError(t, err, data)
