@@ -2269,7 +2269,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	if limit := request.options.QueueHostLimit; limit != nil {
 		limitKey = hostlimit.RequestKey(backoffKey, input.MetaInput)
 		if !generatedRequest.original.Race && !generatedRequest.original.Pipeline {
-			release, acquireErr := limit.Acquire(input.Context(), limitKey)
+			// The wait ends with the worker that built the request, as the
+			// endpoint wait does, so a request still queued when the first
+			// match lands is dropped. A canceled wait is no host error.
+			slotCtx := input.Context()
+			if generatedRequest.waitCtx != nil {
+				slotCtx = generatedRequest.waitCtx
+			}
+			release, acquireErr := limit.Acquire(slotCtx, limitKey)
 			if acquireErr != nil {
 				return acquireErr
 			}

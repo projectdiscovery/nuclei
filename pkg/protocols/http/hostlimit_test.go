@@ -220,6 +220,56 @@ func TestHostLimitWaitHonoursCancel(t *testing.T) {
 	assert.Zero(t, hits.Load(), "nothing was sent")
 }
 
+// A request waiting for its host's slot follows the wait context of the worker
+// that built it, so a first match elsewhere drops it before anything is sent.
+//
+//nolint:paralleltest // shares the protocol state testutils.Init sets up
+func TestHostLimitSlotWaitFollowsWaitContext(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("found"))
+	}))
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 1})
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.QueueHostLimit = limit
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+	request := &Request{Path: []string{"{{BaseURL}}/x"}, Operators: okMatcher()}
+	require.NoError(t, request.Compile(executerOpts))
+
+	// the host's only slot is taken
+	release, err := limit.Acquire(context.Background(), hostlimit.Key(server.URL, ""))
+	require.NoError(t, err)
+	defer release()
+
+	generator := request.newGenerator(false)
+	inputData, payloads, _ := generator.nextValue()
+	input := contextargs.NewWithInput(t.Context(), server.URL)
+	generated, err := generator.Make(t.Context(), input, inputData, payloads, map[string]interface{}{})
+	require.NoError(t, err)
+	waitCtx, cancel := context.WithCancel(t.Context())
+	generated.waitCtx = waitCtx
+
+	result := make(chan error, 1)
+	go func() {
+		result <- request.executeRequest(input, generated, make(output.InternalEvent), false, func(*output.InternalWrappedEvent) {}, 0)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-result:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request stayed queued after its wait context ended")
+	}
+	assert.Zero(t, hits.Load(), "nothing was sent")
+}
+
 // Under the queue scheduler the host's limit is the only Retry-After handling:
 // a throttled answer is sent once more, not once more by the Retry-After loop
 // and again by the limit.
