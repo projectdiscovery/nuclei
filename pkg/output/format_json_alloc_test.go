@@ -12,8 +12,8 @@ import (
 // The jsonl path encodes a result once: it fills its own buffer from the
 // event's fields, where MarshalJSON would convert the metadata a second time
 // and encode the whole event into a buffer the encoder copies again. With a
-// fresh event per call dev's double encode costs 34 allocations and 5198 bytes
-// per result; encoding once costs 23 and 2845.
+// fresh event per call, going through MarshalJSON costs 34 allocations and
+// 5198 bytes per result; encoding once costs 23 and 2845.
 //
 // Race builds are excluded: -race adds its own allocations to every call, so
 // the limits below only describe a normal build.
