@@ -2,6 +2,7 @@ package types
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -378,4 +379,42 @@ func TestLoadHelperFileRejectsAFileOverTheCap(t *testing.T) {
 		t.Fatalf("a helper file at the cap must load: %v", err)
 	}
 	_ = rc.Close()
+}
+
+func TestLoadHelperFileBoundsTheBytesItHandsOut(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+
+	templatePath := filepath.Join(templatesDir, "t.yaml")
+	if err := os.WriteFile(templatePath, []byte("id: t\n"), 0o644); err != nil {
+		t.Fatalf("write template: %v", err)
+	}
+
+	// the size check reads the pathname at Stat time; the bytes are read later.
+	// A file that grows in between must be refused at the limit rather than
+	// handed out whole, and the refusal names the file.
+	grown := filepath.Join(templatesDir, "grown.js")
+	if err := os.WriteFile(grown, []byte("a"), 0o644); err != nil {
+		t.Fatalf("write grown: %v", err)
+	}
+	options := &Options{}
+	reader, err := options.LoadHelperFile(grown, templatePath, nil)
+	if err != nil {
+		t.Fatalf("a small helper file must load: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	if err := os.Truncate(grown, MaxHelperFileSize+1); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+
+	_, err = io.ReadAll(reader)
+	if err == nil {
+		t.Fatal("a file that grew past the limit must be refused while it is read")
+	}
+	for _, want := range []string{"grown.js", "limit"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the error must name %q, got %v", want, err)
+		}
+	}
 }
