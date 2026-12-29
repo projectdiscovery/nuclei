@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
@@ -20,6 +21,7 @@ import (
 	convUtil "github.com/projectdiscovery/utils/conversion"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"moul.io/http2curl"
 )
 
 // maxCurlBodySize is the largest request body included in a curl command.
@@ -315,4 +317,60 @@ func (g *generatedRequest) body() []byte {
 		return convUtil.Bytes(g.rawRequest.Data)
 	}
 	return nil
+}
+
+// curlCommandPart is the event field a reported result carries its curl
+// command in. A template can read it like any other part, by name or, with
+// req-condition, by its numbered form.
+const curlCommandPart = "curl-command"
+
+// readsCurlCommand reports whether an event this request produces has to
+// carry its curl command before the operators run. Compile records a reader of
+// the part once, so this is a field read per response; a global matcher is run
+// against every event it is given, so it can read the field from this one.
+func (request *Request) readsCurlCommand() bool {
+	if request == nil {
+		return false
+	}
+	return request.requireCurlCommand || request.options.GlobalMatchers.Reads(curlCommandPart)
+}
+
+// curlCommandBuilds counts the curl commands built for reporting. Tests in
+// this package read it to prove the work is skipped for requests that cannot
+// produce a result.
+var curlCommandBuilds atomic.Int64
+
+// curlCommandFor builds the curl command a reported result carries. It is
+// called for an event that matched, and before the operators run when the
+// command is read from the event itself: by a matcher or extractor of the
+// part, a cluster member, a later interactsh callback, or a recorder. The
+// command is a reporting field, read when a Result is built (operators.go,
+// MakeResultEvent) and exported by the JSON and CSV writers, and a scan sends
+// far more requests than it reports.
+func (request *Request) curlCommandFor(generatedRequest *generatedRequest, resp *http.Response) string {
+	if request == nil || generatedRequest == nil || generatedRequest.request == nil ||
+		resp == nil || resp.Request == nil || request.Unsafe || request.Race {
+		return ""
+	}
+	body := generatedRequest.body()
+	// Use a clone to avoid a race condition with the http transport
+	req := resp.Request.Clone(resp.Request.Context())
+	// Large bodies are left out to keep the command readable.
+	omitBody := len(body) > maxCurlBodySize
+	if omitBody {
+		req.Body = nil
+		req.Header.Del("Content-Length")
+	} else {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	command, err := http2curl.GetCurlCommand(req)
+	if err != nil || command == nil {
+		return ""
+	}
+	curlCommandBuilds.Add(1)
+	curl := command.String()
+	if omitBody {
+		curl += fmt.Sprintf(" # body omitted: %d bytes", len(body))
+	}
+	return curl
 }

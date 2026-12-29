@@ -35,6 +35,12 @@ func SetRecord(fn RecordFunc) RecordFunc {
 	return *previous
 }
 
+// RecordingEnabled reports whether a recorder is installed, so a protocol can
+// put a field the recorder does not fill in the event before it is recorded.
+func RecordingEnabled() bool {
+	return record.Load() != nil
+}
+
 // CreateEvent wraps the outputEvent with the result of the operators defined on the request
 func CreateEvent(request protocols.Request, outputEvent output.InternalEvent, isResponseDebug bool) *output.InternalWrappedEvent {
 	return CreateEventWithAdditionalOptions(request, outputEvent, isResponseDebug, nil)
