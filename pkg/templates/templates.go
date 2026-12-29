@@ -169,6 +169,11 @@ type Template struct {
 
 	// ImportedFiles contains list of files whose contents are imported after template was compiled
 	ImportedFiles []string `yaml:"-" json:"-"`
+	// ExpandedIncludes is true when the template was read from a file that carries
+	// include directives. The parsed template then describes content the file does
+	// not hold, so a cache keyed on the file, such as the metadata index, cannot
+	// store it: after an included file changes the entry still looks valid.
+	ExpandedIncludes bool `yaml:"-" json:"-"`
 	// importedFileContents contains the immutable contents loaded for ImportedFiles.
 	importedFileContents         [][]byte
 	importedFileContentsCaptured bool

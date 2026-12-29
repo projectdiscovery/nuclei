@@ -38,7 +38,8 @@ var dnsRequestMetadata = []schema.PropertyMetadata{
 		PropName: "class",
 		Description: schema.MultiLine(
 			"DNS request class",
-			"Supported values: inet, csnet, chaos, hesiod, none, any",
+			"Supported values: inet, csnet, chaos, hesiod, none, any,",
+			"or the standard mnemonics IN, CS, CH, HS in either case",
 		),
 		Example: schema.PropertyExample("inet"),
 		Default: "inet",

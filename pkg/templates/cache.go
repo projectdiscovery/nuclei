@@ -35,6 +35,10 @@ type parsedTemplate struct {
 	// digest is the content the entry was built from. A compiled entry keeps no
 	// raw bytes, so it stores the digest of the source it was compiled from.
 	digest [sha256.Size]byte
+	// unsettled marks an entry whose source carries an include directive: it is
+	// kept so that a listing of the templates finds it, but it is never served to
+	// a parse, which has to expand the directive again.
+	unsettled bool
 }
 
 // setStat records the size and modification time of the file if it exists.
@@ -108,7 +112,7 @@ func (t *Cache) StoreCompiled(id string, tpl *Template, digest [sha256.Size]byte
 	// Published once, with its digest: a reader that sees the entry must never
 	// see it without the digest it was built from, or it would skip the content
 	// check for the window between the two writes.
-	entry := newParsedTemplate(id, tpl, nil, err)
+	entry := newParsedTemplate(id, tpl, nil, err, false)
 	entry.digest = digest
 	_ = t.items.Set(id, entry)
 }
@@ -143,17 +147,29 @@ func (t *Cache) StoreForSyntax(id string, tpl *Template, raw []byte, err error, 
 }
 
 func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error) {
-	_ = store.Set(id, newParsedTemplate(id, tpl, raw, err))
+	_ = store.Set(id, newParsedTemplate(id, tpl, raw, err, false))
+}
+
+// StoreUnsettledForSyntax stores a template whose source carries an include
+// directive: a listing finds it, and a parse does not, so the directive is
+// expanded again on the next parse.
+func (t *Cache) StoreUnsettledForSyntax(id string, tpl *Template, raw []byte, err error, noStrictSyntax bool) {
+	if noStrictSyntax {
+		_ = t.laxItems.Set(id, newParsedTemplate(id, tpl, raw, err, true))
+		return
+	}
+	_ = t.items.Set(id, newParsedTemplate(id, tpl, raw, err, true))
 }
 
 // newParsedTemplate builds a cache entry with the file's current stat data, so a
 // caller can publish it in one write.
-func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTemplate {
+func newParsedTemplate(id string, tpl *Template, raw []byte, err error, unsettled bool) parsedTemplate {
 	entry := parsedTemplate{
-		template: tpl,
-		err:      err,
-		raw:      conversion.String(raw),
-		filePath: id,
+		template:  tpl,
+		err:       err,
+		raw:       conversion.String(raw),
+		filePath:  id,
+		unsettled: unsettled,
 	}
 
 	entry.setStat(id)
@@ -190,19 +206,31 @@ func (t *Cache) HasWithDigest(id string) (*Template, [sha256.Size]byte, bool) {
 // lax lookups; a lax entry only satisfies lax lookups.
 func (t *Cache) HasForSyntax(template string, noStrictSyntax bool) (*Template, []byte, error) {
 	if noStrictSyntax {
-		if tpl, raw, err, ok := lookupValid(t.laxItems, template); ok {
+		if tpl, raw, err, ok := lookupSettled(t.laxItems, template); ok {
 			return tpl, raw, err
 		}
-		if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+		if tpl, raw, err, ok := lookupSettled(t.items, template); ok {
 			return tpl, raw, err
 		}
 		return nil, nil, nil
 	}
 
-	if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+	if tpl, raw, err, ok := lookupSettled(t.items, template); ok {
 		return tpl, raw, err
 	}
 	return nil, nil, nil
+}
+
+// lookupSettled is lookupValid for a caller that has to parse the template: an
+// unsettled entry is reported as absent, so the caller parses the source again.
+func lookupSettled(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
+	if store == nil {
+		return nil, nil, nil, false
+	}
+	if value, ok := store.Get(template); ok && value.unsettled {
+		return nil, nil, nil, false
+	}
+	return lookupValid(store, template)
 }
 
 // Get returns only the template without raw bytes
