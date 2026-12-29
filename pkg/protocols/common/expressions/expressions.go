@@ -17,6 +17,10 @@ import (
 
 // Eval compiles the given expression and evaluate it with the given values preserving the return type
 func Eval(expression string, values map[string]interface{}) (interface{}, error) {
+	if err := CheckExpressionLimits(expression); err != nil {
+		return nil, err
+	}
+
 	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
 	if err != nil {
 		return nil, err
@@ -99,6 +103,14 @@ func evaluate(data string, base map[string]interface{}, ctx *dsl.EvalContext) (s
 // the text between its markers, and returns the result as text.
 func evaluateExpression(expression string, base map[string]any, ctx *dsl.EvalContext) (string, error) {
 	source := replaceStringPlaceholders(expression, base)
+
+	// The shape of the expression is checked before anything parses it: one that
+	// nests past the planner's limit would take the scan down with it. The
+	// expression is left out of the error, because it is the text that broke the
+	// limit and quoting it would put the whole source in the log line.
+	if err := CheckExpressionLimits(expression); err != nil {
+		return "", err
+	}
 
 	// A source that differs from the expression carries inlined values, which
 	// change per request; parse it without caching.

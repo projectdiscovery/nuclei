@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"golang.org/x/net/html"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -304,6 +305,13 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.
 			}
 
 			resolved, values = dslmarkers.BindTimeLiterals(source, resolved, data, compiledExpression.Vars())
+			// A value the scan supplied can make the resolved expression long but
+			// not deep, so only its nesting is checked; one that is too deep is
+			// skipped the way an expression that cannot be compiled is.
+			if err := expressions.CheckExpressionNesting(resolved); err != nil {
+				continue
+			}
+
 			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
 			if err != nil {
 				continue

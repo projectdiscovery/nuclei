@@ -10,6 +10,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 )
 
 // CompileExtractors performs the initial setup operation on an extractor
@@ -100,6 +101,12 @@ func (e *Extractor) CompileExtractors() error {
 			e.dslCompiled = append(e.dslCompiled, cached)
 			continue
 		}
+		// The expression is not quoted in the error: a template that broke the
+		// limit wrote text far too large to carry in a message.
+		if err := expressions.CheckExpressionLimits(dslExp); err != nil {
+			return fmt.Errorf("could not compile DSL expression: %w", err)
+		}
+
 		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(dslExp, dsl.HelperFunctions)
 		if err != nil {
 			return &dsl.CompilationError{DslSignature: dslExp, WrappedError: err}

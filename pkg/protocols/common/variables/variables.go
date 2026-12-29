@@ -868,6 +868,12 @@ func hasUndefinedParams(value string, variables *Variable) bool {
 	})
 
 	for _, expr := range exprs {
+		// An expression past the limits is one the planner cannot be handed, so
+		// it is read as an expression this scope cannot settle yet.
+		if err := expressions.CheckExpressionLimits(expr); err != nil {
+			return true
+		}
+
 		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expr, dsl.HelperFunctions)
 		if err != nil {
 			// NOTE(dwisiswant0): here, it might need runtime context.
