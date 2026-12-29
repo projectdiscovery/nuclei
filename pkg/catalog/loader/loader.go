@@ -400,8 +400,16 @@ func init() {
 // IDs, protocols). Advanced IncludeConditions filtering is handled separately
 // by tagFilter.
 func (store *Store) buildIndexFilter() *index.Filter {
-	includeTemplates, _ := store.config.Catalog.GetTemplatesPath(store.config.IncludeTemplates)
-	excludeTemplates, _ := store.config.Catalog.GetTemplatesPath(store.config.ExcludeTemplates)
+	// A path that cannot be resolved names something the user asked for and will
+	// not get: -include-templates would run the normal selection instead of the
+	// explicit set, and -exclude-templates would leave the template it names in
+	// the scan. Report it, but at debug level: the same options can come from a
+	// config file that outlived a templates update, and one stale entry would
+	// then print on every scan.
+	includeTemplates, includeErrs := store.config.Catalog.GetTemplatesPath(store.config.IncludeTemplates)
+	store.logUnresolvedPathOptions(includeErrs)
+	excludeTemplates, excludeErrs := store.config.Catalog.GetTemplatesPath(store.config.ExcludeTemplates)
+	store.logUnresolvedPathOptions(excludeErrs)
 
 	return &index.Filter{
 		Authors:              normalizeFilterValues(store.config.Authors),
@@ -1277,13 +1285,33 @@ func workflowContainsProtocol(workflow []*workflows.WorkflowTemplate) bool {
 	return false
 }
 
+// logUnresolvedPathOptions reports a -include-templates or -exclude-templates
+// path the catalog could not resolve. The options are read from the config file
+// as well as the command line, so a stale entry would otherwise print on every
+// scan; the line is visible with -debug.
+func (s *Store) logUnresolvedPathOptions(erred map[string]error) {
+	for template, err := range erred {
+		if s.logger != nil {
+			s.logger.Debug().Msgf("Could not find template '%s': %s", template, err)
+		} else {
+			gologger.Debug().Msgf("Could not find template '%s': %s", template, err)
+		}
+	}
+}
+
 // logErroredTemplates logs the templates that could not be found and returns
 // how many of them were not handled by the NotFoundCallback.
 func (s *Store) logErroredTemplates(erred map[string]error) int {
 	notFound := 0
 	for template, err := range erred {
 		if s.NotFoundCallback == nil || !s.NotFoundCallback(template) {
-			s.logger.Error().Msgf("Could not find template '%s': %s", template, err)
+			// an SDK caller builds a store without a logger; report through the
+			// package logger rather than dereferencing a nil one
+			if s.logger != nil {
+				s.logger.Error().Msgf("Could not find template '%s': %s", template, err)
+			} else {
+				gologger.Error().Msgf("Could not find template '%s': %s", template, err)
+			}
 			notFound++
 		}
 	}
