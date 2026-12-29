@@ -3,12 +3,14 @@
 // times over for what is effectively the same target.
 //
 // Only differences that cannot change the response are removed: host case, the
-// fragment (never sent to the server), a default port, a trailing slash, and
-// well known tracking parameters. Path case is left alone, because paths are
-// case sensitive on most servers.
+// absolute form of a hostname, the spelling of an IPv6 literal, the fragment
+// (never sent to the server), a default port, a trailing slash, and well known
+// tracking parameters. Path case is left alone, because paths are case
+// sensitive on most servers.
 package normalize
 
 import (
+	"net/netip"
 	"strings"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -70,7 +72,7 @@ func URL(raw string) string {
 	}
 
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
-	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Host = canonicalizeHost(strings.ToLower(parsed.Host))
 	parsed.Fragment = ""
 
 	if host, port, ok := splitHostPort(parsed.Host); ok && isDefaultPort(parsed.Scheme, port) {
@@ -87,12 +89,20 @@ func URL(raw string) string {
 	// carries, so an escape survives the round trip.
 	path := parsed.EscapedPath()
 	// A trailing slash addresses the same resource as its absence for every
-	// path but the root, where "/" is the path. Only one is dropped: a server
-	// can tell "/a//" from "/a/", so trimming every trailing slash would merge
-	// two targets that are not the same. A path made only of slashes ("//") is
-	// left alone, since dropping one slash would collide with the root "/".
+	// path but a path of slashes, where it is the path. Only one is dropped: a
+	// server can tell "/a//" from "/a/", so trimming every trailing slash would
+	// merge two targets that are not the same. A path made only of slashes
+	// ("//") is left alone, since dropping one slash would collide with the
+	// root.
 	if len(path) > 1 && strings.HasSuffix(path, "/") && strings.Trim(path, "/") != "" {
 		path = strings.TrimSuffix(path, "/")
+	}
+	// The root is the empty path: a request for "/" is a request for the origin,
+	// and the parser hands "http://example.com" and "http://example.com/" over
+	// as the same resource. Keeping the slash made the two spellings two
+	// targets, and a scan ran both.
+	if path == "/" {
+		path = ""
 	}
 	path = canonicalizePath(path)
 	parsed.Path = path
@@ -174,6 +184,40 @@ func stripTrackingParams(parsed *urlutil.URL) {
 }
 
 // splitHostPort separates a host and port, tolerating bracketed IPv6 literals.
+// canonicalizeHost folds the spellings that name one host. An IPv6 literal is
+// written in its compressed form, so "[0:0:0:0:0:0:0:1]" and "[::1]" name the
+// same host. A hostname written with the root label, as in "example.com.",
+// names the same host as the relative form, so the dot is dropped. A host that
+// does not parse is left as it was written.
+func canonicalizeHost(host string) string {
+	hostPart, port, hasPort := splitHostPort(host)
+	switch {
+	case strings.HasPrefix(hostPart, "[") && strings.HasSuffix(hostPart, "]"):
+		inner := hostPart[1 : len(hostPart)-1]
+		// A link-local address can carry a zone. RFC 6874 writes it as %25 in a
+		// URL, and the parser hands it over decoded, so it is split off before
+		// the address is parsed and written back encoded: the raw form is not a
+		// URL, and a canonical form has to parse again to the same value.
+		zone := ""
+		if idx := strings.IndexByte(inner, '%'); idx >= 0 {
+			inner, zone = inner[:idx], inner[idx+1:]
+		}
+		if addr, err := netip.ParseAddr(inner); err == nil {
+			hostPart = "[" + addr.String()
+			if zone != "" {
+				hostPart += "%25" + zone
+			}
+			hostPart += "]"
+		}
+	case strings.HasSuffix(hostPart, ".") && len(hostPart) > 1:
+		hostPart = strings.TrimSuffix(hostPart, ".")
+	}
+	if !hasPort {
+		return hostPart
+	}
+	return hostPart + ":" + port
+}
+
 func splitHostPort(host string) (string, string, bool) {
 	if strings.HasPrefix(host, "[") {
 		end := strings.LastIndex(host, "]")
@@ -235,7 +279,7 @@ func Origin(raw string) string {
 		return ""
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	host := strings.ToLower(parsed.Host)
+	host := canonicalizeHost(strings.ToLower(parsed.Host))
 	if h, port, ok := splitHostPort(host); ok && isOriginDefaultPort(scheme, port) {
 		host = h
 	}

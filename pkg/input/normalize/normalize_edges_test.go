@@ -25,10 +25,11 @@ func TestURLDropsWebsocketDefaultPorts(t *testing.T) {
 }
 
 // A path made only of slashes must not collapse onto the root: "//" and "/"
-// are different keys, and dropping one slash would make them collide.
+// are different keys, and dropping one slash would make them collide. The root
+// itself is the empty path (RFC 3986 6.2.3), so "/" folds onto the origin.
 func TestURLKeepsSlashOnlyPathsDistinctFromRoot(t *testing.T) {
 	require.Equal(t, "http://acme.test//", URL("http://acme.test//"))
-	require.Equal(t, "http://acme.test/", URL("http://acme.test/"))
+	require.Equal(t, "http://acme.test", URL("http://acme.test/"))
 	require.NotEqual(t, URL("http://acme.test//"), URL("http://acme.test/"))
 }
 
