@@ -184,14 +184,12 @@ func (r *Runner) runCommand(combined bool, binaryPath string, setup func(cmd *ex
 
 // withCombinedOutput attaches what a failed command wrote to its combined
 // output, so a combined-output caller reports the reason a case failed and not
-// just its exit status.
+// just its exit status. Any error gets the output: an error that is not an exit
+// status, such as exec.ErrWaitDelay after a clean exit, still leaves the caller
+// without the child's words otherwise.
 func withCombinedOutput(err error, output []byte) error {
 	if err == nil {
 		return nil
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return err
 	}
 	if text := strings.TrimSpace(string(output)); text != "" {
 		return fmt.Errorf("%w: %s", err, text)
@@ -366,12 +364,9 @@ func (r *Runner) LoadedTemplates(binaryPath string, debug bool, args []string) (
 	}
 
 	if err != nil {
-		// runCommand attaches a combined-output failure's own output, so it is
-		// added here only for an error that does not already carry it.
-		out := strings.TrimSpace(string(data))
-		if out != "" && !strings.Contains(err.Error(), out) {
-			return "", fmt.Errorf("%w: %s", err, out)
-		}
+		// runCommand attaches the child's output to every error it returns, so the
+		// error is passed on as it is rather than having the same bytes added
+		// again.
 		return "", err
 	}
 

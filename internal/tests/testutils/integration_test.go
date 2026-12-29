@@ -26,9 +26,9 @@ func TestFailedCommandKeepsChildStderr(t *testing.T) {
 	require.Contains(t, got.Error(), "the child says why")
 }
 
-// A combined-output failure carries what the child wrote once. runCommand
-// attaches it, and LoadedTemplates used to append the same bytes again, so a CI
-// log showed every diagnostic twice.
+// A combined-output failure carries what the child wrote once: runCommand
+// attaches it, so LoadedTemplates must not append the same bytes again, or a CI
+// log shows every diagnostic twice.
 func TestLoadedTemplatesReportsChildOutputOnce(t *testing.T) {
 	runner := NewRunner()
 	runner.BaseEnv = []string{"GO_WANT_HELPER_PROCESS=1"}
