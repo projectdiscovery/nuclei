@@ -32,7 +32,7 @@ func TestSkippedFuzzPointIsCounted(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	var sent []string
-	require.NoError(t, rule.Execute(&ExecuteRuleInput{
+	input := &ExecuteRuleInput{
 		Input:       contextargs.NewWithInput(context.Background(), "http://127.0.0.1/x"),
 		BaseRequest: req,
 		Values:      map[string]any{},
@@ -42,9 +42,10 @@ func TestSkippedFuzzPointIsCounted(t *testing.T) {
 			sent = append(sent, string(raw))
 			return true
 		},
-	}))
+	}
+	require.NoError(t, rule.Execute(input))
 
-	require.Equal(t, int64(1), rule.skipped.Load(), "the numeric field the payload cannot be written to is counted")
+	require.Equal(t, int64(1), input.SkippedFuzzPoints(), "the numeric field the payload cannot be written to is counted")
 	require.Len(t, sent, 1, "the field that takes the payload is still fuzzed")
 	require.Contains(t, sent[0], `"name":"abc"`)
 	require.Contains(t, sent[0], `"port":8080`, "the skipped field keeps its value")

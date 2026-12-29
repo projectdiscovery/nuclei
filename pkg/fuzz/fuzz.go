@@ -3,8 +3,6 @@ package fuzz
 import (
 	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -66,11 +64,6 @@ type Rule struct {
 	Keys    []string `yaml:"keys,omitempty" json:"keys,omitempty" jsonschema:"title=keys of parameters to fuzz,description=Keys of parameters to fuzz"`
 	keysMap map[string]struct{}
 
-	// skipped counts the fuzz points a component refused to take the payload for,
-	// such as a numeric field and a payload that is not a number, and skipOnce
-	// keeps the report to one per rule.
-	skipped  atomic.Int64
-	skipOnce sync.Once
 	// description: |
 	//   KeysRegex is the optional list of regex key parameters to fuzz.
 	// examples:
