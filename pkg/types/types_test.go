@@ -325,3 +325,57 @@ func TestLoadHelperFileRejectsSymlinkToHardLink(t *testing.T) {
 	}
 	_ = rc.Close()
 }
+
+func TestLoadHelperFileRejectsAFileOverTheCap(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+
+	templatePath := filepath.Join(templatesDir, "t.yaml")
+	if err := os.WriteFile(templatePath, []byte("id: t\n"), 0o644); err != nil {
+		t.Fatalf("write template: %v", err)
+	}
+
+	// a file past the cap a template names must be refused with an error that
+	// says which file and which limit, not read into memory and not truncated
+	over := filepath.Join(templatesDir, "over.js")
+	f, err := os.Create(over)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := f.Truncate(MaxHelperFileSize + 1); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	options := &Options{}
+	if _, err := options.LoadHelperFile(over, templatePath, nil); err == nil {
+		t.Fatal("a helper file past the cap must be refused")
+	} else {
+		for _, want := range []string{"over.js", "limit"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("the error must name %q, got %v", want, err)
+			}
+		}
+	}
+
+	// a file at the cap still loads, so the limit is a boundary and not a
+	// blanket refusal of large wordlists
+	at := filepath.Join(templatesDir, "at.js")
+	g, err := os.Create(at)
+	if err != nil {
+		t.Fatalf("create at: %v", err)
+	}
+	if err := g.Truncate(MaxHelperFileSize); err != nil {
+		t.Fatalf("truncate at: %v", err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatalf("close at: %v", err)
+	}
+	rc, err := options.LoadHelperFile(at, templatePath, nil)
+	if err != nil {
+		t.Fatalf("a helper file at the cap must load: %v", err)
+	}
+	_ = rc.Close()
+}

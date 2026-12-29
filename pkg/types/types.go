@@ -1113,6 +1113,13 @@ func (options *Options) LoadHelperFile(helperFile, templatePath string, catalog 
 	return options.defaultLoadHelperFile(helperFile, templatePath, catalog)
 }
 
+// MaxHelperFileSize bounds the size of a file a template names: a helper file
+// it references as a code, javascript or flow source, or a payload file it
+// names. A template is small, and the file it names is read into memory and,
+// for a code reference, kept on the template for the rest of the run, so a
+// file past this bound is refused instead of being read.
+const MaxHelperFileSize int64 = 64 << 20
+
 // defaultLoadHelperFile loads a helper file needed for the template
 // this respects the sandbox rules and only loads files from
 // allowed directories
@@ -1136,6 +1143,9 @@ func (options *Options) defaultLoadHelperFile(helperFile, templatePath string, c
 	}
 	if !info.Mode().IsRegular() {
 		return nil, errkit.Newf("helper file %v is not a regular file", helperFile)
+	}
+	if info.Size() > MaxHelperFileSize {
+		return nil, errkit.Newf("helper file %v is %d bytes, past the %d byte limit", helperFile, info.Size(), MaxHelperFileSize)
 	}
 	f, err := os.Open(helperFile)
 	if err != nil {
