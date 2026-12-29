@@ -116,6 +116,13 @@ type Store struct {
 	// NotFoundCallback is called for each not found template
 	// This overrides error handling for not found templates
 	NotFoundCallback func(template string) bool
+
+	// loadFailuresMu guards loadFailures, which the per-template load
+	// goroutines append to.
+	loadFailuresMu sync.Mutex
+	// loadFailures holds every template that could not be loaded, so a scan can
+	// report what it did not run instead of only counting what it did.
+	loadFailures []TemplateLoadFailure
 }
 
 // NewConfig returns a new loader config
@@ -544,6 +551,9 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 				continue
 			}
 
+			if !loaded {
+				store.recordLoadFailure(templatePath, err)
+			}
 			store.logger.Warning().Msg(err.Error())
 			continue
 		}
@@ -619,6 +629,9 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 				continue
 			}
 
+			if !loaded {
+				store.recordLoadFailure(templatePath, err)
+			}
 			store.logger.Warning().Msg(err.Error())
 		}
 
@@ -650,7 +663,9 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		return errors.New("invalid parser")
 	}
 
-	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, struct{}]()
+	// The value is the path the id was first loaded from, so a duplicate can
+	// say what it lost to.
+	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, string]()
 	caps := templates.CapabilitiesFromOptions(store.config.ExecutorOptions.Options)
 	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
 		store.config.ExecutorOptions.Options.TemplateDisplay
@@ -670,12 +685,13 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			}
 		}
 
-		if loadedTemplateIDs.Has(template.ID) {
+		if keptPath, ok := loadedTemplateIDs.Get(template.ID); ok {
 			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", template.ID, templatePath)
+			store.recordDuplicateTemplateID(templatePath, template.ID, keptPath)
 			continue
 		}
 
-		_ = loadedTemplateIDs.Set(template.ID, struct{}{})
+		_ = loadedTemplateIDs.Set(template.ID, templatePath)
 		template.Path = templatePath
 		store.templates = append(store.templates, template)
 	}
@@ -968,12 +984,18 @@ func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template 
 	for _, workflowPath := range includedWorkflows {
 		loaded, err := store.config.ExecutorOptions.Parser.LoadWorkflow(workflowPath, store.config.Catalog)
 		if err != nil {
+			if !loaded {
+				store.recordLoadFailure(workflowPath, err)
+			}
 			store.logger.Warning().Msgf("Could not load workflow %s: %s\n", workflowPath, err)
 		}
 
 		if loaded {
 			parsed, err := templates.Parse(workflowPath, store.preprocessor, store.parseExecutorOptions())
 			if err != nil {
+				if !errors.Is(err, templates.ErrIncompatibleWithOfflineMatching) {
+					store.recordLoadFailure(workflowPath, err)
+				}
 				store.logger.Warning().Msgf("Could not parse workflow %s: %s\n", workflowPath, err)
 			} else if parsed != nil {
 				loadedWorkflows = append(loadedWorkflows, parsed)
@@ -1125,6 +1147,9 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					// exclude templates not compatible with offline matching from total runtime warning stats
 					if !errors.Is(err, templates.ErrIncompatibleWithOfflineMatching) {
 						stats.Increment(templates.TemplateRuntimeWarningStats)
+						// A template the passive mode leaves out on purpose is not
+						// a failure: the scan is doing what it was asked to do.
+						store.recordLoadFailure(templatePath, err)
 					}
 					store.logger.Warning().Msgf("Could not parse template %s: %s\n", templatePath, err)
 				} else if parsed != nil {
@@ -1184,6 +1209,12 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					}
 					return
 				}
+				// Record only a template that did not load: LoadTemplate returns
+				// (true, warning) for a template it loaded with an optional field
+				// missing, and that one runs.
+				if !loaded {
+					store.recordLoadFailure(templatePath, err)
+				}
 				store.logger.Warning().Msg(err.Error())
 			}
 		}(templatePath)
@@ -1200,13 +1231,14 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	// finished first, and two runs could load different files with the same ID.
 	// The first path in the sorted order above is the one kept.
 	finalTemplates := make([]*templates.Template, 0, len(loadedTemplates.Slice))
-	loadedTemplateIDs := make(map[string]struct{}, len(loadedTemplates.Slice))
+	loadedTemplateIDs := make(map[string]string, len(loadedTemplates.Slice))
 	for _, tmpl := range loadedTemplates.Slice {
-		if _, ok := loadedTemplateIDs[tmpl.ID]; ok {
+		if keptPath, ok := loadedTemplateIDs[tmpl.ID]; ok {
 			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", tmpl.ID, tmpl.Path)
+			store.recordDuplicateTemplateID(tmpl.Path, tmpl.ID, keptPath)
 			continue
 		}
-		loadedTemplateIDs[tmpl.ID] = struct{}{}
+		loadedTemplateIDs[tmpl.ID] = tmpl.Path
 		finalTemplates = append(finalTemplates, tmpl)
 
 		// increment signed/unsigned counters. RecordSignature creates the

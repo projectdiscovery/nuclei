@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -35,8 +37,24 @@ type listedTemplate struct {
 	Info         model.Info `json:"info"`
 }
 
+// printListingFailures names the templates a listing could not load. A listing
+// returns before the scan summary, so a template dropped while listing would
+// otherwise leave no trace. The runner's logger hides a warning at the default
+// verbosity, so these print at info level, and under -jsonl they go to stderr
+// where every line of stdout still parses as JSON.
+func (r *Runner) printListingFailures(store *loader.Store) {
+	for _, failure := range store.LoadFailures() {
+		if r.options.JSONL {
+			fmt.Fprintf(os.Stderr, "[%v] Template not loaded: %v\n", "WRN", failure)
+			continue
+		}
+		r.Logger.Print().Msgf("[%v] Template not loaded: %v", "WRN", failure)
+	}
+}
+
 func (r *Runner) listAvailableStoreTemplates(store *loader.Store) {
 	r.listingHeader("templates")
+	r.printListingFailures(store)
 	// order templates alphabetically by path
 	templates := store.Templates()
 	sort.Slice(templates, func(i, j int) bool {
