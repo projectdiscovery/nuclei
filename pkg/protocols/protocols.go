@@ -410,13 +410,14 @@ func (e *ExecutorOptions) AddTemplateVar(input *contextargs.MetaInput, templateT
 	templateCtx.Set(key, value)
 }
 
-// Copy returns a copy of the executeroptions structure
 // runOptions holds the one copy of Options a load shares with every template it
 // compiles. Templates keep a pointer to it across Copy, so they all reach the
 // same copy.
 type runOptions struct {
 	shared atomic.Pointer[types.Options]
 }
+
+// Copy returns a copy of the executeroptions structure
 
 func (e *ExecutorOptions) Copy() *ExecutorOptions {
 	copy := &ExecutorOptions{
