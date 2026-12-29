@@ -226,7 +226,20 @@ func TestCancelledBootstrapContextStopsRemainingServers(t *testing.T) {
 // query of the scan, so concurrent queries must neither fetch it twice nor race
 // on the bootstrap client that holds it.
 func TestBootstrapIsFetchedOnceForConcurrentQueries(t *testing.T) {
+	// The server records how many queries it is answering at the same time, so
+	// the test can tell a parallel client from a serial one without a wall-clock
+	// budget: a budget of 400ms for six 100ms queries failed on a loaded macOS
+	// runner at 527ms while the queries were in fact parallel.
+	var inFlight, maxInFlight atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		current := inFlight.Add(1)
+		for {
+			high := maxInFlight.Load()
+			if current <= high || maxInFlight.CompareAndSwap(high, current) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
 		time.Sleep(100 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/rdap+json")
 		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"example.com"}`)
@@ -257,7 +270,6 @@ func TestBootstrapIsFetchedOnceForConcurrentQueries(t *testing.T) {
 
 	const queries = 6
 	var wg sync.WaitGroup
-	start := time.Now()
 	for range queries {
 		wg.Add(1)
 		go func() {
@@ -268,17 +280,18 @@ func TestBootstrapIsFetchedOnceForConcurrentQueries(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	elapsed := time.Since(start)
 
 	require.EqualValues(t, 1, downloads.Load(), "the registry was fetched more than once")
-	require.Less(t, elapsed, 400*time.Millisecond, "%d queries of 100ms took %s, they did not run in parallel", queries, elapsed)
+	require.GreaterOrEqual(t, maxInFlight.Load(), int32(2), "the queries were answered one at a time, so they did not run in parallel")
 }
 
 // A cancelled scan stops a query that is waiting for its server.
 func TestDoStopsOnCancel(t *testing.T) {
 	release := make(chan struct{})
+	var answered atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		<-release
+		answered.Store(true)
 		w.Header().Set("Content-Type", "application/rdap+json")
 		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"example.com"}`)
 	}))
@@ -299,13 +312,14 @@ func TestDoStopsOnCancel(t *testing.T) {
 		done <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
-	cancelled := time.Now()
 	cancel()
 
 	select {
 	case err := <-done:
+		// The handler is still holding release, so the server has not answered:
+		// returning at all means the cancellation ended the wait.
 		require.ErrorIs(t, err, context.Canceled)
-		require.Less(t, time.Since(cancelled), 500*time.Millisecond)
+		require.False(t, answered.Load(), "the query returned only after the server answered")
 	case <-time.After(3 * time.Second):
 		t.Fatal("the query was still waiting on the server 3s after the scan was cancelled")
 	}
