@@ -177,3 +177,29 @@ func newRunnerScanStore(t *testing.T, executionID, templatePath string) *loader.
 	require.NoError(t, err)
 	return store
 }
+
+// TestLoadFailureReportForPlanAndReplay covers the modes that return before
+// displayExecutionInfo: they still name the template that failed to load and
+// state the count.
+func TestLoadFailureReportForPlanAndReplay(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.yaml")
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	store := newRunnerScanStore(t, "runner-load-failures-plan", dir)
+	require.NoError(t, store.Load())
+
+	var printed bytes.Buffer
+	gologger.DefaultLogger.SetWriter(&utils.CaptureWriter{Buffer: &printed})
+	t.Cleanup(func() {
+		gologger.DefaultLogger.SetWriter(writer.NewCLI())
+	})
+
+	r := &Runner{options: testutils.DefaultOptions.Copy(), Logger: &gologger.Logger{}}
+	r.colorizer = aurora.New(aurora.WithColors(false))
+	r.printLoadFailureCount(store, r.printLoadFailures(store))
+
+	output := printed.String()
+	require.Contains(t, output, broken)
+	require.Contains(t, output, "0 (1 failed to load)")
+}

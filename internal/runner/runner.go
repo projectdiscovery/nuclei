@@ -893,6 +893,7 @@ func (r *Runner) RunEnumeration() error {
 		if err != nil {
 			return err
 		}
+		r.printListingFailures(store)
 		r.listAvailableTags(tagsMap)
 		os.Exit(0)
 	}
@@ -931,9 +932,11 @@ func (r *Runner) RunEnumeration() error {
 	// before uncover, preflight, auth prefetch and probing below, all of which
 	// reach the network
 	if r.options.PlanFile != "" {
+		r.printLoadFailureCount(store, r.printLoadFailures(store))
 		return r.writePlan(store, executorEngine)
 	}
 	if r.options.ReplayFile != "" {
+		r.printLoadFailureCount(store, r.printLoadFailures(store))
 		return r.replay(store)
 	}
 	if r.options.StoreEvents != "" {
@@ -1197,6 +1200,25 @@ func (r *Runner) executeTemplatesInput(store *loader.Store, engine *core.Engine)
 	return results, nil
 }
 
+// printLoadFailures names each template the loader could not load at the
+// default verbosity and returns them so callers can state the count.
+func (r *Runner) printLoadFailures(store *loader.Store) []loader.TemplateLoadFailure {
+	loadFailures := store.LoadFailures()
+	for _, failure := range loadFailures {
+		gologger.Print().Msgf("[%v] Template not loaded: %v", r.colorizer.BrightYellow("WRN"), failure)
+	}
+	return loadFailures
+}
+
+// printLoadFailureCount states how many templates loaded against how many
+// failed, when any failed.
+func (r *Runner) printLoadFailureCount(store *loader.Store, loadFailures []loader.TemplateLoadFailure) {
+	if len(loadFailures) == 0 {
+		return
+	}
+	gologger.Print().Msgf("[%v] Templates loaded for current scan: %d (%d failed to load)", r.colorizer.BrightYellow("WRN"), len(store.Templates()), len(loadFailures))
+}
+
 // displayExecutionInfo prints parser stats, version info, and scan counts.
 func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	// Display parser stats for templates loaded into the store.
@@ -1211,10 +1233,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	// gologger.Print rather than r.Logger: the runner's logger is capped at
 	// info by default, which hides a warning, and a template that did not load
 	// has to be readable without -v.
-	loadFailures := store.LoadFailures()
-	for _, failure := range loadFailures {
-		gologger.Print().Msgf("[%v] Template not loaded: %v", r.colorizer.BrightYellow("WRN"), failure)
-	}
+	loadFailures := r.printLoadFailures(store)
 
 	tmplCount := len(store.Templates())
 	workflowCount := len(store.Workflows())
@@ -1280,9 +1299,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 	// The count of what failed to load stands on its own: a directory of
 	// nothing but broken templates loads none, and the summary above then has
 	// nothing to say.
-	if len(loadFailures) > 0 {
-		gologger.Print().Msgf("[%v] Templates loaded for current scan: %d (%d failed to load)", r.colorizer.BrightYellow("WRN"), len(store.Templates()), len(loadFailures))
-	}
+	r.printLoadFailureCount(store, loadFailures)
 
 	if r.inputProvider.Count() > 0 {
 		r.Logger.Info().Msgf("Targets loaded for current scan: %d", r.inputProvider.Count())

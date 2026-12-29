@@ -150,3 +150,105 @@ func TestTemplateListNamesATemplateDroppedAsADuplicate(t *testing.T) {
 	}
 	require.Equal(t, 1, printed)
 }
+
+// TestTemplateListNamesATemplateThatFailedToParse covers listing a directory
+// with a broken template: the listing has to name it instead of dropping it
+// silently.
+func TestTemplateListNamesATemplateThatFailedToParse(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	good := filepath.Join(root, "http", "good.yaml")
+	broken := filepath.Join(root, "http", "broken.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(good), 0o755))
+	require.NoError(t, os.WriteFile(good, []byte(listedTemplateYAML), 0o600))
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	writer := &ignoreFileLogWriter{}
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(true))
+	logger.SetWriter(writer)
+	logger.SetMaxLevel(levels.LevelInfo)
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	options.Logger = logger
+	options.Templates = []string{root}
+	options.TemplateList = true
+	options.JSONL = true
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Parser = templates.NewParser()
+	store, err := loader.New(loader.NewConfig(options, disk.NewCatalog(root), executerOpts))
+	require.NoError(t, err)
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.Len(t, store.Templates(), 1)
+
+	oldStderr := os.Stderr
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stderr = write
+	r := &Runner{options: options, Logger: logger}
+	r.listAvailableStoreTemplates(store)
+	require.NoError(t, write.Close())
+	os.Stderr = oldStderr
+	t.Cleanup(func() { os.Stderr = oldStderr })
+
+	stderr, err := io.ReadAll(read)
+	require.NoError(t, err)
+	require.Contains(t, string(stderr), "Template not loaded")
+	require.Contains(t, string(stderr), filepath.Join("http", "broken.yaml"))
+	require.Len(t, writer.records, 1, "JSONL stdout stays one line per loaded template")
+}
+
+// TestTagListNamesATemplateThatFailedToParse covers the tag listing path: a
+// broken template is named through the same output as a template listing.
+func TestTagListNamesATemplateThatFailedToParse(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	broken := filepath.Join(root, "http", "broken.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(broken), 0o755))
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	writer := &ignoreFileLogWriter{}
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(writer)
+	logger.SetMaxLevel(levels.LevelInfo)
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	options.Logger = logger
+	options.Templates = []string{root}
+	options.TagList = true
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Parser = templates.NewParser()
+	store, err := loader.New(loader.NewConfig(options, disk.NewCatalog(root), executerOpts))
+	require.NoError(t, err)
+	_, err = store.LoadTemplateTags()
+	require.NoError(t, err)
+	require.Len(t, store.LoadFailures(), 1)
+
+	r := &Runner{options: options, Logger: logger}
+	r.printListingFailures(store)
+	r.listAvailableTags(map[string]int{})
+
+	var output strings.Builder
+	for _, record := range writer.records {
+		output.WriteString(record.message)
+	}
+	require.Contains(t, output.String(), "Template not loaded")
+	require.Contains(t, output.String(), filepath.Join("http", "broken.yaml"))
+}

@@ -244,3 +244,41 @@ http:
 	require.Equal(t, "load-failure-warning", loaded[0].ID)
 	require.Empty(t, store.LoadFailures(), "a warning is not a failure to load")
 }
+
+// TestListingReportsTemplatesThatFailedToLoad covers -tl and -td: listing mode
+// parses templates only far enough to read their metadata, and a template that
+// does not parse has to be recorded there too so the listing names it.
+func TestListingReportsTemplatesThatFailedToLoad(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.yaml")
+	broken := filepath.Join(dir, "broken.yaml")
+	require.NoError(t, os.WriteFile(good, []byte(loadFailureGoodTemplate), 0o600))
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-listing", dir)
+	store.config.ExecutorOptions.Options.TemplateList = true
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+
+	require.Len(t, store.Templates(), 1, "the template that parses still lists")
+	failures := store.LoadFailures()
+	require.Len(t, failures, 1, "the template that does not parse has to be named")
+	require.Equal(t, broken, failures[0].Path)
+	require.Contains(t, failures[0].Cause.Error(), "Could not load template")
+}
+
+// TestTagListingReportsTemplatesThatFailedToLoad covers -tgl: tag listing loads
+// templates the same way, and a template that does not parse has to be named.
+func TestTagListingReportsTemplatesThatFailedToLoad(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.yaml")
+	require.NoError(t, os.WriteFile(broken, []byte("id: broken\nhttp:\n  - method: GET\n    path: [\"unclosed\n"), 0o600))
+
+	store := newScanStore(t, "loader-load-failures-tags", dir)
+	store.config.ExecutorOptions.Options.TagList = true
+	_, err := store.LoadTemplateTags()
+	require.NoError(t, err)
+
+	failures := store.LoadFailures()
+	require.Len(t, failures, 1, "the template that does not parse has to be named")
+	require.Equal(t, broken, failures[0].Path)
+}

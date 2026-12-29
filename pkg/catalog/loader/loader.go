@@ -551,6 +551,9 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 				continue
 			}
 
+			if !loaded {
+				store.recordLoadFailure(templatePath, err)
+			}
 			store.logger.Warning().Msg(err.Error())
 			continue
 		}
@@ -626,6 +629,9 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 				continue
 			}
 
+			if !loaded {
+				store.recordLoadFailure(templatePath, err)
+			}
 			store.logger.Warning().Msg(err.Error())
 		}
 
