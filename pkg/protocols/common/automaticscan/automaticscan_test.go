@@ -10,11 +10,14 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	httpproto "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -235,6 +238,118 @@ func TestCollectTagsIgnoresAResultOfAFailedDetection(t *testing.T) {
 	require.Empty(t, tags, "a failed detection selects nothing, whatever its result carries")
 }
 
+// The loader compares a tag exactly against the lowercased tags of a compiled
+// template, so a matcher name is lowercased too: "WordPress" would select
+// nothing.
+func TestCollectTagsLowersTheMatcherNames(t *testing.T) {
+	template := &templates.Template{ID: "wp-scan", Info: model.Info{Name: "wp scan"}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{MatcherName: "WordPress", Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{"WordPress": {"wordpress"}}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress")
+	require.NotContains(t, tags, "WordPress")
+}
+
+// A protocol tag is a whole word of the template's own id, so the whole-word
+// test keeps it: "http" would select every template written over http rather
+// than the detected product.
+func TestCollectTagsDropsTheTemplatesProtocol(t *testing.T) {
+	template := &templates.Template{
+		ID:           "tomcat-http-detect",
+		Info:         model.Info{Name: "tomcat http detect", Tags: stringslice.StringSlice{Value: []string{"tomcat", "http", "detect"}}},
+		RequestsHTTP: []*httpproto.Request{{}},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "tomcat", "the product the template detects is kept")
+	require.NotContains(t, tags, "http", "the protocol the template runs over says nothing about the target")
+	require.NotContains(t, tags, "detect")
+}
+
+// A template that matches in one block and does not match in a later block
+// reports one result per block, and the operator result belongs to the last
+// one. A later block that does not match does not take back what an earlier
+// block found.
+func TestCollectTagsKeepsAnEarlierBlocksResult(t *testing.T) {
+	template := &templates.Template{ID: "two-blocks-detect", Info: model.Info{Name: "two blocks detect"}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{MatcherName: "wordpress", Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: false, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress", "the earlier block matched")
+}
+
+// A detection that did not succeed reports a result for the block that failed,
+// and a block with extractors and no matchers names nothing. Its tags are not
+// evidence that the target runs the product, so they are not collected.
+func TestCollectTagsSkipsAnUnnamedResultOfAFailedDetection(t *testing.T) {
+	template := &templates.Template{ID: "extract-only-detect", Info: model.Info{Name: "extract only detect", Tags: stringslice.StringSlice{Value: []string{"extract-only"}}}}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: false, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Empty(t, tags, "a block that named no matcher says nothing about the target")
+}
+
+// A network template is tagged "network" and a javascript one "js", so the
+// protocol's alias is dropped as well as its canonical name. Type().String()
+// reports the canonical name only.
+func TestIsProtocolTagDropsTheProtocolAlias(t *testing.T) {
+	require.True(t, isProtocolTag("tcp", "tcp"))
+	require.True(t, isProtocolTag("network", "tcp"), "a network template is tagged network")
+	require.True(t, isProtocolTag("javascript", "javascript"))
+	require.True(t, isProtocolTag("js", "javascript"), "a javascript template is tagged js")
+	require.False(t, isProtocolTag("js", "tcp"))
+	require.False(t, isProtocolTag("network", "javascript"))
+	require.False(t, isProtocolTag("acme", "tcp"), "a product tag is kept")
+	require.False(t, isProtocolTag("network", ""), "a template with no protocol keeps its tags")
+}
+
+// Execute sets Matched from the matchers alone, so a detection with extractors
+// and no matchers that extracted something reports Matched false. Its result
+// is the hit, while a failed matcher block with extracted values counts for
+// nothing.
+func TestCollectTagsKeepsAnExtractorOnlyDetection(t *testing.T) {
+	info := model.Info{Name: "WordPress Passive Detection", Tags: stringslice.StringSlice{Value: []string{"wordpress", "tech"}}}
+	template := &templates.Template{ID: "wordpress-passive-detection", Info: info}
+	cases := []struct {
+		name string
+		ops  *operators.Operators
+		want bool
+	}{
+		{"extractors only", &operators.Operators{}, true},
+		{"failed matcher block", &operators.Operators{Matchers: []*matchers.Matcher{{}}}, false},
+	}
+	for _, c := range cases {
+		event := &output.InternalWrappedEvent{
+			Results:         []*output.ResultEvent{{Info: info}},
+			OperatorsResult: &operators.Result{Matched: false, Extracted: true, Operators: c.ops},
+		}
+		tags := map[string]struct{}{}
+		collectTags(event, template, tags)
+		if c.want {
+			require.Contains(t, tags, "wordpress", c.name)
+		} else {
+			require.Empty(t, tags, c.name)
+		}
+	}
+}
+
 // The tag a template carries is compared by words, not by bytes, so the case of
 // the template's own id does not decide it.
 func TestCollectTagsMatchesATagTheIDCarriesInCapitals(t *testing.T) {
@@ -250,4 +365,28 @@ func TestCollectTagsMatchesATagTheIDCarriesInCapitals(t *testing.T) {
 	collectTags(event, template, tags)
 
 	require.Contains(t, tags, "acme", "the id names the product, whatever its case")
+}
+
+// The severity a result reports is one of the template's tags, and it says what
+// the finding is, not what the target runs: "info" is a whole word of
+// "acme-info-detect", so the word test keeps it unless the severity is dropped
+// first, and it would select every template of that severity.
+func TestCollectTagsDropsTheSeverityTag(t *testing.T) {
+	template := &templates.Template{
+		ID: "acme-info-detect",
+		Info: model.Info{
+			Name:           "acme info detect",
+			SeverityHolder: severity.Holder{Severity: severity.Info},
+			Tags:           stringslice.StringSlice{Value: []string{"acme", "info", "detect"}},
+		},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "acme")
+	require.NotContains(t, tags, "info", "the severity the result reports says nothing about the target")
 }

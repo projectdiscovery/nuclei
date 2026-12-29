@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
 	"github.com/projectdiscovery/nuclei/v3/pkg/core"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -372,6 +373,13 @@ func splitWords(s string) []string {
 	})
 }
 
+// normalizeTagName lowercases a matcher name or tag the way template tags are
+// stored when a template is compiled: the loader compares tags exactly, so a
+// matcher named "WordPress" would otherwise select nothing.
+func normalizeTagName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
 // roleTags name a template's role or protocol rather than the product it
 // detects. They say nothing about the target, so they never select templates.
 var roleTags = map[string]struct{}{
@@ -379,6 +387,36 @@ var roleTags = map[string]struct{}{
 	// a CVE id names the bug a template looks for, not the product: a template
 	// called CVE-2026-28318 carries cve without the target being "cve"
 	"cve": {},
+}
+
+// protocolAliases are the other names a template's protocol carries in its tags,
+// keyed by the name Type().String() reports. A network template is tagged
+// "network" and a javascript one "js", so the canonical name alone leaves the
+// alias to pass the whole-word test.
+var protocolAliases = map[string][]string{
+	"tcp":        {"network"},
+	"javascript": {"js"},
+}
+
+// isProtocolTag reports whether a tag names the protocol the template runs over
+// rather than the product it found.
+func isProtocolTag(tag, protocol string) bool {
+	if protocol != "" && tag == protocol {
+		return true
+	}
+	for _, alias := range protocolAliases[protocol] {
+		if tag == alias {
+			return true
+		}
+	}
+	return false
+}
+
+// extractedWithoutMatchers reports whether the result comes from operators that
+// have extractors only and extracted something: Execute sets Matched from the
+// matchers alone, so such a detection reports Matched false although it hit.
+func extractedWithoutMatchers(result *operators.Result) bool {
+	return result.Extracted && result.Operators != nil && len(result.Operators.Matchers) == 0
 }
 
 // collectTags records what one detection template matched on a target: every
@@ -394,27 +432,46 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		return
 	}
 	// A partial operator result keeps the names of the matchers that matched
-	// before another one failed, and a synthetic failure event carries a result
-	// of its own, so only a detection that succeeded selects templates.
+	// before the condition failed, and a result is generated for each of them
+	// even though the detection did not succeed. Those names belong to the
+	// operator result itself; a name outside them comes from an earlier block
+	// that did match, which a later block's failure does not take back.
+	failedNames := make(map[string]struct{})
 	if !event.OperatorsResult.Matched {
-		return
-	}
-	for name := range event.OperatorsResult.Matches {
-		if name != "" {
-			tags[name] = struct{}{}
+		for name := range event.OperatorsResult.Matches {
+			failedNames[normalizeTagName(name)] = struct{}{}
+		}
+	} else {
+		for name := range event.OperatorsResult.Matches {
+			if name := normalizeTagName(name); name != "" {
+				tags[name] = struct{}{}
+			}
 		}
 	}
 	if template == nil {
 		return
 	}
+	protocol := normalizeTagName(template.Type().String())
 	for _, result := range event.Results {
 		if result == nil {
 			continue
 		}
 		// The operator result holds the names of one block only, and a template
 		// that matches in several blocks reports one result per block.
-		if result.MatcherName != "" {
-			tags[result.MatcherName] = struct{}{}
+		matcherName := normalizeTagName(result.MatcherName)
+		if matcherName == "" && !event.OperatorsResult.Matched && !extractedWithoutMatchers(event.OperatorsResult) {
+			// A matcher block that did not match gives no evidence that a result
+			// without a matcher name is a hit, and its tags say nothing about the
+			// target. A template with extractors and no matchers never sets Matched,
+			// so its extracted values are the hit and its result still counts.
+			continue
+		}
+		if _, failed := failedNames[matcherName]; failed {
+			// this result is the failed detection's own, not an earlier block's
+			continue
+		}
+		if matcherName != "" {
+			tags[matcherName] = struct{}{}
 		}
 		// A clustered detection reports the cluster wrapper as the template, so
 		// the id and name have to come from the result: the wrapper is named
@@ -428,9 +485,18 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		}
 		// a tag is kept when the template's own id or name carries it, which is
 		// the product the template is written for
+		severity := strings.ToLower(result.Info.SeverityHolder.Severity.String())
 		for _, tag := range result.Info.Tags.ToSlice() {
-			if _, role := roleTags[strings.ToLower(tag)]; role {
+			tag = normalizeTagName(tag)
+			if _, role := roleTags[tag]; role {
 				// a role tag names what the template does, not what it found
+				continue
+			}
+			// the protocol the template runs over and the severity it reports say
+			// what the template is, not what it found: "tomcat-http-detect" carries
+			// http as a whole word, and keeping it would select every template
+			// written over http
+			if isProtocolTag(tag, protocol) || tag == severity {
 				continue
 			}
 			// The substring test only narrows what the word test picks, and the
