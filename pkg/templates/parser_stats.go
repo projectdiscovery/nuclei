@@ -20,8 +20,12 @@ const (
 	ExcludedLLMTemplateStats            = "excluded-llm-templates"
 	ExcludedGlobalMatchersTemplateStats = "excluded-global-matcher-templates"
 	ExcludedHeadlessTemplateStats       = "excluded-headless-templates"
-	ExcludedSelfContainedTemplateStats  = "excluded-self-contained-templates"
-	ExcludedWeakMatcherTemplateStats    = "excluded-weak-matcher-templates"
+	// ExcludedInteractshTemplateStats counts templates kept out of a scan whose
+	// interactsh client is turned off: they ask for an interaction URL and
+	// cannot run without one.
+	ExcludedInteractshTemplateStats    = "excluded-interactsh-templates"
+	ExcludedSelfContainedTemplateStats = "excluded-self-contained-templates"
+	ExcludedWeakMatcherTemplateStats   = "excluded-weak-matcher-templates"
 )
 
 const (

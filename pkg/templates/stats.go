@@ -37,6 +37,10 @@ var templateStatEntries = []templateStatEntry{
 		description: "Excluded %d headless template[s] (disabled as default), use -headless option to run headless templates.",
 	},
 	{
+		name:        ExcludedInteractshTemplateStats,
+		description: "Excluded %d template[s] that need an interactsh client (interactsh is turned off; remove -no-interactsh to run them)",
+	},
+	{
 		name:        ExcludedCodeTemplateStats,
 		description: "Excluded %d code template[s] (disabled as default), use -code option to run code templates.",
 	},
