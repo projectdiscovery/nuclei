@@ -22,6 +22,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/offlinehttp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
@@ -87,6 +88,22 @@ func SignatureStatsSnapshot() map[string]uint64 {
 		snapshot[verifier] = counter.Load()
 	}
 	return snapshot
+}
+
+// shareFuzzNoMatchReports gives every HTTP and headless block of one template a
+// single no-match report, so a template whose fuzzing rules match nothing says so
+// once rather than once per block. Both compile paths call it: the one that
+// parses the template from source and the one that restores it from the compiled
+// cache.
+func shareFuzzNoMatchReports(template *Template) {
+	httpReport := &http.FuzzNoMatchReport{}
+	for _, request := range template.RequestsHTTP {
+		request.SetFuzzNoMatchReport(httpReport)
+	}
+	headlessReport := &headless.FuzzNoMatchReport{}
+	for _, request := range template.RequestsHeadless {
+		request.SetFuzzNoMatchReport(headlessReport)
+	}
 }
 
 // updateRequestOptions updates options for all request types in a template
@@ -193,6 +210,8 @@ func updateRequestOptions(template *Template) {
 		}
 		template.RequestsQueue = queue
 	}
+
+	shareFuzzNoMatchReports(template)
 }
 
 func cloneProtocolRequest[T any](request *T) *T {
@@ -779,6 +798,7 @@ func (template *Template) compileProtocolRequests(options *protocols.ExecutorOpt
 		return template.compileOfflineHTTPRequest(options)
 	}
 	http.KeepRawResponses(template.RequestsHTTP, options.Flow)
+	shareFuzzNoMatchReports(template)
 
 	var requests []protocols.Request
 	caps := CapabilitiesFromOptions(options.Options)

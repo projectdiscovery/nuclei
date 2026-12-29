@@ -45,12 +45,9 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 
 	// check if target should be fuzzed or not
 	if !request.ShouldFuzzTarget(input) {
-		urlx, _ := input.MetaInput.URL()
-		if urlx != nil {
-			gologger.Verbose().Msgf("[%s] fuzz: target(%s) not applicable for fuzzing\n", request.options.TemplateID, urlx.String())
-		} else {
-			gologger.Verbose().Msgf("[%s] fuzz: target(%s) not applicable for fuzzing\n", request.options.TemplateID, input.MetaInput.Input)
-		}
+		// A fuzz pre-condition that does not match sends nothing, which was as
+		// silent as a rule that matches no part: say it once per template.
+		request.reportNoRequest(fuzzTargetLabel(input), "the fuzz pre-condition did not match")
 		return nil
 	}
 
@@ -66,11 +63,18 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 			return errors.Wrap(err, "fuzz: could not build request obtained from target file")
 		}
 		request.addHeadersToRequest(baseRequest)
+		// named before the input is replaced by the serialized request, so a
+		// diagnostic does not carry the whole request
+		target := fuzzTargetLabel(input)
 		input.MetaInput.Input = baseRequest.String()
 		// execute with one value first to checks its applicability
-		err = request.executeAllFuzzingRules(input, previous, baseRequest, callback)
+		err = request.executeAllFuzzingRules(input, target, previous, baseRequest, callback)
 		if err != nil {
 			// in case of any error, return it
+			if errors.Is(err, errNoRuleApplicable) {
+				// the rule-level notice already said the template sent nothing
+				return nil
+			}
 			if fuzz.IsErrRuleNotApplicable(err) {
 				// log and fail silently
 				gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
@@ -80,7 +84,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 			if errors.Is(err, ErrMissingVars) || errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 				return err
 			}
-			gologger.Verbose().Msgf("[%s] fuzz: payload request execution failed: %s\n", request.options.TemplateID, err)
+			request.reportFuzzFailure(target, err)
 		}
 		return nil
 	}
@@ -106,9 +110,12 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 	request.addHeadersToRequest(baseRequest)
 
 	// execute with one value first to checks its applicability
-	err = request.executeAllFuzzingRules(inputx, previous, baseRequest, callback)
+	err = request.executeAllFuzzingRules(inputx, fuzzTargetLabel(inputx), previous, baseRequest, callback)
 	if err != nil {
 		// in case of any error, return it
+		if errors.Is(err, errNoRuleApplicable) {
+			return nil
+		}
 		if fuzz.IsErrRuleNotApplicable(err) {
 			// log and fail silently
 			gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
@@ -118,7 +125,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		if errors.Is(err, ErrMissingVars) || errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			return err
 		}
-		gologger.Verbose().Msgf("[%s] fuzz: payload request execution failed: %s\n", request.options.TemplateID, err)
+		request.reportFuzzFailure(fuzzTargetLabel(inputx), err)
 	}
 	return nil
 }
@@ -129,8 +136,14 @@ func (request *Request) addHeadersToRequest(baseRequest *retryablehttp.Request) 
 	}
 }
 
+// errNoRuleApplicable is returned when no rule of the request could apply to the
+// target. It is a separate error from a rule that failed, so the callers do not
+// report it as an execution failure after the rule-level notice already said the
+// template sent nothing.
+var errNoRuleApplicable = errors.New("no rule was applicable for this request")
+
 // executeAllFuzzingRules executes all fuzzing rules defined in template for a given base request
-func (request *Request) executeAllFuzzingRules(input *contextargs.Context, values map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
+func (request *Request) executeAllFuzzingRules(input *contextargs.Context, target string, values map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
 	applicable := false
 	values = generators.MergeMaps(request.filterDataMap(input), values)
 	for _, rule := range request.Fuzzing {
@@ -190,7 +203,13 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 	}
 
 	if !applicable {
-		return fmt.Errorf("no rule was applicable for this request: %v", input.MetaInput.Input)
+		// The template sent nothing for this target, and the run used to report
+		// that as "No results found" like any other scan: the only trace was a
+		// verbose line per rule. One line per template says it at the default
+		// verbosity; the rest stay verbose so a scan of many targets stays
+		// readable.
+		request.reportNoRequest(target, "no fuzzing rule matched")
+		return fmt.Errorf("%w: %v", errNoRuleApplicable, input.MetaInput.Input)
 	}
 
 	return nil
@@ -351,4 +370,61 @@ func (request *Request) filterDataMap(input *contextargs.Context) map[string]int
 		m["method"] = http.MethodGet
 	}
 	return m
+}
+
+// fuzzLogger is the logger the execution was configured with, so an SDK caller's
+// writer and level apply to the fuzzing diagnostics.
+func (request *Request) fuzzLogger() *gologger.Logger {
+	if request.options != nil && request.options.Logger != nil {
+		return request.options.Logger
+	}
+	return gologger.DefaultLogger
+}
+
+// fuzzTargetLabel names a target in a fuzzing diagnostic. The URL is preferred
+// because the full-request path replaces the input with its serialized request
+// before the rules run, and a diagnostic should not carry a whole request.
+func fuzzTargetLabel(input *contextargs.Context) string {
+	if urlx, err := input.MetaInput.URL(); err == nil && urlx != nil {
+		return urlx.String()
+	}
+	if input.MetaInput.Input != "" {
+		return input.MetaInput.Input
+	}
+	return "the target"
+}
+
+// reportNoRequest says that no request was sent for a target, once per template:
+// the first target is reported at info level, which shows at the default
+// verbosity and drops under -silent, and later ones only with -v so a scan of
+// many targets stays readable. A report shared by the template's blocks comes
+// from compile time; a request built directly keeps a local one, so concurrent
+// targets never race to publish it and the line may repeat for that request.
+func (request *Request) reportNoRequest(target, reason string) {
+	report := request.fuzzNoMatch
+	if report == nil {
+		report = &FuzzNoMatchReport{}
+	}
+	logger := request.fuzzLogger()
+	if !report.reported.Swap(true) {
+		logger.Info().Msgf("[%s] fuzz: %s %s, so no request was sent for it; further targets of this template report this only with -v\n", request.options.TemplateID, reason, target)
+		return
+	}
+	logger.Verbose().Msgf("[%s] fuzz: %s %s\n", request.options.TemplateID, reason, target)
+}
+
+// reportFuzzFailure says once per template that a rule could not run for a
+// target. The failure was logged only with -v, so a DAST template that fails on
+// every target looked like a template that found nothing.
+func (request *Request) reportFuzzFailure(target string, err error) {
+	report := request.fuzzNoMatch
+	if report == nil {
+		report = &FuzzNoMatchReport{}
+	}
+	logger := request.fuzzLogger()
+	if !report.reportedFailure.Swap(true) {
+		logger.Info().Msgf("[%s] fuzz: the rules could not run for %s: %s; further targets of this template report this only with -v\n", request.options.TemplateID, target, err)
+		return
+	}
+	logger.Verbose().Msgf("[%s] fuzz: the rules could not run for %s: %s\n", request.options.TemplateID, target, err)
 }
