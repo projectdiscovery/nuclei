@@ -22,6 +22,21 @@ var (
 	reservedPorts = []string{"80", "443", "8080", "8443", "8081", "53"}
 )
 
+// InteractionOwner names the resume entry that owns an execution's interaction
+// traffic: the key the progress is saved under and the position of the target
+// the execution runs. An interaction result arrives after the execution that
+// registered it returned, and this is what lets the scan reopen exactly that
+// target instead of the whole template or the whole scan.
+type InteractionOwner struct {
+	// ResumeKey is the key the progress of this execution is saved under, which
+	// is the template ID for a template spray and the host-spray key for one
+	// target running every template.
+	ResumeKey string
+	// Index is the position of the target in the input list the progress is
+	// saved against.
+	Index uint32
+}
+
 // Context implements a shared context struct to share information across multiple templates within a workflow
 type Context struct {
 	ctx context.Context
@@ -34,6 +49,11 @@ type Context struct {
 	// activeJar overrides CookieJar when an execution needs a custom http.CookieJar
 	// (e.g. an isolated copy-on-write jar over CookieJar).
 	activeJar http.CookieJar
+
+	// InteractionOwner is set by the scan for an execution whose interactions
+	// have to be traced back to the target they ran for, and is copied to the
+	// contexts of the templates a workflow runs.
+	InteractionOwner *InteractionOwner
 
 	// Args is a workflow shared key-value store
 	args              *mapsutil.SyncLockMap[string, interface{}]
@@ -337,6 +357,7 @@ func (ctx *Context) Clone() *Context {
 		templateVariables: ctx.templateVariables.Clone(),
 		CookieJar:         ctx.CookieJar,
 		activeJar:         ctx.activeJar,
+		InteractionOwner:  ctx.InteractionOwner,
 	}
 	return newCtx
 }

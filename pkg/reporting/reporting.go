@@ -61,6 +61,17 @@ type Exporter interface {
 	Export(event *output.ResultEvent) error
 }
 
+// ExporterError marks a failure of an exporter's Export. A tracker or dedupe
+// failure is only a warning, while an exporter refusal lost the report, so
+// callers can tell an exporter failure apart through errors.As.
+type ExporterError struct {
+	Err error
+}
+
+func (e *ExporterError) Error() string { return e.Err.Error() }
+
+func (e *ExporterError) Unwrap() error { return e.Err }
+
 // ReportingClient is a client for nuclei issue tracking module
 type ReportingClient struct {
 	trackers  []Tracker
@@ -405,7 +416,7 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 		}
 		for _, exporter := range c.exporters {
 			if exportErr := exporter.Export(event); exportErr != nil {
-				err = multierr.Append(err, exportErr)
+				err = multierr.Append(err, &ExporterError{Err: exportErr})
 			}
 		}
 	}

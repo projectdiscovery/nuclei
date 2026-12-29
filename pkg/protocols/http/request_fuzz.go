@@ -227,6 +227,8 @@ func (request *Request) executeGeneratedFuzzingRequest(gr fuzz.GeneratedRequest,
 		if hasInteractMarkers && hasInteractMatchers && request.options.Interactsh != nil {
 			requestData := &interactsh.RequestData{
 				MakeResultFunc: request.MakeResultEvent,
+				Input:          input.MetaInput.Input,
+				Owner:          input.InteractionOwner,
 				Event:          event,
 				Operators:      request.CompiledOperators,
 				MatchFunc:      request.Match,

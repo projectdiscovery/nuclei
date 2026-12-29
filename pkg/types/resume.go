@@ -49,6 +49,19 @@ type ResumeInfo struct {
 	SkipUnder uint32              `json:"-"`
 	Repeat    map[uint32]struct{} `json:"-"`
 	DoAbove   uint32              `json:"-"`
+	// InputsDone is set when the scan went through every input of this entry
+	// but a result was lost on the targets left in flight. Every other target is
+	// done then, so a resume runs only the ones in flight.
+	InputsDone bool `json:"inputsDone,omitempty"`
+
+	// reopened is set once a target of this entry had to be run again because
+	// the result it produced never reached a sink. The completion the entry
+	// earns afterwards must not hide that target: a completed entry makes every
+	// resume skip it.
+	reopened bool
+	// reopenedTargets are the indexes ReopenTarget put back in flight. A worker
+	// that returns normally afterwards must not take them out again.
+	reopenedTargets map[uint32]struct{}
 }
 
 func (resumeInfo *ResumeInfo) IsCompleted() bool {
@@ -69,12 +82,79 @@ func (resumeInfo *ResumeInfo) GetDoAbove() uint32 {
 	return resumeInfo.DoAbove
 }
 
+// GetInputsDone reports whether every target of the entry outside the ones in
+// flight is done.
+func (resumeInfo *ResumeInfo) GetInputsDone() bool {
+	resumeInfo.RLock()
+	defer resumeInfo.RUnlock()
+	return resumeInfo.InputsDone
+}
+
+// MarkInputsDone records that the scan went through every input of the entry
+// while some targets stay in flight because their result was lost.
+func (resumeInfo *ResumeInfo) MarkInputsDone() {
+	resumeInfo.Lock()
+	defer resumeInfo.Unlock()
+	resumeInfo.InputsDone = true
+}
+
+// FinishTarget takes index out of flight unless ReopenTarget put it back while
+// the target was still running.
+func (resumeInfo *ResumeInfo) FinishTarget(index uint32) {
+	resumeInfo.Lock()
+	defer resumeInfo.Unlock()
+	if _, reopened := resumeInfo.reopenedTargets[index]; reopened {
+		return
+	}
+	delete(resumeInfo.InFlight, index)
+}
+
 func (resumeInfo *ResumeInfo) InitInFlight() {
 	resumeInfo.Lock()
 	defer resumeInfo.Unlock()
 	if resumeInfo.InFlight == nil {
 		resumeInfo.InFlight = make(map[uint32]struct{})
 	}
+}
+
+// MarkCompleted marks the entry complete unless a lost interaction result
+// reopened one of its targets. It is what a spray loop calls when it finished
+// its inputs, which can happen while a result that was already refused is still
+// being reported, so the decision is taken under the entry's own lock.
+func (resumeInfo *ResumeInfo) MarkCompleted() {
+	resumeInfo.Lock()
+	defer resumeInfo.Unlock()
+
+	if resumeInfo.reopened {
+		// every input was taken, only the reopened targets are unfinished
+		resumeInfo.InputsDone = true
+		return
+	}
+	resumeInfo.Completed = true
+}
+
+// ReopenTarget puts index back in flight and clears the completion of the entry,
+// so the next resume runs that target again instead of skipping it. The
+// completion is refused from now on: an entry that lost a result is never saved
+// as done, however far the scan got.
+func (resumeInfo *ResumeInfo) ReopenTarget(index uint32) {
+	resumeInfo.Lock()
+	defer resumeInfo.Unlock()
+
+	// an entry that was already complete went through every input
+	if resumeInfo.Completed {
+		resumeInfo.InputsDone = true
+	}
+	resumeInfo.Completed = false
+	resumeInfo.reopened = true
+	if resumeInfo.InFlight == nil {
+		resumeInfo.InFlight = make(map[uint32]struct{})
+	}
+	resumeInfo.InFlight[index] = struct{}{}
+	if resumeInfo.reopenedTargets == nil {
+		resumeInfo.reopenedTargets = make(map[uint32]struct{})
+	}
+	resumeInfo.reopenedTargets[index] = struct{}{}
 }
 
 func (resumeInfo *ResumeInfo) IsInFlight(index uint32) bool {
@@ -99,11 +179,12 @@ func (resumeInfo *ResumeInfo) Clone() *ResumeInfo {
 	}
 
 	return &ResumeInfo{
-		Completed: resumeInfo.Completed,
-		InFlight:  inFlight,
-		SkipUnder: resumeInfo.SkipUnder,
-		Repeat:    repeat,
-		DoAbove:   resumeInfo.DoAbove,
+		Completed:  resumeInfo.Completed,
+		InFlight:   inFlight,
+		SkipUnder:  resumeInfo.SkipUnder,
+		Repeat:     repeat,
+		DoAbove:    resumeInfo.DoAbove,
+		InputsDone: resumeInfo.InputsDone,
 	}
 }
 

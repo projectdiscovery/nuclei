@@ -45,6 +45,30 @@ import (
 // due to honeypot detection.
 var ErrHoneypotSuppressed = stderrors.New("honeypot suppressed result")
 
+// ResultNotPersistedError reports a result the scan produced that did not reach
+// its sinks. It is a type and not a message so the code that owns a target's
+// progress can tell it from a template that failed on the target: the first says
+// the finding exists and was not written, the second says there is nothing to
+// write.
+type ResultNotPersistedError struct {
+	Err error
+}
+
+func (e *ResultNotPersistedError) Error() string {
+	return "result was not persisted: " + e.Err.Error()
+}
+
+// Unwrap returns the sink failure, so a caller can inspect the reason.
+func (e *ResultNotPersistedError) Unwrap() error { return e.Err }
+
+// IsResultNotPersisted reports whether err says that a result the scan produced
+// was not persisted. It looks through wrapped and joined errors, which is how the
+// failure travels from a writer to the target that owns the result.
+func IsResultNotPersisted(err error) bool {
+	var notPersisted *ResultNotPersistedError
+	return stderrors.As(err, &notPersisted)
+}
+
 // Writer is an interface which writes output to somewhere for nuclei events.
 type Writer interface {
 	// Close closes the output writer interface

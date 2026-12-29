@@ -181,7 +181,7 @@ func TestHostSprayKeepsTemplateConcurrencyPerHost(t *testing.T) {
 		wg.Add(1)
 		go func(target *contextargs.MetaInput) {
 			defer wg.Done()
-			engine.executeTemplatesOnTarget(ctx, []*templates.Template{template}, target, &results)
+			engine.executeTemplatesOnTarget(ctx, []*templates.Template{template}, target, 0, &results)
 		}(target)
 	}
 	arrivals := 0

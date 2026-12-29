@@ -51,7 +51,7 @@ func Test_executeTemplateOnInput_CallbackPath(t *testing.T) {
 	tpl := &templates.Template{}
 	tpl.Executer = &fakeExecuter{withResults: true}
 
-	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "x"})
+	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "x"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -68,7 +68,7 @@ func Test_executeTemplateOnInput_ExecutePath(t *testing.T) {
 	tpl := &templates.Template{}
 	tpl.Executer = &fakeExecuter{withResults: false}
 
-	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "x"})
+	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "x"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -92,7 +92,7 @@ func Test_executeTemplateOnInput_CallbackErrorPropagates(t *testing.T) {
 	tpl := &templates.Template{}
 	tpl.Executer = &fakeExecuterErr{}
 
-	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "x"})
+	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "x"}, nil)
 	if err == nil {
 		t.Fatalf("expected error to propagate")
 	}
@@ -111,7 +111,7 @@ func TestExecuteTemplateOnInputReportsLifecycle(t *testing.T) {
 	tpl := &templates.Template{ID: "template-id", Path: "http/example.yaml"}
 	tpl.Executer = &fakeExecuter{withResults: false}
 
-	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com"})
+	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestExecuteTemplateOnInputReportsCancellationOnFinish(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _ = e.executeTemplateOnInput(ctx, tpl, &contextargs.MetaInput{Input: "target"})
+	_, _ = e.executeTemplateOnInput(ctx, tpl, &contextargs.MetaInput{Input: "target"}, nil)
 	if finished.ContextErr != context.Canceled {
 		t.Fatalf("got finish context error %v, want context canceled", finished.ContextErr)
 	}
@@ -181,11 +181,11 @@ func TestOriginScopedRetriesAfterFailure(t *testing.T) {
 	tpl := originScopedTemplate("{{RootURL}}/health")
 	tpl.Executer = exec
 
-	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"})
+	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"}, nil)
 	if err == nil {
 		t.Fatal("expected the first attempt to fail")
 	}
-	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"})
+	ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"}, nil)
 	if err != nil || !ok {
 		t.Fatalf("later target should retry the origin, ok=%v err=%v", ok, err)
 	}
@@ -200,10 +200,10 @@ func TestOriginScopedSkipsAfterSuccess(t *testing.T) {
 	tpl := originScopedTemplate("{{RootURL}}/health")
 	tpl.Executer = exec
 
-	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"}); err != nil {
+	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b?q=1"}); err != nil {
+	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b?q=1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if exec.calls != 1 {
@@ -221,7 +221,7 @@ func TestOriginScopedKeepsEachCustomIP(t *testing.T) {
 		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{
 			Input:    "https://example.com/a",
 			CustomIP: ip,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +238,7 @@ func TestBaseURLTemplateIsNotOriginScoped(t *testing.T) {
 	tpl.Executer = exec
 
 	for _, raw := range []string{"https://example.com/a", "https://example.com/b"} {
-		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}); err != nil {
+		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -257,13 +257,13 @@ func TestOriginScopedWaiterRetriesAfterFailedAttempt(t *testing.T) {
 
 	firstDone := make(chan error, 1)
 	go func() {
-		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"})
+		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"}, nil)
 		firstDone <- err
 	}()
 	<-started
 	secondDone := make(chan error, 1)
 	go func() {
-		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"})
+		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"}, nil)
 		secondDone <- err
 	}()
 	select {
@@ -299,11 +299,11 @@ func TestOriginScopedKeepsDistinctOriginsAndTemplates(t *testing.T) {
 		{Input: "https://example.com:8443/a"},
 	}
 	for _, value := range inputs {
-		if _, err := e.executeTemplateOnInput(context.Background(), first, value); err != nil {
+		if _, err := e.executeTemplateOnInput(context.Background(), first, value, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.executeTemplateOnInput(context.Background(), second, inputs[0]); err != nil {
+	if _, err := e.executeTemplateOnInput(context.Background(), second, inputs[0], nil); err != nil {
 		t.Fatal(err)
 	}
 	if exec.calls != 5 {
@@ -318,7 +318,7 @@ func TestOriginScopedFoldsDefaultPort(t *testing.T) {
 	tpl.Executer = exec
 
 	for _, raw := range []string{"https://example.com/a", "https://example.com:443/b"} {
-		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}); err != nil {
+		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -337,7 +337,7 @@ func TestOriginScopedSameCustomIPSkips(t *testing.T) {
 		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{
 			Input:    "https://example.com/a",
 			CustomIP: "203.0.113.1",
-		})
+		}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -354,7 +354,7 @@ func TestOriginScopedMissStillCounts(t *testing.T) {
 	tpl.Executer = exec
 
 	for _, raw := range []string{"https://example.com/a", "https://example.com/b"} {
-		ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw})
+		ok, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}, nil)
 		if err != nil || ok {
 			t.Fatalf("non-match ok=%v err=%v", ok, err)
 		}
@@ -371,10 +371,10 @@ func TestOriginScopedCallbackErrorRetries(t *testing.T) {
 	tpl := originScopedTemplate("{{RootURL}}/health")
 	tpl.Executer = exec
 
-	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"}); err == nil {
+	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/a"}, nil); err == nil {
 		t.Fatal("expected the callback path to fail")
 	}
-	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"}); err != nil {
+	if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "https://example.com/b"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if exec.calls != 2 {
@@ -389,12 +389,12 @@ func TestOriginScopedLeavesValuesWithoutAHost(t *testing.T) {
 	tpl.Executer = exec
 
 	for range 2 {
-		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "not a url"}); err != nil {
+		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "not a url"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, raw := range []string{"example.com", "other.test", "example.com"} {
-		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}); err != nil {
+		if _, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: raw}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -751,7 +751,7 @@ func TestExecuteTemplatesOnTargetUnblocksCancelledAcquire(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.executeTemplatesOnTarget(ctx, []*templates.Template{{Executer: gate}, {Executer: &gateExecuter{started: make(chan struct{})}}}, &contextargs.MetaInput{Input: "a"}, &matched)
+		e.executeTemplatesOnTarget(ctx, []*templates.Template{{Executer: gate}, {Executer: &gateExecuter{started: make(chan struct{})}}}, &contextargs.MetaInput{Input: "a"}, 0, &matched)
 	}()
 
 	select {

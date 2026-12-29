@@ -459,6 +459,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		event.UsesInteractsh = true
 		request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
+			Input:          input.MetaInput.Input,
+			Owner:          input.InteractionOwner,
 			Event:          event,
 			Operators:      request.CompiledOperators,
 			MatchFunc:      request.Match,
@@ -527,6 +529,8 @@ func (request *Request) registerInteractshWithoutResponse(input *contextargs.Con
 	event.UsesInteractsh = true
 	request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
 		MakeResultFunc: request.MakeResultEvent,
+		Input:          input.MetaInput.Input,
+		Owner:          input.InteractionOwner,
 		Event:          event,
 		Operators:      request.CompiledOperators,
 		MatchFunc:      request.Match,

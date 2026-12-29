@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,24 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
+
+// ownerRecorder keeps what each registration names, and registers it on the
+// client it wraps.
+type ownerRecorder struct {
+	interactsh.IClient
+
+	mu     sync.Mutex
+	inputs []string
+	owners []*contextargs.InteractionOwner
+}
+
+func (r *ownerRecorder) RequestEvent(urls []string, data *interactsh.RequestData) {
+	r.mu.Lock()
+	r.inputs = append(r.inputs, data.Input)
+	r.owners = append(r.owners, data.Owner)
+	r.mu.Unlock()
+	r.IClient.RequestEvent(urls, data)
+}
 
 // A request cancelled after it sent an interaction url is registered so a late
 // callback still matches. The result that callback writes names the template
@@ -76,7 +95,8 @@ func TestCancelledInteractshRequestReportsTheTemplate(t *testing.T) {
 	client, err := interactsh.New(clientOptions)
 	require.NoError(t, err)
 	t.Cleanup(func() { client.Close() })
-	executerOpts.Interactsh = client
+	recorder := &ownerRecorder{IClient: client}
+	executerOpts.Interactsh = recorder
 
 	request := &Request{
 		ID:      t.Name(),
@@ -95,8 +115,11 @@ func TestCancelledInteractshRequestReportsTheTemplate(t *testing.T) {
 	defer cancel()
 	address := listener.Addr().String()
 	done := make(chan error, 1)
+	owner := &contextargs.InteractionOwner{ResumeKey: "cancelled-oob", Index: 2}
 	go func() {
-		done <- request.ExecuteWithResults(contextargs.NewWithInput(ctx, address), nil, nil, func(*output.InternalWrappedEvent) {})
+		input := contextargs.NewWithInput(ctx, address)
+		input.InteractionOwner = owner
+		done <- request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
 	}()
 
 	var url string
@@ -112,6 +135,10 @@ func TestCancelledInteractshRequestReportsTheTemplate(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("the request did not end with the scan")
 	}
+	recorder.mu.Lock()
+	require.Equal(t, []string{address}, recorder.inputs, "the cancelled request was registered without its input")
+	require.Equal(t, []*contextargs.InteractionOwner{owner}, recorder.owners, "the cancelled request was registered without its owner")
+	recorder.mu.Unlock()
 
 	label := strings.TrimSuffix(url, ".oob.example")
 	line, err := json.Marshal(interactshTypes.Interaction{

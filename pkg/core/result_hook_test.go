@@ -67,7 +67,7 @@ func TestResultHookKeepsOriginScopedTemplatesOncePerOrigin(t *testing.T) {
 	e.SetResultHook(func(input *contextargs.MetaInput, _ []*output.ResultEvent) { seen = append(seen, input.Input) })
 
 	for _, target := range []string{"https://example.com/a", "https://example.com/b"} {
-		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: target})
+		_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: target}, nil)
 		require.NoError(t, err)
 	}
 	require.Equal(t, 1, exec.calls, "the hook does not repeat the origin's requests")
@@ -81,7 +81,7 @@ func TestResultHookSeesResultsOnTheCallbackPath(t *testing.T) {
 	e.SetResultHook(func(_ *contextargs.MetaInput, results []*output.ResultEvent) { seen = append(seen, results...) })
 	tpl := &templates.Template{ID: "nginx-detect", Executer: resultsExecuter{}}
 
-	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "a"})
+	_, err := e.executeTemplateOnInput(context.Background(), tpl, &contextargs.MetaInput{Input: "a"}, nil)
 	require.NoError(t, err)
 	require.Len(t, seen, 1)
 }

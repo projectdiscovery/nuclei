@@ -120,7 +120,7 @@ func TestCancelledClaimDoesNotSettleTheOrigin(t *testing.T) {
 
 	// the claim is free, so it is granted, and the guard in executeTemplateOnInput
 	// is what stops the run
-	if _, err := engine.executeTemplateOnInput(ctx, template, input); err != nil {
+	if _, err := engine.executeTemplateOnInput(ctx, template, input, nil); err != nil {
 		t.Fatalf("unexpected error: %s", err)
 	}
 	if got := executer.attempts.Load(); got != 0 {
@@ -137,7 +137,7 @@ func TestCancelledClaimDoesNotSettleTheOrigin(t *testing.T) {
 	}
 
 	// the same engine, a live run of the same origin: the template has to run
-	if _, err := engine.executeTemplateOnInput(context.Background(), template, input); err != nil {
+	if _, err := engine.executeTemplateOnInput(context.Background(), template, input, nil); err != nil {
 		t.Fatalf("unexpected error on the live run: %s", err)
 	}
 	if got := executer.attempts.Load(); got != 1 {
@@ -175,10 +175,10 @@ func TestCancelledRunDoesNotSettleTheOrigin(t *testing.T) {
 	engine, template := originScopedEngine(t, executer, 1)
 	input := &contextargs.MetaInput{Input: "https://example.com/a"}
 
-	if _, err := engine.executeTemplateOnInput(ctx, template, input); err != nil {
+	if _, err := engine.executeTemplateOnInput(ctx, template, input, nil); err != nil {
 		t.Fatalf("unexpected error: %s", err)
 	}
-	if _, err := engine.executeTemplateOnInput(context.Background(), template, input); err != nil {
+	if _, err := engine.executeTemplateOnInput(context.Background(), template, input, nil); err != nil {
 		t.Fatalf("unexpected error on the live run: %s", err)
 	}
 	if got := executer.attempts.Load(); got != 2 {

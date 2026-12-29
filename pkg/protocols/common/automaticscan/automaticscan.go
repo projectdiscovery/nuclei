@@ -305,7 +305,7 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 					_ = counter.Add(1)
 
 					// TBD: should we show or hide tech detection results? what about matcher-status flag?
-					_ = writer.WriteResult(event, s.opts.Output, s.opts.Progress, s.opts.IssuesClient)
+					_, _ = writer.WriteResult(event, s.opts.Output, s.opts.Progress, s.opts.IssuesClient)
 				}
 			}
 

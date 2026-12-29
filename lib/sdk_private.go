@@ -406,6 +406,11 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 
 	e.engine = core.New(e.opts)
 	e.engine.SetExecuterOptions(e.executerOpts)
+	// as the runner does: a lost interaction result reopens its target, so a
+	// scan saved with WithResumeFile runs it again
+	if e.interactshClient != nil {
+		e.interactshClient.SetResultNotPersistedHook(e.engine.InteractionResultNotPersisted)
+	}
 
 	httpxOptions := httpx.DefaultOptions
 	httpxOptions.Timeout = 5 * time.Second
