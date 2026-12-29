@@ -220,6 +220,15 @@ func (cc *ConnectionConfiguration) GetCookieJar() *cookiejar.Jar {
 	return cc.cookiejar
 }
 
+// GetIsolatedCookieJar returns the explicit http.CookieJar configured on this
+// connection configuration, if any.
+func (cc *ConnectionConfiguration) GetIsolatedCookieJar() http.CookieJar {
+	cc.mu.RLock()
+	defer cc.mu.RUnlock()
+
+	return cc.jarOverride
+}
+
 // GetActiveCookieJar returns the explicit http.CookieJar configured on this
 // connection configuration, preferring jarOverride over cookiejar.
 func (cc *ConnectionConfiguration) GetActiveCookieJar() http.CookieJar {
@@ -273,12 +282,15 @@ func (c *Configuration) Clone() *Configuration {
 			DisableKeepAlive: c.Connection.DisableKeepAlive,
 			CustomMaxTimeout: c.Connection.CustomMaxTimeout,
 		}
-		if c.Connection.GetCookieJar() != nil {
-			cookiejar := *c.Connection.GetCookieJar()
-			cloneConnection.SetCookieJar(&cookiejar)
+		// The jar is shared with the clone rather than copied: a cookiejar.Jar
+		// keeps its entries behind a mutex of its own, and a value copy would
+		// give the clone a second mutex over the same map, so the original and
+		// the clone would write that map without excluding each other.
+		if jar := c.Connection.GetCookieJar(); jar != nil {
+			cloneConnection.SetCookieJar(jar)
 		}
-		if c.Connection.jarOverride != nil {
-			cloneConnection.SetIsolatedCookieJar(c.Connection.jarOverride)
+		if override := c.Connection.GetIsolatedCookieJar(); override != nil {
+			cloneConnection.SetIsolatedCookieJar(override)
 		}
 		clone.Connection = cloneConnection
 	}
