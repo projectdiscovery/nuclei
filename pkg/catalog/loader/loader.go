@@ -964,7 +964,15 @@ func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template 
 	includedWorkflows, errs := store.config.Catalog.GetTemplatesPath(workflowsList)
 	store.logErroredTemplates(errs)
 
+	// A workflow reached by more than one path, such as its own name and a
+	// symlink to it, must be loaded once: its steps would otherwise run once
+	// per path for every target. Templates are already kept one per ID.
+	sort.SliceStable(includedWorkflows, func(i, j int) bool {
+		return comparePaths(includedWorkflows[i], includedWorkflows[j]) < 0
+	})
+
 	loadedWorkflows := make([]*templates.Template, 0, len(includedWorkflows))
+	loadedWorkflowIDs := make(map[string]struct{}, len(includedWorkflows))
 	for _, workflowPath := range includedWorkflows {
 		loaded, err := store.config.ExecutorOptions.Parser.LoadWorkflow(workflowPath, store.config.Catalog)
 		if err != nil {
@@ -976,6 +984,11 @@ func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template 
 			if err != nil {
 				store.logger.Warning().Msgf("Could not parse workflow %s: %s\n", workflowPath, err)
 			} else if parsed != nil {
+				if _, seen := loadedWorkflowIDs[parsed.ID]; seen {
+					store.logger.Warning().Msgf("Skipping %s: workflow %s was already loaded from another path\n", workflowPath, parsed.ID)
+					continue
+				}
+				loadedWorkflowIDs[parsed.ID] = struct{}{}
 				loadedWorkflows = append(loadedWorkflows, parsed)
 			}
 		}
