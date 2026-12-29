@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/input"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -291,4 +292,28 @@ func TestInitializeTemplatesHTTPInputUsesResolvers(t *testing.T) {
 	require.True(t, ok, "the probe should resolve the target through the -r resolver")
 	require.Equal(t, "http://"+target, string(probed))
 	require.Positive(t, queries.Load())
+}
+
+// In feed mode, interaction URLs are built under -interactsh-domain with a new
+// nonce each run, so the project file has to strip that domain too, or a rerun
+// with the same -project never finds the cached request.
+func TestProjectFileStripsTheFeedDomain(t *testing.T) {
+	options := &types.Options{
+		InteractshCorrelationID: "c0ffee00c0ffee00c0ff",
+		InteractshDomain:        "OOB.example.",
+		InteractshFeed:          "feed.jsonl",
+	}
+	pf, err := projectfile.New(&projectfile.Options{Path: t.TempDir(), Cleanup: true, InteractshURL: projectInteractshDomains(options)})
+	require.NoError(t, err)
+	defer pf.Close()
+
+	first := []byte("GET / HTTP/1.1\r\nHost: c0ffee00c0ffee00c0ffaaaaaaaaaaaaa.oob.example\r\n\r\n")
+	rerun := []byte("GET / HTTP/1.1\r\nHost: c0ffee00c0ffee00c0ffbbbbbbbbbbbbb.oob.example\r\n\r\n")
+	require.NoError(t, pf.Set(first, &http.Response{StatusCode: http.StatusOK, Header: http.Header{}}, []byte("ok")))
+
+	resp, err := pf.Get(rerun)
+	require.NoError(t, err, "the rerun's request should hit the cached one")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	require.Equal(t, "https://my-oob.example.net", projectInteractshDomains(&types.Options{InteractshURL: "https://my-oob.example.net"}))
 }

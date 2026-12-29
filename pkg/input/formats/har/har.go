@@ -129,6 +129,11 @@ func rawRequestOf(e entry) string {
 		headers = withContentType(headers, contentType)
 	}
 	headers = withCookieHeader(headers, e.Request.Cookies)
+	// The body written here can differ from the captured one: a form recorded as
+	// params is rebuilt from them, and escaped differently. The declared length
+	// is the one of this body, so nothing is cut and no trailing newline is
+	// trimmed off it.
+	headers = withDeclaredLength(headers, body)
 	writeHeaders(&b, headers)
 	b.WriteString(body)
 	return b.String()
@@ -186,6 +191,32 @@ func postBody(e entry) (string, string) {
 		override = "application/x-www-form-urlencoded"
 	}
 	return strings.Join(values, "&"), override
+}
+
+// withDeclaredLength returns headers that declare the length of the body this
+// parser writes. The captured Content-Length and Transfer-Encoding describe the
+// body the browser sent, which a rebuilt form no longer matches, so they are
+// replaced by the length of the body that is actually sent.
+func withDeclaredLength(headers []header, body string) []header {
+	out := make([]header, 0, len(headers)+1)
+	declared := false
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, "Transfer-Encoding") {
+			continue
+		}
+		if strings.EqualFold(h.Name, "Content-Length") {
+			if declared {
+				continue
+			}
+			h.Value = strconv.Itoa(len(body))
+			declared = true
+		}
+		out = append(out, h)
+	}
+	if !declared && body != "" {
+		out = append(out, header{Name: "Content-Length", Value: strconv.Itoa(len(body))})
+	}
+	return out
 }
 
 // withContentType returns headers with Content-Type set to contentType, adding

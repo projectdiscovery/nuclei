@@ -66,21 +66,26 @@ func TestParseHttpRequest(t *testing.T) {
 	}
 }
 
-func TestParseRawRequestBodyTrailingNewlines(t *testing.T) {
+func TestParseRawRequestBodyFollowsContentLength(t *testing.T) {
+	// A declared length is the body. A capture stored in a file carries the
+	// newline that ends the file after the body, and cutting to the declared
+	// length drops it; a body whose own last byte is a newline keeps it, which
+	// trimming did not. Without a declared length the trailing newlines a file
+	// format adds are still removed.
 	tests := []struct {
 		name         string
 		raw          string
 		expectedBody string
 	}{
 		{
-			name:         "single lf body",
+			name:         "single lf body is the declared byte",
 			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1\r\n\r\n\n",
-			expectedBody: "",
+			expectedBody: "\n",
 		},
 		{
-			name:         "crlf body",
+			name:         "crlf body is the declared bytes",
 			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2\r\n\r\n\r\n",
-			expectedBody: "",
+			expectedBody: "\r\n",
 		},
 		{
 			name:         "empty body",
@@ -88,9 +93,44 @@ func TestParseRawRequestBodyTrailingNewlines(t *testing.T) {
 			expectedBody: "",
 		},
 		{
-			name:         "body ending in lf",
+			name:         "body ending in lf keeps the lf",
 			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2\r\n\r\nA\n",
-			expectedBody: "A",
+			expectedBody: "A\n",
+		},
+		{
+			name:         "newline the file adds after the body is dropped",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a capture shorter than it declares is kept as it arrived",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9\r\n\r\nhello\n",
+			expectedBody: "hello\n",
+		},
+		{
+			name:         "no declared length trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a declared length that is not a number trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: none\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a body edited past a stale declared length is kept whole",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 12\r\n\r\n{\"name\":\"alice-longer\"}\n",
+			expectedBody: "{\"name\":\"alice-longer\"}",
+		},
+		{
+			name:         "a signed declared length trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: +1\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a negative zero declared length trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: -0\r\n\r\nhello\n",
+			expectedBody: "hello",
 		},
 	}
 
@@ -121,11 +161,6 @@ func TestParseRawRequestBodyTrailingNewlines(t *testing.T) {
 	}
 }
 
-// Headers used to be parsed positionally: the second line was always taken as
-// the Host line and dropped from the header map, and values were read by
-// skipping a single byte after the colon. Any request-shaped input (burp, jsonl,
-// yaml, openapi) hitting one of these shapes either lost a header silently,
-// truncated a value, or crashed the whole scan.
 func TestParseRawRequestHeaderParsing(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -213,11 +248,12 @@ func TestParseRawRequestHeaderParsing(t *testing.T) {
 // parser used to append to the authority as if it were a path.
 func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 	tests := []struct {
-		name string
-		raw  string
-		url  string
-		host string
-		path string
+		name    string
+		raw     string
+		url     string
+		host    string
+		path    string
+		rawPath string
 	}{
 		{
 			name: "absolute target",
@@ -248,19 +284,80 @@ func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 			raw:  "GET /p HTTP/1.1\r\nHost: example.com\r\n\r\n",
 			url:  "example.com/p",
 		},
+		{
+			name:    "origin form keeps encoded slash and double encoding",
+			raw:     "GET /a%2Fb/c%2520d?k=v HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/a%2Fb/c%2520d",
+		},
+		{
+			name:    "absolute target keeps encoded slash and double encoding",
+			raw:     "GET http://example.com/a%2Fb/c%2520d?k=v HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/a%2Fb/c%2520d",
+		},
+		{
+			name:    "origin form with a url in the path",
+			raw:     "GET /proxy/http://upstream.test/item HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/proxy/http://upstream.test/item",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr, err := ParseRawRequest(tt.raw)
 			require.NoError(t, err)
-			require.Equal(t, tt.url, rr.URL.String())
+			if tt.url != "" {
+				require.Equal(t, tt.url, rr.URL.String())
+			}
+			if tt.rawPath != "" {
+				require.Equal(t, tt.rawPath, rr.URL.RawPath)
+			}
 			if tt.host != "" {
 				require.Equal(t, tt.host, rr.URL.Host)
 			}
 			if tt.path != "" {
 				require.Equal(t, tt.path, rr.URL.Path)
 			}
+		})
+	}
+}
+
+// A slash in the query of an absolute target without a path is not the path.
+func TestParseRawRequestAbsoluteTargetQueryIsNotPath(t *testing.T) {
+	rr, err := ParseRawRequest("GET http://example.com?next=/login HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	require.NoError(t, err)
+	require.NotContains(t, rr.URL.RawPath, "login")
+}
+
+// The request built from a raw request sends the target path as written,
+// without escaping its percent-escapes again.
+func TestParseRawRequestBuildKeepsTargetPath(t *testing.T) {
+	tests := []struct {
+		target string
+		uri    string
+	}{
+		{target: "/a%2Fb/c%2520d/item?k=v", uri: "/a%2Fb/c%2520d/item?k=v"},
+		{target: "/a%20b/c", uri: "/a%20b/c"},
+		{target: "/plain/item?k=v", uri: "/plain/item?k=v"},
+		{target: "/bad%zz/x", uri: "/bad%25zz/x"},
+		{target: "/a%2Fb/bad%zz", uri: "/a%2Fb/bad%25zz"},
+		{target: "/a%20b/%zz/c%2520d?k=v", uri: "/a%20b/%25zz/c%2520d?k=v"},
+		{target: "/x%/a%2F", uri: "/x%25/a%2F"},
+		{target: "/café/a%2Fb?k=v", uri: "/caf%C3%A9/a%2Fb?k=v"},
+		{target: "/a%2Fb/{id}", uri: "/a%2Fb/%7Bid%7D"},
+		{target: "/a%2Fb/<x>", uri: "/a%2Fb/%3Cx%3E"},
+		{target: "http://example.com/a%2Fb/c%2520d?k=v", uri: "/a%2Fb/c%2520d?k=v"},
+		{target: "http://example.com?next=/login", uri: "/?next=/login"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			rr, err := ParseRawRequest("GET " + tt.target + " HTTP/1.1\r\nHost: example.com\r\n\r\n")
+			require.NoError(t, err)
+			req, err := rr.BuildRequest()
+			require.NoError(t, err)
+			require.Equal(t, tt.uri, req.URL.RequestURI())
+			dump, err := req.Dump()
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(string(dump), "GET "+tt.uri+" HTTP/1.1\r\n"), string(dump))
 		})
 	}
 }

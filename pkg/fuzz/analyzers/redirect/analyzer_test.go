@@ -136,3 +136,19 @@ func TestAnalyzeUsesRedirectResponseReturnedWithError(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, matched)
 }
+
+// A host name written as an absolute one carries a trailing dot, and it names
+// the same host: a target that redirects there has redirected to the canary.
+func TestRedirectsToCanaryAcceptsTheAbsoluteFormOfTheCanary(t *testing.T) {
+	const canary = "abc123.canary.example"
+	for _, location := range []string{
+		"https://" + canary + "./login",
+		"//" + canary + "./login",
+		"https://" + canary + "./",
+		"HTTPS://" + canary + "./login",
+	} {
+		require.True(t, RedirectsToCanary(location, "", canary), "a redirect to the canary's absolute name was missed: %s", location)
+	}
+	require.True(t, RedirectsToCanary("", canary+".", canary), "a final host that is the canary's absolute name was missed")
+	require.False(t, RedirectsToCanary("https://"+canary+".evil.example./", "", canary), "a different host was read as the canary")
+}

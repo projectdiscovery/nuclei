@@ -2,10 +2,16 @@ package cors
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
-	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
 	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/retryablehttp-go"
 )
 
 func TestAnalyzerRegistered(t *testing.T) {
@@ -79,4 +85,47 @@ func TestAnalyzeCORS(t *testing.T) {
 		_, vuln = AnalyzeCORS(http.Header{}, "")
 		require.False(t, vuln)
 	})
+}
+
+// A probe runs on the client the scan reuses, and a chain that runs on its own
+// deadline leaves that client without a clock. A host that never answers would
+// then hold the analyzer, and the worker behind it, for good.
+func TestAnalyzeBoundsAProbeOnASilentHost(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+
+	raw, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/?q=1", nil)
+	require.NoError(t, err)
+	query := component.NewQuery()
+	parsed, err := query.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+	client.HTTPClient.Timeout = 0 // the clock a chain on its own deadline leaves behind
+
+	done := make(chan struct{})
+	go func() {
+		_, _, _ = (&Analyzer{}).Analyze(&analyzers.Options{
+			FuzzGenerated: fuzz.GeneratedRequest{Request: raw, Component: query, Key: "q", OriginalValue: "1"},
+			HttpClient:    client,
+			ProbeTimeout:  200 * time.Millisecond,
+		})
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cors probe on a host that never answers has to end at its probe timeout")
+	}
 }

@@ -1,14 +1,17 @@
 package dslmarkers
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
-// checksWithEmptyNeedle reports whether the expression does its check with one of
-// the empty literals. Only a call that is the whole expression, under at most one
-// leading "!", checks with its arguments: there an empty needle makes the call
-// true for every response. Everywhere else the empty value is a value like any
-// other, so '{{empty}}' == "" is an intentional empty-value comparison and the
-// other terms of a compound expression still decide the match.
-func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
+// checksWithEmptyNeedleResolved reports whether the expression does its check
+// with one of the empty literals. Only a call that is the whole expression, under
+// at most one leading "!", checks with its arguments: there an empty needle makes
+// the call true for every response. Everywhere else the empty value is a value
+// like any other, so '{{empty}}' == "" is an intentional empty-value comparison
+// and the other terms of a compound expression still decide the match.
+func checksWithEmptyNeedleResolved(expression, resolved string, emptySpans []textSpan) bool {
 	if len(emptySpans) == 0 {
 		return false
 	}
@@ -24,7 +27,7 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 		return false
 	}
 
-	for _, index := range emptyLiteralArguments(expression, arguments, emptySpans) {
+	for _, index := range emptyNeedleArgumentIndexes(arguments, resolved, emptySpans) {
 		if index < len(needles) && needles[index] {
 			return true
 		}
@@ -36,36 +39,48 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 // dropEmptyNeedles removes the arguments of a variadic needle call that rendered
 // empty, so the needles that are still there decide the call, and reports whether
 // the expression is left with nothing to check. A call that still has one needle
-// left is a real check and is evaluated as written. It also returns source with
-// the same arguments removed, so its literals stay paired with the resolved ones.
-func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, string, bool) {
+// left is a real check and is evaluated as written.
+func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan, data map[string]interface{}) (string, bool) {
 	if len(emptySpans) == 0 {
-		return resolved, expression, false
+		return resolved, false
+	}
+
+	// The analysis reads both texts with the names that resolve from the data
+	// masked, so only a name nothing resolves counts as missing. The masks keep
+	// every offset, and the returned expression is built from the original text.
+	output := resolved
+	expression = maskResolvableNames(expression, data)
+	resolved = maskResolvableNames(resolved, data)
+
+	// Resolve the call's argument values before deciding whether any of them is
+	// an empty needle.
+	checksWithEmptyNeedle := func(expression string, emptySpans []textSpan) bool {
+		return checksWithEmptyNeedleResolved(expression, resolved, emptySpans)
 	}
 
 	function, open, close, ok := soleCallParens(expression)
 	if !ok || !hasVariadicNeedles(function) {
-		return resolved, expression, checksWithEmptyNeedle(expression, emptySpans)
+		return output, checksWithEmptyNeedle(expression, emptySpans)
 	}
 
 	drop := make(map[int]struct{})
-	for _, index := range emptyLiteralArguments(expression, callArguments(expression, open, close), emptySpans) {
+	for _, index := range emptyNeedleArgumentIndexes(callArguments(expression, open, close), resolved, emptySpans) {
 		if index > 0 {
 			drop[index] = struct{}{}
 		}
 	}
 	if len(drop) == 0 {
-		return resolved, expression, false
+		return output, false
 	}
 
 	_, resolvedOpen, resolvedClose, ok := soleCallParens(resolved)
 	if !ok {
-		return resolved, expression, false
+		return output, false
 	}
 
 	kept := 0
 	var builder strings.Builder
-	builder.WriteString(resolved[:resolvedOpen+1])
+	builder.WriteString(output[:resolvedOpen+1])
 	for index, argument := range callArguments(resolved, resolvedOpen, resolvedClose) {
 		if _, dropped := drop[index]; dropped {
 			continue
@@ -73,46 +88,60 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 		if kept > 0 {
 			builder.WriteString(", ")
 		}
-		builder.WriteString(strings.TrimSpace(resolved[argument.start:argument.end]))
+		builder.WriteString(strings.TrimSpace(output[argument.start:argument.end]))
 		kept++
 	}
-	builder.WriteString(resolved[resolvedClose:])
+	builder.WriteString(output[resolvedClose:])
 
 	// Every needle went: the call has nothing to check, and the answer it gives
 	// with the empty value in place is the one it keeps. Rewriting it to a call
 	// without arguments would change that answer, and a negative matcher, which
 	// is not skipped, would invert the wrong one.
 	if kept <= 1 {
-		return resolved, expression, true
+		return output, true
 	}
 
-	kept = 0
-	var source strings.Builder
-	source.WriteString(expression[:open+1])
-	for index, argument := range callArguments(expression, open, close) {
-		if _, dropped := drop[index]; dropped {
-			continue
-		}
-		if kept > 0 {
-			source.WriteString(", ")
-		}
-		source.WriteString(strings.TrimSpace(expression[argument.start:argument.end]))
-		kept++
-	}
-	source.WriteString(expression[close:])
+	return builder.String(), false
+}
 
-	return builder.String(), source.String(), false
+// needleSpec says which arguments of a dsl call are needles: the text the call
+// looks for, where an empty value makes the call true for every response.
+type needleSpec struct {
+	// at lists the argument indexes that are needles when the call takes a fixed
+	// set of them. contains(body, needle) is {1}, regex(pattern, input) is {0}.
+	at []int
+	// fromSecond says every argument after the haystack is a needle, so an empty
+	// one can be dropped and the needles that are left decide the call.
+	fromSecond bool
+}
+
+// needleTable is the one place that says where a dsl call takes its needle.
+// Every function dsl registers that takes one belongs here. A name missing from
+// it is a call whose empty needle is trusted as a real check, which is how
+// icontains and icontains_any kept matching every response after #8857 guarded
+// their contains spellings. TestNeedleTableCoversDSLRegistry walks the dsl
+// registry and fails when a needle-taking function is not listed, so a helper
+// added to dsl cannot reopen that hole.
+var needleTable = map[string]needleSpec{
+	"contains":       {at: []int{1}},
+	"icontains":      {at: []int{1}},
+	"containsall":    {fromSecond: true},
+	"containsany":    {fromSecond: true},
+	"icontainsall":   {fromSecond: true},
+	"icontainsany":   {fromSecond: true},
+	"startswith":     {fromSecond: true},
+	"endswith":       {fromSecond: true},
+	"linestartswith": {fromSecond: true},
+	"lineendswith":   {fromSecond: true},
+	"regex":          {at: []int{0}},
+	"regexall":       {at: []int{0}},
+	"regexany":       {at: []int{0}},
 }
 
 // hasVariadicNeedles reports whether the call searches with every argument
 // after the first one, each of which is a needle.
 func hasVariadicNeedles(function string) bool {
-	switch normalizeFunctionName(function) {
-	case "containsall", "containsany", "startswith", "endswith", "linestartswith", "lineendswith":
-		return true
-	}
-
-	return false
+	return needleTable[normalizeFunctionName(function)].fromSecond
 }
 
 // normalizeFunctionName removes the underscores dsl allows to be left out of
@@ -128,14 +157,16 @@ func normalizeFunctionName(function string) string {
 // regex('^$', '{{empty}}') are real checks and keep their answer.
 func needleArguments(function string, count int) []bool {
 	needles := make([]bool, count)
-	switch normalizeFunctionName(function) {
-	case "contains", "containsall", "containsany", "startswith", "endswith", "linestartswith", "lineendswith":
-		for position := 1; position < count; position++ {
-			needles[position] = true
+	spec := needleTable[normalizeFunctionName(function)]
+	for index := 0; index < count; index++ {
+		if spec.fromSecond && index > 0 {
+			needles[index] = true
+			continue
 		}
-	case "regex", "regexall", "regexany":
-		if count > 0 {
-			needles[0] = true
+		for _, position := range spec.at {
+			if position == index {
+				needles[index] = true
+			}
 		}
 	}
 
@@ -178,14 +209,26 @@ func callArguments(expression string, open, close int) []textSpan {
 	return append(arguments, textSpan{start: start, end: close})
 }
 
-// emptyLiteralArguments returns the indexes of the arguments that are exactly a
-// string literal which rendered empty, or a helper call around one that renders
-// empty. A literal that holds the empty marker next to text of its own is a value
-// like any other: '{{e}}' is an empty needle, '{{e}}' + 'admin' is not.
-func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans []textSpan) []int {
+// emptyNeedleArgumentIndexes returns the indexes of the arguments that rendered
+// empty and hold one of the empty markers. The source arguments say which
+// argument a marker belongs to; the resolved expression is the one the evaluator
+// runs, so its values are the ones the helper gets.
+func emptyNeedleArgumentIndexes(sourceArguments []textSpan, resolved string, emptySpans []textSpan) []int {
+	_, resolvedOpen, resolvedClose, ok := soleCallParens(resolved)
+	if !ok {
+		return nil
+	}
+	resolvedArguments := callArguments(resolved, resolvedOpen, resolvedClose)
+	if len(sourceArguments) != len(resolvedArguments) {
+		return nil
+	}
+
 	var indexes []int
-	for index, argument := range arguments {
-		if isEmptyLiteralArgument(expression, argument, emptySpans) {
+	for index, argument := range sourceArguments {
+		if !argumentHasEmptySpan(argument, emptySpans) {
+			continue
+		}
+		if empty, _ := emptyArgumentValue(resolved, resolvedArguments[index], nil); empty {
 			indexes = append(indexes, index)
 		}
 	}
@@ -193,9 +236,14 @@ func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans [
 	return indexes
 }
 
-func isEmptyLiteralArgument(expression string, argument textSpan, emptySpans []textSpan) bool {
-	empty, marker := emptyArgumentValue(expression, argument, emptySpans)
-	return empty && marker
+func argumentHasEmptySpan(argument textSpan, emptySpans []textSpan) bool {
+	for _, span := range emptySpans {
+		if span.start >= argument.start && span.end <= argument.end {
+			return true
+		}
+	}
+
+	return false
 }
 
 // emptyArgumentValue reports whether an argument evaluates to the empty string
@@ -277,7 +325,31 @@ func knownLiteralValue(expression string, start, end int, emptySpans []textSpan)
 	if strings.Contains(content, "{{") {
 		return "", false, false
 	}
-	return content, false, true
+	return unescapeLiteralValue(content), false, true
+}
+
+// unescapeLiteralValue returns the value govaluate's lexer gives a string
+// literal: a backslash escapes the character after it, which the lexer drops.
+// The analyzer has to read literals the way the evaluator does, or a pattern like
+// '\\A' is compiled as a literal backslash and an A here while the call receives
+// the start-of-text anchor.
+func unescapeLiteralValue(content string) string {
+	if !strings.Contains(content, "\\") {
+		return content
+	}
+
+	var builder strings.Builder
+	builder.Grow(len(content))
+	for index := 0; index < len(content); index++ {
+		if content[index] == '\\' && index+1 < len(content) {
+			index++
+			builder.WriteByte(content[index])
+			continue
+		}
+		builder.WriteByte(content[index])
+	}
+
+	return builder.String()
 }
 
 func knownStringValue(expression string, argument textSpan, emptySpans []textSpan) (string, bool, bool) {
@@ -292,7 +364,41 @@ func knownStringValue(expression string, argument textSpan, emptySpans []textSpa
 	return "", false, false
 }
 
+// helperArity is the number of arguments a helper accepts. max is 0 when the
+// helper takes any number above min.
+type helperArity struct {
+	min int
+	max int
+}
+
+// emptyValueHelpers are the helpers whose value is empty when their first
+// argument is. Each carries the argument counts dsl accepts, taken from the
+// helper declarations in github.com/projectdiscovery/dsl, which are three kinds.
+// A positional helper takes exactly its declared count. A helper declared by one
+// signature takes at least its required arguments and tolerates more, so only its
+// minimum is checked. A helper declared by several signatures takes one of them
+// exactly. A call with a count the helper does not take is an evaluation error,
+// so it cannot be read as an empty value.
+var emptyValueHelpers = map[string]helperArity{
+	"tolower": {1, 1}, "toupper": {1, 1}, "toslug": {1, 1}, "totitle": {1, 0},
+	"trimspace": {1, 1}, "reverse": {1, 1}, "tostring": {1, 1},
+	"base64": {1, 1}, "base64decode": {1, 1}, "urldecode": {1, 1},
+	"hexdecode": {1, 1}, "unicodeencode": {1, 1}, "unicodedecode": {1, 1},
+	"htmlunescape": {1, 1}, "sort": {1, 1}, "uniq": {1, 1},
+	"repeat": {2, 2}, "urlencode": {1, 0}, "hexencode": {1, 2},
+	"htmlescape": {1, 0}, "trim": {2, 2}, "trimleft": {2, 2},
+	"trimright": {2, 2}, "trimprefix": {2, 2}, "trimsuffix": {2, 2},
+	"removebadchars": {2, 2},
+}
+
 func emptyHelperCallValue(expression string, start, end int, emptySpans []textSpan) (bool, bool) {
+	// A leading "!" negates the helper's string, which the evaluator rejects.
+	// soleCallParens skips the "!" for the outer needle call, so it is refused
+	// here rather than reading the argument as an empty value.
+	if expression[start] == '!' {
+		return false, false
+	}
+
 	function, open, close, ok := soleCallParens(expression[start:end])
 	if !ok {
 		return false, false
@@ -303,17 +409,11 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 		return absoluteSpan(start, arguments[index])
 	}
 
-	switch function {
-	case "tolower", "toupper", "toslug", "trimspace", "reverse",
-		"tostring", "base64", "base64decode", "urldecode",
-		"hexdecode", "unicodeencode", "unicodedecode", "htmlunescape":
-		if len(arguments) != 1 {
-			return false, false
-		}
-		return emptyArgumentValue(expression, argument(0), emptySpans)
-	case "urlencode", "hexencode", "htmlescape", "trim", "trimleft", "trimright",
-		"trimprefix", "trimsuffix", "removebadchars":
-		if len(arguments) < 1 {
+	if arity, ok := emptyValueHelpers[function]; ok {
+		// A call with an argument count dsl does not accept fails to evaluate, so
+		// its value is not empty: reading it as one would turn that failure into a
+		// match.
+		if len(arguments) < arity.min || arity.max != 0 && len(arguments) > arity.max {
 			return false, false
 		}
 		// A helper whose other arguments name something the expression has to
@@ -326,7 +426,15 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 				return false, false
 			}
 		}
+		// repeat fails when its count is not a non-negative integer, so a call
+		// with another count is an error, not an empty value.
+		if function == "repeat" && !isNonNegativeIntegerArgument(expression, argument(1), emptySpans) {
+			return false, false
+		}
 		return emptyArgumentValue(expression, argument(0), emptySpans)
+	}
+
+	switch function {
 	case "concat":
 		marker := false
 		for index := range arguments {
@@ -341,7 +449,17 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 		if len(arguments) != 3 {
 			return false, false
 		}
+		for index := 1; index < len(arguments); index++ {
+			if argumentNamesMissingValue(expression, argument(index)) {
+				return false, false
+			}
+		}
 		return emptyReplaceValue(expression, argument(0), argument(1), argument(2), emptySpans)
+	case "replaceregex":
+		if len(arguments) != 3 {
+			return false, false
+		}
+		return emptyReplaceRegexValue(expression, argument(0), argument(1), argument(2), emptySpans)
 	default:
 		return false, false
 	}
@@ -371,6 +489,69 @@ func emptyReplaceValue(expression string, input, old, replacement textSpan, empt
 		return false, false
 	}
 	return true, inputEmptyMarker || oldEmpty && oldEmptyMarker || newEmpty && newEmptyMarker
+}
+
+// isNonNegativeIntegerArgument reports whether the argument is a literal digit
+// string, which repeat accepts as its count. A quoted count like '3' counts as
+// well, because dsl reads the count with strconv.Atoi after toString.
+func isNonNegativeIntegerArgument(expression string, argument textSpan, emptySpans []textSpan) bool {
+	start, end := trimSpan(expression, argument.start, argument.end)
+	start, end = stripWrappingParens(expression, start, end)
+	raw := expression[start:end]
+	// A quoted count is read as it stands; an unquoted one may also be a sum or
+	// product of whole numbers, such as 1 + 2, which evaluates to a whole number.
+	arithmetic := true
+	if value, _, ok := knownLiteralValue(expression, start, end, emptySpans); ok {
+		raw = value
+		arithmetic = false
+	}
+	if raw == "" {
+		return false
+	}
+	digits := false
+	for index := 0; index < len(raw); index++ {
+		char := raw[index]
+		switch {
+		case char >= '0' && char <= '9':
+			digits = true
+		case arithmetic && (char == '+' || char == '*' || char == '(' || char == ')' || isSpaceByte(char)):
+		default:
+			return false
+		}
+	}
+
+	return digits
+}
+
+// emptyReplaceRegexValue follows regexp.ReplaceAllString, so the result is the
+// replacement wherever the pattern matches and the input wherever it does not. An
+// unknown pattern or replacement leaves the answer open, so it is not treated as
+// an empty value.
+func emptyReplaceRegexValue(expression string, input, pattern, replacement textSpan, emptySpans []textSpan) (bool, bool) {
+	inputValue, inputMarker, inputKnown := knownStringValue(expression, input, emptySpans)
+	if !inputKnown {
+		return false, false
+	}
+
+	patternValue, patternMarker, patternKnown := knownStringValue(expression, pattern, emptySpans)
+	if !patternKnown {
+		return false, false
+	}
+	compiled, err := regexp.Compile(patternValue)
+	if err != nil {
+		return false, false
+	}
+
+	// Every argument is resolved before the call runs, so an unresolved
+	// replacement is not an empty value: the call fails instead of returning "".
+	replacementValue, replacementMarker, replacementKnown := knownStringValue(expression, replacement, emptySpans)
+	if !replacementKnown {
+		return false, false
+	}
+
+	// The replacement is expanded the way regexp.ReplaceAllString expands it, so
+	// a group reference that does not participate is empty here too.
+	return compiled.ReplaceAllString(inputValue, replacementValue) == "", inputMarker || patternMarker || replacementMarker
 }
 
 func stripWrappingParens(expression string, start, end int) (int, int) {
@@ -578,15 +759,6 @@ func argumentNamesMissingValue(expression string, argument textSpan) bool {
 		return false
 	}
 
-	if quote := expression[start]; quote == '\'' || quote == '"' {
-		return false
-	}
-
-	// A number is a literal the call can use, not a name it has to resolve.
-	if expression[start] >= '0' && expression[start] <= '9' {
-		return false
-	}
-
 	for index := start; index < end; index++ {
 		char := expression[index]
 		if char == '\'' || char == '"' {
@@ -595,6 +767,14 @@ func argumentNamesMissingValue(expression string, argument textSpan) bool {
 					index++
 				}
 			}
+			continue
+		}
+		// A number is a literal the call can use, not a name it has to resolve.
+		if char >= '0' && char <= '9' {
+			for index < end && expression[index] >= '0' && expression[index] <= '9' {
+				index++
+			}
+			index--
 			continue
 		}
 		if !isIdentifierByte(char) {

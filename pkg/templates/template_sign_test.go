@@ -90,6 +90,26 @@ func TestTemplateVerificationReusesVerdictOnlyForSameContentAndVerifier(t *testi
 	require.False(t, verify(signed))
 }
 
+// TestCanSignTemplatePathMatchesTheLoader covers a template the scan loads but
+// the -sign walk skipped: it matched ".yaml" case-sensitively, so an upper-case
+// extension stayed unsigned while the signing step reported success, and
+// -disable-unsigned-templates then dropped the template from every scan.
+func TestCanSignTemplatePathMatchesTheLoader(t *testing.T) {
+	cases := map[string]bool{
+		"template.yaml":     true,
+		"template.YAML":     true,
+		"dir/Template.Yaml": true,
+		"template.json":     false,
+		"template.yml":      false,
+		"template.txt":      false,
+		"notes.yaml.txt":    false,
+	}
+
+	for path, want := range cases {
+		require.Equal(t, want, CanSignTemplatePath(path), "path %q", path)
+	}
+}
+
 // A template holding fields the strict reader refuses is still signable when the
 // signer is given the engine's no-strict-syntax option: that is the template the
 // engine loads then, and signing it is what cmd/tools/signer -nss asks for.
@@ -122,4 +142,39 @@ http:
 
 	_, err := VerifyTemplateSignature(path)
 	require.NoError(t, err)
+}
+
+// TestSignTemplateRefusesAnIncludeDirective guards signing a template whose
+// content comes from an include: the included file is not part of the signed
+// bytes, so the signed file would be rejected when it is loaded. The file is left
+// as it was rather than written with a digest that makes it unloadable.
+func TestSignTemplateRefusesAnIncludeDirective(t *testing.T) {
+	initOnce()
+
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(child, []byte("  users:\n    - admin\n"), 0o600))
+
+	path := filepath.Join(dir, "signed-include.yaml")
+	source := "id: signed-include\ninfo:\n  name: signed include\n  author: test\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{users}}\"\n    payloads:\n      # !include:" + child + "\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	templateSigner, err := signer.NewTemplateSignerFromFiles("signer/testdata/ci.crt", "signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+
+	err = SignTemplate(templateSigner, path)
+	require.ErrorContains(t, err, "cannot be signed")
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, source, string(after), "the refused template was written anyway")
+}
+
+// TestRefuseIncludeForSigning guards the shared refusal both signing entry points
+// ask: the command line signer and the SDK's SignTemplate. A template whose
+// content comes from an include cannot be signed into something the loader
+// accepts, because the included content is not part of the signed bytes.
+func TestRefuseIncludeForSigning(t *testing.T) {
+	require.ErrorIs(t, RefuseIncludeForSigning([]byte("payloads:\n  # !include:child.yaml\n")), ErrIncludeCannotBeSigned)
+	require.NoError(t, RefuseIncludeForSigning([]byte("id: plain\ninfo:\n  name: plain\n")))
 }

@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 )
 
 type (
@@ -365,11 +367,19 @@ func (c *Client) Login(ctx context.Context, host string, port int, username stri
 // const admin = client.Command(0x06, 0x3b, [0x04]).CompletionCode == 0;
 // client.Close();
 // ```
-func (c *Client) Command(netFn int, cmd int, data []byte) (*CommandResponse, error) {
+func (c *Client) Command(netFn int, cmd int, data jsutils.BytesLike) (*CommandResponse, error) {
+	var payload []byte
+	if data != nil && !goja.IsUndefined(data) && !goja.IsNull(data) {
+		raw, err := jsutils.ToBytes(data)
+		if err != nil {
+			return nil, err
+		}
+		payload = raw
+	}
 	if c.session == nil {
 		return nil, fmt.Errorf("not logged in")
 	}
-	code, reply, err := c.session.command(byte(netFn), byte(cmd), data)
+	code, reply, err := c.session.command(byte(netFn), byte(cmd), payload)
 	if err != nil {
 		return nil, err
 	}

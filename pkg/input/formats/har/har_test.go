@@ -75,7 +75,9 @@ func TestHARParseBodyAndResponse(t *testing.T) {
 			"headers":[{"name":"Content-Type","value":"multipart/form-data; boundary=HEADER"}],
 			"postData":{"mimeType":"multipart/form-data; boundary=META","params":[{"name":"a","value":"1"}]}},
 			"response":{"status":200}}]}}`)
-		require.Equal(t, "--HEADER\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--HEADER--", body)
+		// The body ends with the CRLF that terminates the close delimiter, and the
+		// request declares the length of this body, so it is sent as written.
+		require.Equal(t, "--HEADER\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--HEADER--\r\n", body)
 	})
 }
 

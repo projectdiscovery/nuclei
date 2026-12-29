@@ -270,8 +270,11 @@ func TestMakeReservedBuildsRequestWithInputContext(t *testing.T) {
 	require.NotNil(t, generated.request)
 	require.Nil(t, generated.request.Context().Value(contextKey("stage")),
 		"the built request keeps the input context, not the one its waits ran on")
-	require.Equal(t, context.Background(), generated.request.Context(),
+	// fillRequest marks the User-Agent it picked on the request's context, so
+	// compare what the context governs, not its identity
+	require.Nil(t, generated.request.Context().Done(),
 		"the request is built on the input's context")
+	require.NoError(t, generated.request.Context().Err())
 	// The wait context still governs the wait itself; see
 	// TestReserveBodyQueuesBuildsOnLearnedSize for the timeout that proves it.
 }

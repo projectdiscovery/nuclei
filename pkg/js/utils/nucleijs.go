@@ -37,18 +37,24 @@ func NewNucleiJS(vm *goja.Runtime) *NucleiJS {
 
 // internal runtime getter
 func (j *NucleiJS) runtime() *goja.Runtime {
-	if j == nil {
+	if j == nil || j.vm == nil {
 		return getRuntime()
 	}
 	return j.vm
 }
 
 func (j *NucleiJS) ExecutionId() string {
+	if j == nil || j.vm == nil {
+		return ""
+	}
 	executionId, ok := j.vm.GetContextValue("executionId")
 	if !ok {
 		return ""
 	}
-	return executionId.(string)
+	if s, ok := executionId.(string); ok {
+		return s
+	}
+	return ""
 }
 
 // Context returns the execution context from the goja runtime, or
@@ -97,12 +103,16 @@ func (j *NucleiJS) Throw(format string, args ...interface{}) {
 
 // GetArg returns argument at index from goja runtime if not found throws error
 func (j *NucleiJS) GetArg(args []goja.Value, index int) any {
+	sig := ""
+	if j != nil {
+		sig = j.ObjectSig
+	}
 	if index >= len(args) {
-		j.Throw("Missing argument at index %v: %v", index, j.ObjectSig)
+		j.Throw("Missing argument at index %v: %v", index, sig)
 	}
 	val := args[index]
-	if goja.IsUndefined(val) {
-		j.Throw("Missing argument at index %v: %v", index, j.ObjectSig)
+	if val == nil || goja.IsUndefined(val) {
+		j.Throw("Missing argument at index %v: %v", index, sig)
 	}
 	return val.Export()
 }
@@ -113,7 +123,7 @@ func (j *NucleiJS) GetArgSafe(args []goja.Value, index int, defaultValue any) an
 		return defaultValue
 	}
 	val := args[index]
-	if goja.IsUndefined(val) {
+	if val == nil || goja.IsUndefined(val) {
 		return defaultValue
 	}
 	return val.Export()

@@ -95,6 +95,9 @@ type StandardWriter struct {
 	// are not recompiled on every Write call.
 	redactPatternsOnce sync.Once
 	redactSet          compiledRedaction
+	// userRedactSet holds only KeysToRedact, for javascript sources
+	userRedactOnce sync.Once
+	userRedactSet  compiledRedaction
 
 	// templatePaths remembers where each template lives, so a scan resolves
 	// a template's relative path once instead of once per result.
@@ -146,6 +149,17 @@ func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
 		UsesInteractsh:  iwe.UsesInteractsh,
 		CatchAll:        iwe.CatchAll,
 	}
+}
+
+// IsGlobalMatch reports whether the event comes from a global matcher. The
+// event can be registered with interactsh, which updates InternalEvent under
+// the event lock, so the lookup takes the read lock.
+func (iwe *InternalWrappedEvent) IsGlobalMatch() bool {
+	iwe.RLock()
+	defer iwe.RUnlock()
+
+	isGlobal, _ := iwe.InternalEvent["global-matchers"].(bool)
+	return isGlobal
 }
 
 func (iwe *InternalWrappedEvent) HasOperatorResult() bool {
@@ -399,7 +413,14 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// user-supplied -redact keys. patterns are compiled once and cached to
 	// avoid recompiling regexes on every event in the write hot path.
 	patterns := w.redactionPatterns()
-	event.Request = redactWithSet(event.Request, patterns)
+	// a javascript result's request is the template's own script, not
+	// traffic: the default keys only corrupt the shown code (e.g. a variable
+	// named cookie), so only keys the user asked to redact apply to it
+	if event.Type != "javascript" {
+		event.Request = redactWithSet(event.Request, patterns)
+	} else {
+		event.Request = redactWithSet(event.Request, w.userRedactionPatterns())
+	}
 	event.Response = redactWithSet(event.Response, patterns)
 	event.CURLCommand = redactWithSet(event.CURLCommand, patterns)
 	event.Matched = redactWithSet(event.Matched, patterns)
@@ -407,7 +428,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		*field.Value = redactWithSet(*field.Value, patterns)
 	}
 	if w.responseSaveSize > 0 && len(event.Response) > w.responseSaveSize && event.Type == "http" {
-		event.Response = truncateResponse(event.Response, w.responseSaveSize)
+		event.Response = TruncateResponse(event.Response, w.responseSaveSize)
 	}
 
 	event.Timestamp = time.Now()
@@ -509,6 +530,14 @@ func (w *StandardWriter) redactionPatterns() compiledRedaction {
 		w.redactSet = compileRedactPatterns(keys)
 	})
 	return w.redactSet
+}
+
+// userRedactionPatterns returns the compiled KeysToRedact alone.
+func (w *StandardWriter) userRedactionPatterns() compiledRedaction {
+	w.userRedactOnce.Do(func() {
+		w.userRedactSet = compileRedactPatterns(w.KeysToRedact)
+	})
+	return w.userRedactSet
 }
 
 func redactKeys(data string, keys []string) string {
@@ -749,7 +778,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// does for an http match
 	response := types.ToString(event["response"])
 	if w.responseSaveSize > 0 && len(response) > w.responseSaveSize && types.ToString(event["type"]) == "http" {
-		response = truncateResponse(response, w.responseSaveSize)
+		response = TruncateResponse(response, w.responseSaveSize)
 	}
 	if types.ToString(event["ip"]) != "" {
 		fields.Ip = types.ToString(event["ip"])
@@ -793,19 +822,19 @@ func (w *StandardWriter) encodeTemplate(templatePath string) string {
 	return ""
 }
 
-// truncateResponse slices response to limit. If limit lands inside a multi-byte
-// UTF-8 code point in a valid text response, it backs up so JSON serialization
-// does not replace incomplete bytes with U+FFFD. For binary responses, it
-// retains the byte limit.
-func truncateResponse(response string, limit int) string {
+// TruncateResponse slices response to limit, or returns it whole when limit is
+// not positive. If limit lands inside a multi-byte UTF-8 code point in a valid
+// text response, it backs up so JSON serialization does not replace incomplete
+// bytes with U+FFFD. For binary responses, it retains the byte limit.
+func TruncateResponse(response string, limit int) string {
 	if limit <= 0 || len(response) <= limit {
 		return response
 	}
 	if !utf8.RuneStart(response[limit]) {
 		for start := limit - 1; start >= 0 && start >= limit-3; start-- {
 			if utf8.RuneStart(response[start]) {
-				r, size := utf8.DecodeRuneInString(response[start:])
-				if r != utf8.RuneError && start+size > limit {
+				// an invalid byte has size 1, so it never reaches past limit
+				if _, size := utf8.DecodeRuneInString(response[start:]); start+size > limit {
 					return response[:start]
 				}
 				break
@@ -840,9 +869,11 @@ func sanitizeFileName(fileName string) string {
 
 	var builder strings.Builder
 	builder.Grow(len(fileName))
+	replaced := false
 	for _, char := range fileName {
 		if char < 0x20 || char == 0x7f || strings.ContainsRune(unsafeFileNameChars, char) {
 			builder.WriteRune('_')
+			replaced = true
 			continue
 		}
 		builder.WriteRune(char)
@@ -852,12 +883,20 @@ func sanitizeFileName(fileName string) string {
 	if name == "" {
 		return "host_" + shortDigest(original)
 	}
+	// A name that had characters replaced carries a digest of the name it came
+	// from: example.com:8080 and example.com_8080 are two hosts, and replacing
+	// the colon with an underscore would otherwise write the responses of both
+	// into one file. A name that needed no replacement keeps its plain,
+	// readable form.
 	if len(name) > maxStoredNameBytes {
 		cut := maxStoredNameBytes
 		for cut > 0 && !utf8.RuneStart(name[cut]) {
 			cut--
 		}
-		name = name[:cut] + "_" + shortDigest(original)
+		return name[:cut] + "_" + shortDigest(original)
+	}
+	if replaced {
+		return name + "_" + shortDigest(original)
 	}
 	return name
 }

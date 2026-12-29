@@ -52,7 +52,9 @@ func buildTemplateContext(event *output.ResultEvent) *TemplateContext {
 	ctx.Severity = event.Info.SeverityHolder.Severity.String()
 
 	if event.Info.Classification != nil {
-		ctx.CVSSScore = fmt.Sprintf("%.2f", ptr.Safe(event.Info.Classification).CVSSScore)
+		if score := ptr.Safe(event.Info.Classification).CVSSScore; score > 0 {
+			ctx.CVSSScore = fmt.Sprintf("%.2f", score)
+		}
 		ctx.CVEID = strings.Join(ptr.Safe(event.Info.Classification).CVEID.ToSlice(), ", ")
 		ctx.CWEID = strings.Join(ptr.Safe(event.Info.Classification).CWEID.ToSlice(), ", ")
 		ctx.CVSSMetrics = ptr.Safe(event.Info.Classification).CVSSMetrics
@@ -124,7 +126,9 @@ func (i *Integration) evaluateCustomFieldValue(value string, templateCtx *Templa
 			return "", nil
 		case "CVSSScore":
 			if event.Info.Classification != nil {
-				return fmt.Sprintf("%.2f", ptr.Safe(event.Info.Classification).CVSSScore), nil
+				if score := ptr.Safe(event.Info.Classification).CVSSScore; score > 0 {
+					return fmt.Sprintf("%.2f", score), nil
+				}
 			}
 			return "", nil
 		case "Host":

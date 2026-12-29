@@ -244,19 +244,66 @@ func TestFingerprintConnReadsGreetingOnce(t *testing.T) {
 func TestRecvMySQLPacketRejectsHugeLength(t *testing.T) {
 	t.Parallel()
 
-	server, client := net.Pipe()
-	defer func() { _ = server.Close() }()
-	defer func() { _ = client.Close() }()
+	cases := []struct {
+		name   string
+		header []byte
+	}{
+		{"zero length", []byte{0x00, 0x00, 0x00, 0x00}},
+		{"exceeds greeting cap", []byte{0x01, 0x00, 0x01, 0x00}}, // 65537 bytes
+		{"max uint24 length", []byte{0xff, 0xff, 0xff, 0x00}},    // 16777215 bytes
+	}
 
-	go func() {
-		// 3-byte length = 0x01000000 (> 16MiB cap) + seq 0
-		_, _ = server.Write([]byte{0x00, 0x00, 0x00, 0x01})
-		_ = server.Close()
-	}()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	_, err := recvMySQLPacket(client, time.Second)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "invalid mysql packet length")
+			server, client := net.Pipe()
+			defer func() { _ = server.Close() }()
+			defer func() { _ = client.Close() }()
+
+			go func() {
+				_, _ = server.Write(tc.header)
+				_ = server.Close()
+			}()
+
+			_, err := recvMySQLPacket(client, time.Second)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "invalid mysql packet length")
+		})
+	}
+}
+
+func TestParseMySQLHandshakeShortAuthPluginDataLenPreservesPluginName(t *testing.T) {
+	t.Parallel()
+
+	// Per MySQL Protocol::HandshakeV10, auth-plugin-data-part-2 is always
+	// MAX(13, auth_plugin_data_len - 8) bytes on the wire. When
+	// auth_plugin_data_len is between 9 and 20 (here 16), the field is still
+	// 13 bytes padded with NULs before the auth_plugin_name string.
+	payload := []byte{0x0a}
+	payload = append(payload, []byte("8.0.36")...)
+	payload = append(payload, 0x00)
+	payload = append(payload, 0x07, 0x00, 0x00, 0x00) // thread id 7
+	payload = append(payload, []byte("12345678")...)  // salt part 1 (8 bytes)
+	payload = append(payload, 0x00)                   // filler
+	payload = append(payload, 0xff, 0xf7)             // cap lower
+	payload = append(payload, 0x2d)                   // charset
+	payload = append(payload, 0x02, 0x00)             // status
+	payload = append(payload, 0x08, 0x00)             // cap upper (CLIENT_PLUGIN_AUTH)
+	payload = append(payload, 16)                     // auth_plugin_data_len = 16 (< 21)
+	payload = append(payload, make([]byte, 10)...)    // reserved
+	// 13-byte auth-plugin-data-part-2: 8 bytes of data + 5 NUL padding bytes
+	payload = append(payload, []byte("abcdefgh")...)
+	payload = append(payload, 0x00, 0x00, 0x00, 0x00, 0x00)
+	payload = append(payload, []byte("caching_sha2_password")...)
+	payload = append(payload, 0x00)
+
+	info, err := parseMySQLGreeting(buildPacket(t, payload))
+	require.NoError(t, err)
+	require.Equal(t, "8.0.36", info.Version)
+	require.Equal(t, 16, info.AuthPluginDataLen)
+	require.Equal(t, "12345678abcdefgh", info.Salt)
+	require.Equal(t, "caching_sha2_password", info.AuthPluginName)
 }
 
 func TestCapabilityFlagConstantsMatchWire(t *testing.T) {
@@ -298,7 +345,7 @@ func testMinimalHandshake(t *testing.T) []byte {
 	payload = append(payload, 0x0b, 0x00, 0x00, 0x00)
 	payload = append(payload, 0x15, 0x05, 0x6c, 0x51, 0x28, 0x32, 0x48, 0x15)
 	payload = append(payload, 0x00) // filler
-	for len(payload) < 31 {        // 4+31 == 35 absolute bytes minimum
+	for len(payload) < 31 {         // 4+31 == 35 absolute bytes minimum
 		payload = append(payload, 0x00)
 	}
 	return buildPacket(t, payload)
@@ -310,11 +357,11 @@ func TestFingerprintxHandshakeVersionParity(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name            string
-		pkt             []byte
-		wantVersion     string
-		wantEnrichment  bool
-		wantAuthPlugin  string
+		name           string
+		pkt            []byte
+		wantVersion    string
+		wantEnrichment bool
+		wantAuthPlugin string
 	}{
 		{"mysql80", testHandshakePacket(t), "8.0.28", true, "caching_sha2_password"},
 		{"mysql57", testNativePasswordHandshake(t), "5.7.44", true, "mysql_native_password"},
@@ -352,9 +399,9 @@ func TestFingerprintxErrorPacketParity(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name    string
-		payload []byte
-		wantMsg string
+		name     string
+		payload  []byte
+		wantMsg  string
 		wantCode int
 	}{
 		{

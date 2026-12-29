@@ -153,7 +153,10 @@ func process(opts options) error {
 	templateCatalog := disk.NewCatalog(filepath.Dir(opts.input))
 	paths, err := templateCatalog.GetTemplatePath(opts.input)
 	if err != nil {
-		return err
+		if len(paths) == 0 {
+			return err
+		}
+		gologger.Warning().Msgf("could not read every template: %s\n", err)
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)

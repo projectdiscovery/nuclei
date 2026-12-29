@@ -1,9 +1,12 @@
 package yaml
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,6 +56,26 @@ func TestPreProcessExpandsRepeatedIncludeWithPerOccurrenceIndentation(t *testing
 	require.NotContains(t, got, "# !include:")
 	require.Contains(t, got, "root:\n  key: value\n  nested: true")
 	require.Contains(t, got, "other:\n      key: value\n      nested: true")
+}
+
+// TestPreProcessBoundsThePaddedExpansionOfIncludes guards the cost of the
+// indentation: every newline of the included content becomes the indentation of
+// the directive, so a deep indentation multiplies a small include.
+func TestPreProcessBoundsThePaddedExpansionOfIncludes(t *testing.T) {
+	restoreStrictSyntax(t)
+
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.yaml")
+	var content bytes.Buffer
+	for range 4096 {
+		content.WriteString("- x\n")
+	}
+	require.NoError(t, os.WriteFile(leaf, content.Bytes(), 0o600))
+
+	indentation := strings.Repeat(" ", 4096)
+	root := fmt.Sprintf("payloads:\n%s# !include:%s\n", indentation, leaf)
+	_, err := PreProcess([]byte(root), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "expand to more than")
 }
 
 func TestPreProcessRejectsCircularInclude(t *testing.T) {
@@ -193,4 +216,110 @@ func restoreSandboxState(t *testing.T) {
 		AllowLocalFileAccess = previousLFA
 		TemplateBaseDirProvider = previousProvider
 	})
+}
+
+// TestPreProcessBoundsTheExpansionOfIncludes guards the work one template can ask
+// for: a file that includes the next one twice multiplies, and 30 levels stay
+// well inside the depth limit while expanding to more than the budget.
+func TestPreProcessBoundsTheExpansionOfIncludes(t *testing.T) {
+	restoreStrictSyntax(t)
+
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.yaml")
+	require.NoError(t, os.WriteFile(leaf, bytes.Repeat([]byte("x"), 4096), 0o600))
+
+	next := leaf
+	for i := 11; i >= 0; i-- {
+		path := filepath.Join(dir, fmt.Sprintf("include-%02d.yaml", i))
+		content := fmt.Sprintf("# !include:%s\n# !include:%s\n", next, next)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		next = path
+	}
+
+	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", next)), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "expand to more than")
+}
+
+// TestPreProcessBoundsTheNumberOfIncludeExpansions guards the reads as well as
+// the bytes: a small tree whose leaf is empty writes almost nothing, so the byte
+// bound alone lets the directives multiply down to the depth limit.
+func TestPreProcessBoundsTheNumberOfIncludeExpansions(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.yaml")
+	require.NoError(t, os.WriteFile(leaf, nil, 0o600))
+
+	next := leaf
+	for i := 12; i >= 0; i-- {
+		path := filepath.Join(dir, fmt.Sprintf("include-%02d.yaml", i))
+		content := fmt.Sprintf("# !include:%s\n# !include:%s\n", next, next)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		next = path
+	}
+
+	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", next)), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "expand more than")
+}
+
+// TestPreProcessChargesAnIncludeOncePerExpansion guards the size bound: a file
+// that reaches a large wordlist through one intermediate include is charged for
+// that content when it is spliced in, not at every level of the tree. Charging a
+// running total across levels refused a 5 MiB wordlist behind one intermediate
+// file, and the error named a size the expansion never reached.
+func TestPreProcessChargesAnIncludeOncePerExpansion(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	var payload strings.Builder
+	payload.WriteString("payloads:\n  words:\n")
+	for i := 0; i < 400000; i++ {
+		payload.WriteString("    - value-")
+		payload.WriteString(strconv.Itoa(i))
+		payload.WriteString("\n")
+	}
+	require.Greater(t, payload.Len(), 5<<20, "the payload has to be large enough to be charged twice")
+
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte(payload.String()), 0o600))
+	middlePath := filepath.Join(dir, "middle.yaml")
+	require.NoError(t, os.WriteFile(middlePath, []byte(fmt.Sprintf("# !include:%s\n", childPath)), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", middlePath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(out), "value-0", "the payload did not reach the output")
+}
+
+// TestPaddedSizeCountsThePaddingAlone guards the size the expansion is charged
+// for. The padding is written in place of the newline it follows, so a line grows
+// by the indentation and not by the indentation plus the newline that the content
+// already carries. Counting the newline twice refused valid includes well under
+// the limit.
+func TestPaddedSizeCountsThePaddingAlone(t *testing.T) {
+	content := []byte("a\nb\nc\n")
+	require.Equal(t, len(content), paddedSize(content, []byte("\n")), "an unindented directive adds nothing")
+	require.Equal(t, len(content)+3*4, paddedSize(content, []byte("\n    ")))
+	require.Equal(t, len(content), paddedSize(content, nil))
+}
+
+// TestPreProcessAcceptsAnIncludeJustUnderTheLimit is the same rule end to end: a
+// file of 8,388,000 bytes under an unindented directive is inside the limit, and
+// the newline counting used to charge it another 2,097,000 bytes and refuse it.
+func TestPreProcessAcceptsAnIncludeJustUnderTheLimit(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	line := []byte("- x\n")
+	lines := (maxExpandedIncludeBytes - 600) / len(line)
+	content := bytes.Repeat(line, lines)
+	require.Less(t, len(content), maxExpandedIncludeBytes)
+
+	childPath := filepath.Join(dir, "big.yaml")
+	require.NoError(t, os.WriteFile(childPath, content, 0o600))
+
+	out, err := PreProcess([]byte("# !include:"+childPath+"\nid: root\n"), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	// the newline that ended the directive line stays, and the rest is the
+	// content written unchanged
+	require.Equal(t, len(content)+1, len(out)-len("id: root\n"))
 }

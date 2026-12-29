@@ -42,7 +42,7 @@ export function FindRAKPPassword(hash: RAKPHash, passwords: string[]): string {
  * log(caps.AnonymousLogin);
  * ```
  */
-export function GetAuthCapabilities(ctx: any, host: string, port: number): AuthCapabilities | null {
+export function GetAuthCapabilities(host: string, port: number): AuthCapabilities | null {
     return null;
 }
 
@@ -58,7 +58,7 @@ export function GetAuthCapabilities(ctx: any, host: string, port: number): AuthC
  * log(suites.includes(0));
  * ```
  */
-export function GetCipherSuites(ctx: any, host: string, port: number): number[] | null {
+export function GetCipherSuites(host: string, port: number): number[] | null {
     return null;
 }
 
@@ -76,7 +76,7 @@ export function GetCipherSuites(ctx: any, host: string, port: number): number[] 
  * log(ipmi.CheckRAKPPassword(hash, 'ADMIN'));
  * ```
  */
-export function GetRAKPHash(ctx: any, host: string, port: number, username: string): RAKPHash | null {
+export function GetRAKPHash(host: string, port: number, username: string): RAKPHash | null {
     return null;
 }
 
@@ -92,7 +92,7 @@ export function GetRAKPHash(ctx: any, host: string, port: number, username: stri
  * log(guid);
  * ```
  */
-export function GetSystemGUID(ctx: any, host: string, port: number): string | null {
+export function GetSystemGUID(host: string, port: number): string | null {
     return null;
 }
 
@@ -108,7 +108,7 @@ export function GetSystemGUID(ctx: any, host: string, port: number): string | nu
  * log(isIPMI);
  * ```
  */
-export function Ping(ctx: any, host: string, port: number): boolean | null {
+export function Ping(host: string, port: number): boolean | null {
     return null;
 }
 
@@ -142,7 +142,7 @@ export class Client {
     * client.Login('acme.com', 623, 'ADMIN', 'not-the-password', 0);
     * ```
     */
-    public Login(ctx: any, host: string, port: number, username: string, password: string, cipherSuite: number): boolean | null {
+    public Login(host: string, port: number, username: string, password: string, cipherSuite: number): boolean | null {
         return null;
     }
     
@@ -159,7 +159,7 @@ export class Client {
     * client.Close();
     * ```
     */
-    public Command(netFn: number, cmd: number, data: Uint8Array): CommandResponse | null {
+    public Command(netFn: number, cmd: number, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): CommandResponse | null {
         return null;
     }
     
@@ -261,7 +261,7 @@ export interface CommandResponse {
     
     CompletionCode?: number,
     
-    Data?: Uint8Array,
+    Data?: number[],
 }
 
 

@@ -3,7 +3,6 @@ package smb
 
 import (
 	"context"
-
 	"errors"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
