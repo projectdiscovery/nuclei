@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/stretchr/testify/require"
 )
@@ -161,4 +162,30 @@ func TestRequestScopeCloseSkipsRemovedRegistrations(t *testing.T) {
 	start := time.Now()
 	scope.Close()
 	require.Less(t, time.Since(start), time.Second)
+}
+
+func TestRequestEventWithBufferedInteractionUsesPerRequestEviction(t *testing.T) {
+	t.Parallel()
+
+	client, err := New(&Options{Eviction: 50 * time.Millisecond, CacheSize: 10})
+	require.NoError(t, err)
+	client.hostname = "oast.example"
+	client.initializeCaches()
+
+	id := "buffered123"
+	client.bufferInteraction(&interactshTypes.Interaction{UniqueID: id, FullId: id, Protocol: "dns"})
+
+	data := &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: map[string]interface{}{
+			templateIdAttribute: "test-template",
+			"host":              "example.com",
+		}},
+		Eviction: 5 * time.Second,
+	}
+	client.RequestEvent([]string{id + "." + client.hostname}, data)
+
+	time.Sleep(300 * time.Millisecond)
+	got, err := client.requests.Get(id)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
 }

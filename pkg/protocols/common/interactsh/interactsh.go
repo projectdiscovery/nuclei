@@ -763,7 +763,7 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 			// of being buffered with nothing left to read it.
 			c.requestLifecycleMu.RLock()
 			if data.Scope.track(id) {
-				_ = c.requests.SetWithExpire(id, data, c.eviction)
+				_ = c.requests.SetWithExpire(id, data, eviction)
 			}
 			c.requestLifecycleMu.RUnlock()
 		} else {
