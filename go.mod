@@ -75,9 +75,10 @@ require (
 	github.com/ory/dockertest/v3 v3.12.0
 	github.com/pkg/errors v0.9.1
 	github.com/praetorian-inc/fingerprintx v1.1.15
-	github.com/projectdiscovery/clistats v0.1.13
+	github.com/projectdiscovery/clistats v0.1.14
 	github.com/projectdiscovery/dsl v0.10.0
 	github.com/projectdiscovery/fastdialer v0.6.8
+	github.com/projectdiscovery/freeport v0.0.8
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c
 	github.com/projectdiscovery/go-rsync v0.0.0-20261209213721-efaf0bfaaaef
 	github.com/projectdiscovery/goflags v0.2.5
@@ -85,26 +86,26 @@ require (
 	github.com/projectdiscovery/goja v0.0.0-20261209214201-1bd432ee394c
 	github.com/projectdiscovery/goja_nodejs v0.0.0-20261209214636-40b9af86834e
 	github.com/projectdiscovery/goleak v0.0.0-20261209214748-9c67456d68da
-	github.com/projectdiscovery/gologger v1.1.80
+	github.com/projectdiscovery/gologger v1.1.81
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956
 	github.com/projectdiscovery/gozero v0.1.1
-	github.com/projectdiscovery/hmap v0.0.109
+	github.com/projectdiscovery/hmap v0.0.110
 	github.com/projectdiscovery/httpx v1.13.1
 	github.com/projectdiscovery/interactsh v1.4.2-0.20261211162655-52d9b9af7b41
 	github.com/projectdiscovery/jarm-go v0.0.0-20261024230946-287503242a0b
 	github.com/projectdiscovery/mapcidr v1.1.97
-	github.com/projectdiscovery/networkpolicy v0.1.63
-	github.com/projectdiscovery/ratelimit v0.1.4
+	github.com/projectdiscovery/networkpolicy v0.1.64
+	github.com/projectdiscovery/ratelimit v0.1.5
 	github.com/projectdiscovery/rawhttp v0.3.6
 	github.com/projectdiscovery/retryabledns v1.1.1
-	github.com/projectdiscovery/retryablehttp-go v1.3.40
+	github.com/projectdiscovery/retryablehttp-go v1.3.41
 	github.com/projectdiscovery/rod v0.117.0
 	github.com/projectdiscovery/sarif v0.1.0
-	github.com/projectdiscovery/tlsx v1.5.3
+	github.com/projectdiscovery/tlsx v1.5.4
 	github.com/projectdiscovery/uncover v1.2.1
 	github.com/projectdiscovery/useragent v0.0.110
 	github.com/projectdiscovery/utils v0.12.2
-	github.com/projectdiscovery/wappalyzergo v0.3.14
+	github.com/projectdiscovery/wappalyzergo v0.3.15
 	github.com/projectdiscovery/yamldoc-go v1.0.11
 	github.com/redis/go-redis/v9 v9.19.0
 	github.com/remeh/sizedwaitgroup v1.0.0
@@ -119,7 +120,7 @@ require (
 	github.com/syndtr/goleveldb v1.0.0
 	github.com/trivago/tgo v1.0.7
 	github.com/yassinebenaid/godump v0.11.1
-	github.com/zmap/zcrypto v0.0.0-20261015050653-aa1de3126e87
+	github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321
 	github.com/zmap/zgrab2 v0.1.8
 	gitlab.com/gitlab-org/api/client-go v1.9.1
 	go.dw1.io/x/net/http/cache v0.2.0
@@ -219,7 +220,7 @@ require (
 	github.com/cheggaaa/pb/v3 v3.1.7 // indirect
 	github.com/chzyer/readline v1.5.1 // indirect
 	github.com/cloudflare/cfssl v1.7.1 // indirect
-	github.com/cloudflare/circl v1.6.3 // indirect
+	github.com/cloudflare/circl v1.6.4 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/cnf/structhash v0.0.0-20250313080605-df4c6cc74a9a // indirect
@@ -249,7 +250,7 @@ require (
 	github.com/felixge/fgprof v0.9.5 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.8 // indirect
-	github.com/gaissmai/bart v0.30.0 // indirect
+	github.com/gaissmai/bart v0.31.2 // indirect
 	github.com/geoffgarside/ber v1.2.0 // indirect
 	github.com/getsops/gopgagent v0.0.0-20240527072608-0c14999532fe // indirect
 	github.com/go-asn1-ber/asn1-ber v1.5.8 // indirect
@@ -366,7 +367,6 @@ require (
 	github.com/projectdiscovery/asnmap v1.2.0 // indirect
 	github.com/projectdiscovery/blackrock v0.0.4 // indirect
 	github.com/projectdiscovery/cdncheck v1.4.0 // indirect
-	github.com/projectdiscovery/freeport v0.0.8 // indirect
 	github.com/projectdiscovery/gostruct v0.0.2 // indirect
 	github.com/projectdiscovery/ldapserver v1.0.2-0.20261209214238-5250934e2f1d // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect

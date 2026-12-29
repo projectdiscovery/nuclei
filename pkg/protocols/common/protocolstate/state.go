@@ -112,7 +112,13 @@ func initDialers(options *types.Options) error {
 	for _, excludeTarget := range options.ExcludeTargets {
 		switch {
 		case asn.IsASN(excludeTarget):
-			expandedDenyList = append(expandedDenyList, expand.ASN(excludeTarget)...)
+			// an exclusion that cannot be resolved leaves the deny list without
+			// the ranges it was told to refuse, so the scan can reach them
+			ips, err := expand.ASN(excludeTarget, nil)
+			if err != nil {
+				return errors.Wrapf(err, "could not resolve the excluded ASN %s", excludeTarget)
+			}
+			expandedDenyList = append(expandedDenyList, ips...)
 		case iputil.IsIP(excludeTarget) || iputil.IsCIDR(excludeTarget):
 			expandedDenyList = append(expandedDenyList, excludeTarget)
 		default:
