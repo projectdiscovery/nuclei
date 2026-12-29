@@ -197,3 +197,67 @@ func TestResumeRepeatsATargetWhoseReportExportFailed(t *testing.T) {
 		})
 	}
 }
+
+// cancelAfterFirstTargets waits for the scan to be cancelled after the first
+// target is handed to a worker, so the remaining targets are never iterated.
+type cancelAfterFirstTargets struct {
+	*fakeTargetProvider
+	ctx context.Context
+}
+
+func (p *cancelAfterFirstTargets) Iterate(cb func(*contextargs.MetaInput) bool) {
+	for i, value := range p.values {
+		if i == 1 {
+			<-p.ctx.Done()
+		}
+		if !cb(value) {
+			return
+		}
+	}
+}
+
+// cancellingWriter refuses the record and cancels the scan, as a failing sink
+// or caller can.
+type cancellingWriter struct {
+	output.Writer
+	cancel context.CancelFunc
+}
+
+func (w *cancellingWriter) Write(*output.ResultEvent) error {
+	w.cancel()
+	return errors.New("no space left on device")
+}
+
+// A write failure that cancels the scan before the loop reaches the later
+// inputs leaves those inputs unprocessed and out of flight. The cancelled
+// template must not record InputsDone, or a resume skips the inputs it never
+// ran.
+func TestResumeRepeatsUnreachedInputsAfterCancelledWriteFailure(t *testing.T) {
+	inputs := []string{"one.test", "two.test", "three.test"}
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+		t.Run(strategy.String(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			first := types.NewResumeCfg()
+			engine, _ := newTaskEngine(strategy, nil, downSet(nil), first)
+			out := &cancellingWriter{cancel: cancel}
+			executer := &refusingExecuter{refuseFor: inputs[0], out: out}
+			targets := &cancelAfterFirstTargets{fakeTargetProvider: targetsOf(inputs...), ctx: ctx}
+			engine.ExecuteScanWithOpts(ctx, []*templates.Template{resumeTemplate(executer)}, targets, true)
+
+			current := first.Current[resumeKeyFor(strategy)]
+			require.NotNil(t, current)
+			require.False(t, current.IsCompleted(), "a cancelled entry was marked complete")
+			require.False(t, current.GetInputsDone(), "a cancelled entry marked all inputs done")
+			require.Equal(t, []uint32{0}, slices.Sorted(maps.Keys(current.InFlight)),
+				"the first target is not in flight")
+
+			resumed := resumeFromSaved(t, first)
+			engine, _ = newTaskEngine(strategy, nil, downSet(nil), resumed)
+			counting := &inputRecorder{}
+			engine.ExecuteScanWithOpts(context.Background(), []*templates.Template{resumeTemplate(counting)}, targetsOf(inputs...), true)
+			require.ElementsMatch(t, inputs, counting.ran, "the resume skipped inputs the cancelled scan never reached")
+		})
+	}
+}

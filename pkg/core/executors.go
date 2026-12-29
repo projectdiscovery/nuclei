@@ -263,24 +263,19 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	close(tasks)
 	workersWg.Wait()
 
-	// A cancelled loop never took the remaining targets, so the template isn't
-	// complete.
-	if ctx.Err() != nil {
-		return
-	}
-	// Neither is a template with a result that never reached a sink: the target
-	// it belongs to is still in flight, and a completed template would make the
-	// next resume skip it along with everything else.
-	if writeFailed.Load() {
-		// every other target is done, so a resume repeats only those in flight
-		currentInfo.MarkInputsDone()
-		return
-	}
-
+	// A cancelled loop never took the remaining targets, and a template with a
+	// result that never reached a sink still has that target in flight. Only a
+	// loop that took every input with no lost result marks the entry done.
+	//
 	// Interaction traffic does not hold the completion: a result that arrives
 	// later and cannot be written reopens its own target, so the entry here is
 	// settled as it always was, unless that already happened.
-	currentInfo.MarkCompleted()
+	if ctx.Err() == nil && !writeFailed.Load() {
+		currentInfo.MarkCompleted()
+	} else if ctx.Err() == nil {
+		// every other target is done, so a resume repeats only those in flight
+		currentInfo.MarkInputsDone()
+	}
 }
 
 // resumeWindowOrNone drops a saved resume window that starts past the last
