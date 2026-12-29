@@ -2540,6 +2540,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(
 					generatedRequest.request.Context(), request.options.RateLimitTakeContext))
 			}
+			// A redirect to a host that a host stop rule stopped is not followed:
+			// the origin's redirect is the response.
+			if stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache); ok {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectStopped(
+					generatedRequest.request.Context(), func(next string) bool {
+						_, stopped := stopCache.Stopped(hosterrorscache.TargetContextForURL(input, next))
+						return stopped
+					}))
+			}
 			baseContext := generatedRequest.request.Context()
 			attempt := 0
 			sendNormal := func(retryBudget int) (*http.Response, int, error) {

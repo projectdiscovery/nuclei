@@ -500,10 +500,14 @@ func threeGets() *Request {
 }
 
 // A followed redirect that ends on another host's block page stops that host,
-// not the one the request was sent to.
+// not the one the request was sent to, and later redirects to it are not
+// followed: the stopped host gets the one request. Both servers are 127.0.0.1
+// on their own ports, as http://site and its https://site challenge are.
 func TestHostStopAfterRedirectStopsTheBlockingHost(t *testing.T) {
 	cache := stopCacheWith(t, accessDeniedRule)
+	var blockingHits atomic.Int32
 	blocking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blockingHits.Add(1)
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte("Access denied"))
 	}))
@@ -524,6 +528,7 @@ func TestHostStopAfterRedirectStopsTheBlockingHost(t *testing.T) {
 	_, ok := cache.Stopped(target)
 	require.False(t, ok, "the host that only redirected is not stopped")
 	require.Equal(t, int32(3), originHits.Load(), "requests to it go on")
+	require.Equal(t, int32(1), blockingHits.Load(), "its redirects to the stopped host are not followed")
 	rule, ok := cache.Stopped(contextargs.NewWithInput(context.Background(), blocking.URL))
 	require.True(t, ok, "the host that served the block page is stopped")
 	require.Equal(t, "block-page", rule)
