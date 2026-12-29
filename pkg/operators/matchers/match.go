@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -553,7 +554,13 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			// as a string parameter instead. A literal the template wrote stays a
 			// TIME constant, as the expression language reads it.
 			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
-			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
+			// A value the scan supplied can make the resolved expression long but
+			// not deep, so only its nesting is checked. One that is still too deep
+			// is skipped the way an expression that cannot be parsed is.
+			err = expressions.CheckExpressionNesting(resolvedExpression)
+			if err == nil {
+				expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
+			}
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {

@@ -10,6 +10,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
@@ -115,6 +116,12 @@ func (matcher *Matcher) CompileMatchers() error {
 		// The marker check depends on the expression text alone, so it is done
 		// once here instead of on every evaluation.
 		matcher.dslMarkers = append(matcher.dslMarkers, dslmarkers.HasMarkers(dslExpression))
+
+		// The expression is not quoted in the error: a template that broke the
+		// limit wrote text far too large to carry in a message.
+		if err := expressions.CheckExpressionLimits(dslExpression); err != nil {
+			return fmt.Errorf("could not compile DSL expression: %w", err)
+		}
 
 		if cached, err := cache.DSL().GetIFPresent(dslExpression); err == nil && cached != nil {
 			matcher.dslCompiled = append(matcher.dslCompiled, cached)

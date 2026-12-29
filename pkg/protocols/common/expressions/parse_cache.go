@@ -73,6 +73,12 @@ var (
 // previous parse of the same source. A parsed expression is immutable and safe
 // to evaluate from several goroutines.
 func compileExpression(source string) (*govaluate.EvaluableExpression, error) {
+	// A template's variable values reach this without going through
+	// evaluateExpression, so the limits are checked here as well.
+	if err := CheckExpressionLimits(source); err != nil {
+		return nil, err
+	}
+
 	cacheable := len(source) <= maxCachedSourceLen
 	if cacheable {
 		if cached, ok := compiledCache.load(source); ok {
@@ -154,6 +160,12 @@ func accessorRoots(compiled *govaluate.EvaluableExpression) []string {
 // parsesWithoutFunctions reports whether source is a valid expression that
 // needs no helper functions.
 func parsesWithoutFunctions(source string) bool {
+	// A source past the limits is not parsed at all: the planner would either
+	// refuse it or take the scan down, and both answers are "not an expression".
+	if err := CheckExpressionLimits(source); err != nil {
+		return false
+	}
+
 	cacheable := len(source) <= maxCachedSourceLen
 	if cacheable {
 		if ok, found := plainParseCache.load(source); found {
