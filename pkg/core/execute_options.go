@@ -202,7 +202,8 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 		position := index
 		index++
 
-		if resumeFromInfo.IsCompleted() || position < resumeFromInfo.GetSkipUnder() {
+		if resumeFromInfo.IsCompleted() || position < resumeFromInfo.GetSkipUnder() ||
+			(resumeFromInfo.GetInputsDone() && !resumeFromInfo.IsInFlight(position)) {
 			e.options.Logger.Debug().Msgf("Skipping %q: Resume - Target already processed", value.Input)
 			e.tasksDone(int64(getSelectedCount(templatesList, e.selectionFor(value))))
 
@@ -225,9 +226,7 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 			// whose result never reached a sink. Both stay in flight, so the resumed
 			// scan runs them again.
 			if ctx.Err() == nil && persisted {
-				currentInfo.Lock()
-				delete(currentInfo.InFlight, position)
-				currentInfo.Unlock()
+				currentInfo.FinishTarget(position)
 			}
 			if !persisted {
 				writeFailed.Store(true)
@@ -244,6 +243,9 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	// arrives later and cannot be written reopens its own target.
 	if ctx.Err() == nil && !writeFailed.Load() {
 		currentInfo.MarkCompleted()
+	} else if ctx.Err() == nil {
+		// every other target is done, so a resume repeats only those in flight
+		currentInfo.MarkInputsDone()
 	}
 
 	return results

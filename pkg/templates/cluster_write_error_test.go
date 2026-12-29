@@ -87,3 +87,62 @@ func TestClusterReportsAnUnpersistedResult(t *testing.T) {
 	require.True(t, matched, "a cluster reports the match one of its members made")
 	require.True(t, output.IsResultNotPersisted(err), "the refused result was not reported to the caller")
 }
+
+// failingResultRequest reports one event and then fails, as a request that
+// matched before a later step errored does.
+type failingResultRequest struct {
+	resultRequest
+
+	err error
+}
+
+func (r failingResultRequest) ExecuteWithResults(
+	input *contextargs.Context, dynamic, previous output.InternalEvent, callback protocols.OutputEventCallback,
+) error {
+	_ = r.resultRequest.ExecuteWithResults(input, dynamic, previous, callback)
+	return r.err
+}
+
+// A refused result next to a request error is still reported: the request
+// error alone would let core count the target as done.
+//
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestClusterReportsAnUnpersistedResultNextToARequestError(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "cluster-test",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "cluster-test"},
+	})
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+
+	writer, ok := executerOpts.Output.(*testutils.MockOutputWriter)
+	require.True(t, ok)
+	writer.WriteErr = errors.New("no space left on device")
+
+	requestErr := errors.New("connection reset")
+	cluster := &ClusterExecuter{
+		requests: failingResultRequest{
+			resultRequest: newResultRequest(&output.InternalWrappedEvent{
+				InternalEvent: map[string]interface{}{"body": "hello world"},
+			}),
+			err: requestErr,
+		},
+		operators: []*clusteredOperator{{
+			templateID:   "cluster-test",
+			templatePath: "cluster-test.yaml",
+			operator: &operators.Operators{Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"hello"},
+				Part:  "body",
+			}}},
+		}},
+		templateType: templateTypes.HTTPProtocol,
+		options:      executerOpts,
+	}
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com"))
+
+	_, err := cluster.Execute(ctx)
+	require.ErrorIs(t, err, requestErr, "the request error is kept")
+	require.True(t, output.IsResultNotPersisted(err), "the refused result was dropped next to the request error")
+}

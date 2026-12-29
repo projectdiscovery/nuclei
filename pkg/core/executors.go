@@ -123,12 +123,11 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	resumeCompleted := resumeFromInfo.IsCompleted()
 	resumeSkipUnder := resumeFromInfo.GetSkipUnder()
 	resumeDoAbove := resumeFromInfo.GetDoAbove()
+	resumeInputsDone := resumeFromInfo.GetInputsDone()
 
 	// track progression
 	cleanupInFlight := func(index uint32) {
-		currentInfo.Lock()
-		delete(currentInfo.InFlight, index)
-		currentInfo.Unlock()
+		currentInfo.FinishTarget(index)
 	}
 
 	// task represents a single target execution unit
@@ -199,6 +198,8 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 			e.options.Logger.Debug().Msgf("[%s] Repeating \"%s\": Resume - Target wasn't completed", template.ID, scannedValue.Input)
 			// skip is already false, but leaving it here for clarity
 			skip = false
+		} else if resumeInputsDone { // the scan went through every input, this one was done
+			skip = true
 		} else if index > resumeDoAbove { // index above the sliding window (bulk-size)
 			// skip is already false - but leaving it here for clarity
 			skip = false
@@ -271,6 +272,8 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 	// it belongs to is still in flight, and a completed template would make the
 	// next resume skip it along with everything else.
 	if writeFailed.Load() {
+		// every other target is done, so a resume repeats only those in flight
+		currentInfo.MarkInputsDone()
 		return
 	}
 

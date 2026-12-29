@@ -519,8 +519,14 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 
 	writeErrMu.Lock()
 	defer writeErrMu.Unlock()
-	if clusterWriteErr != nil && err == nil {
-		err = clusterWriteErr
+	if clusterWriteErr != nil {
+		// joined, as TemplateExecuter.Execute does, so a request error next to
+		// a refused result does not hide the lost result from the caller
+		if err == nil {
+			err = clusterWriteErr
+		} else {
+			err = errors.Join(err, clusterWriteErr)
+		}
 	}
 	return results.Load(), err
 }
