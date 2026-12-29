@@ -252,6 +252,16 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 			}
 			continue
 		}
+		// A glob selects the files the directory walk would: templates only,
+		// with excluded directories checked relative to the glob's search root,
+		// so a root named like an excluded directory still yields its templates.
+		checkPath := match
+		if rel, relErr := filepath.Rel(searchRoot, match); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			checkPath = rel
+		}
+		if !config.IsTemplateWithRoot(checkPath, "") {
+			continue
+		}
 		if _, ok := processed[match]; !ok {
 			processed[match] = struct{}{}
 			results = append(results, match)
