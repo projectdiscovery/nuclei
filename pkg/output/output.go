@@ -671,16 +671,6 @@ type JSONLogRequest struct {
 	Attrs     interface{} `json:"attrs,omitempty"`
 }
 
-// logFilesConfigured reports whether a log file is already open. The handles are
-// set by resolve under openMu, so they are read under the same lock here: the
-// first log write of a scan can open one while another request reads this.
-func (w *StandardWriter) logFilesConfigured() bool {
-	w.openMu.Lock()
-	defer w.openMu.Unlock()
-
-	return w.traceFile != nil || w.errorFile != nil
-}
-
 // checkDistinctArtifactPaths refuses two artifacts that name the same file, since
 // the one opened last truncates what the other has written. A path that exists is
 // compared by file identity to catch hard links. Resolve existing path parents
@@ -724,7 +714,11 @@ func checkDistinctArtifactPaths(artifacts ...*artifact) error {
 
 // Request writes a log the requests trace log
 func (w *StandardWriter) Request(templatePath, input, requestType string, requestErr error) {
-	if !w.logFilesConfigured() && !w.traceArtifact.configured() && !w.errorArtifact.configured() && w.JSONLogRequestHook == nil {
+	// The artifacts are checked before the handles: traceFile and errorFile are
+	// only ever set for a configured artifact, so a scan with no -tlog, no -elog
+	// and no hook returns here instead of taking openMu on every request of every
+	// scan to read handles that cannot have changed.
+	if !w.traceArtifact.configured() && !w.errorArtifact.configured() && w.traceFile == nil && w.errorFile == nil && w.JSONLogRequestHook == nil {
 		return
 	}
 

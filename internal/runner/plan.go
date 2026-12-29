@@ -47,6 +47,10 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	if err != nil {
 		return err
 	}
+	// An entry or a summary that fails to encode returns without a Commit, so the
+	// sink is released on every path: Release closes the descriptor and removes
+	// the temporary file, and it is a no-op after a Commit.
+	defer func() { _ = writer.Release() }()
 
 	var summary planSummary
 	var headlessCost, longest int
