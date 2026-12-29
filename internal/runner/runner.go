@@ -29,6 +29,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/parser"
 	outputstats "github.com/projectdiscovery/nuclei/v3/pkg/output/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan/events"
+	tmplexecutils "github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	uncoverlib "github.com/projectdiscovery/uncover"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
@@ -992,6 +993,10 @@ func (r *Runner) RunEnumeration() error {
 	// positions dropped before the engine applies them.
 	r.applyInputsDigest()
 
+	// a new scan starts with no interactsh failures recorded: the count lives in
+	// the process-wide stats store, and this scan's summary must report its own
+	tmplexecutils.ResetInteractshUnavailable()
+
 	// display execution info like version , templates used etc
 	r.displayExecutionInfo(store)
 
@@ -1084,6 +1089,17 @@ func (r *Runner) RunEnumeration() error {
 			tracker.PrintStats()
 		}
 	}
+
+	// A template that could not run for want of an interaction URL is counted
+	// while the scan runs, so it is reported here rather than with the startup
+	// statistics: "no results found" must not stand in for "did not run". The
+	// cause goes with it, once, at the level the count below is printed at, so
+	// -silent shows both lines or neither: the per-request warning is hidden at
+	// the default verbosity.
+	if cause := tmplexecutils.InteractshUnavailableCause(); cause != "" {
+		gologger.Error().Label("WRN").Msgf("Could not get an interaction URL, so templates that need one cannot run: %s", cause)
+	}
+	stats.Display(templates.InteractshUnavailableStats)
 
 	// todo: error propagation without canonical straight error check is required by cloud?
 	// use safe dereferencing to avoid potential panics in case of previous unchecked errors

@@ -20,9 +20,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	commoninteractsh "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	tmplexecutils "github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/stretchr/testify/require"
 )
@@ -470,4 +473,34 @@ func TestFlowRuntimeIsNotSharedAcrossTemplates(t *testing.T) {
 		execute("testcases/flow-runtime-first.yaml")
 		require.True(t, execute("testcases/flow-runtime-second.yaml"), "second flow ran in a runtime changed by another template (run %d)", i)
 	}
+}
+
+// A flow that calls http() with no id runs every block of the protocol through
+// a loop of its own, which used to return an interactsh-unavailable error
+// without recording it. The template then reported neither its count nor its
+// cause, and a scan against an unreachable OAST server read as "no results
+// found" for it.
+func TestFlowWithoutIdRecordsAnUnavailableInteractshClient(t *testing.T) {
+	setup()
+	stats.NewEntry("interactsh-unavailable-requests", "Found %d template[s] that could not run without an interactsh client")
+	tmplexecutils.ResetInteractshUnavailable()
+
+	// a client whose initialization fails: the scan has one, and it cannot make
+	// an interaction URL
+	client, err := commoninteractsh.New(&commoninteractsh.Options{ServerURL: "http://127.0.0.1:1"})
+	require.NoError(t, err)
+	executerOpts.Interactsh = client
+	defer client.Close()
+
+	Template, err := templates.Parse("testcases/flow-no-id-interactsh-unavailable.yaml", nil, executerOpts)
+	require.Nil(t, err, "could not parse template")
+	require.NotEmpty(t, Template.Flow, "not a flow template")
+	require.Nil(t, Template.Executer.Compile(), "could not compile template")
+
+	input := contextargs.NewWithInput(context.Background(), "http://127.0.0.1:1")
+	_, _ = Template.Executer.Execute(scan.NewScanContext(context.Background(), input))
+
+	require.Equal(t, int64(1), stats.GetValue("interactsh-unavailable-requests"),
+		"the template that could not run is counted")
+	require.NotEmpty(t, tmplexecutils.InteractshUnavailableCause(), "the cause reaches the summary")
 }

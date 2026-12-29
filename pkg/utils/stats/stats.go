@@ -36,6 +36,11 @@ func Increment(name string) {
 	Default.Increment(name)
 }
 
+// Reset clears the value for a name, keeping the description registered for it.
+func Reset(name string) {
+	Default.Reset(name)
+}
+
 // Display displays the stats for a name
 func Display(name string) {
 	Default.Display(name)
@@ -74,6 +79,15 @@ func (s *Storage) Increment(name string) {
 		return
 	}
 	data.value.Add(1)
+}
+
+// Reset sets the value for a name back to zero, keeping its description.
+func (s *Storage) Reset(name string) {
+	data, ok := s.data.Get(name)
+	if !ok {
+		return
+	}
+	data.value.Store(0)
 }
 
 // Display displays the stats for a name

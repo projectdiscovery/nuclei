@@ -134,10 +134,19 @@ func (r *Runner) Run(
 			counter.Add(1)
 		}
 	}
+	interactshDisabled := r.options.Options != nil && r.options.Options.NoInteractsh
+	// A block that could not run for want of an interaction URL never leaves, so
+	// the scan records it here: generic, multiproto and every flow loop run their
+	// blocks through Run, and a caller cannot forget it. A request without an
+	// interaction URL is what the user asked for with -ni, not an unreachable
+	// OAST server, so it is not recorded then.
+	if err != nil && ctx.Context().Err() == nil && !interactshDisabled {
+		NoteInteractshUnavailable(r.options.TemplateID, err)
+	}
 	// A cancelled scan is not a failed request: the engine reports the context
 	// error the caller returns, and a warning here would print it twice.
 	if err != nil && r.logFailures && ctx.Context().Err() == nil {
-		LogRequestError(ctx, r.options.TemplateID, err)
+		logRequestError(ctx, r.options.TemplateID, err)
 	}
 
 	return err
