@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
@@ -102,7 +103,11 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 		}
 
 		if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
-			// gologger.Warning().Msgf("could not set value due to format restriction original(%s, %s[%T]) , new(%s,%s[%T])", key, valueStr, value, key, evaluated, evaluated)
+			// The payload does not fit the type the value has, as a number does not
+			// take "abc". The point is not fuzzed, so it is counted and reported
+			// instead of dropped in silence: a scan that skipped a fuzz point looks
+			// exactly like a scan that found nothing there.
+			rule.recordSkippedFuzzPoint(key, evaluated)
 			return nil
 		}
 		if rule.modeType == multipleModeType {
@@ -287,6 +292,16 @@ func escapePayload(ruleComponent component.Component, key, value string) string 
 		return escaper.EscapePayload(key, value)
 	}
 	return value
+}
+
+// recordSkippedFuzzPoint counts a fuzz point the component refused the payload
+// for, and says so once per rule. It is reported once because a rule with many
+// payloads would otherwise repeat the same warning for every one of them.
+func (rule *Rule) recordSkippedFuzzPoint(key, value string) {
+	rule.skipped.Add(1)
+	rule.skipOnce.Do(func() {
+		gologger.Warning().Msgf("fuzz point %q was skipped: the payload %q cannot be written to a value of that type, so it was not sent; later skips of this rule are counted but not reported", key, value)
+	})
 }
 
 // restoreComponentValue returns the value to set to restore a component value.
