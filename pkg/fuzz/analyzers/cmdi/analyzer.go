@@ -87,6 +87,9 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 	for _, sep := range commandSeparators {
 		body, err := analyzers.SendValueAndReadBody(options, gr.OriginalValue+sep)
 		if err != nil {
+			if analyzers.IsRateLimitRefusal(err) {
+				return false, "", err
+			}
 			continue
 		}
 		if MatchCommandOutput(body) {
