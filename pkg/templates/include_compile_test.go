@@ -132,7 +132,7 @@ func TestParsePicksUpAChangedInclude(t *testing.T) {
 }
 
 // TestParsePicksUpAnIncludeCreatedLater guards the compile path against a
-// directive that could not be resolved: the parent's bytes are unchanged, so
+// directive whose target appears later: the parent file never changes, so
 // nothing about the file says the template is settled, and the parse after the
 // included file appears has to expand it. The parser's own cache is covered by
 // TestParseTemplateKeepsAnIncludeTemplateListed.
@@ -151,9 +151,9 @@ func TestParsePicksUpAnIncludeCreatedLater(t *testing.T) {
 	options.Options.NoStrictSyntax = true
 	options.TemplatePath = templatePath
 
-	first, err := templates.Parse(templatePath, nil, options)
-	require.NoError(t, err)
-	require.NotContains(t, first.RequestsHTTP[0].Payloads, "users", "a directive with no target must not add a payload")
+	// a directive with no target is reported rather than dropped
+	_, err := templates.Parse(templatePath, nil, options)
+	require.ErrorContains(t, err, "does not exist")
 
 	// the parent is untouched; only the file it includes appears
 	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - admin\n"), 0o600))
@@ -187,7 +187,7 @@ func TestParseTemplateDoesNotCacheAnUnresolvedInclude(t *testing.T) {
 	// the loader's order: the parser reads the source before the template is
 	// compiled, and the included file does not exist yet
 	_, err := options.Parser.ParseTemplate(templatePath, options.Catalog)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "does not exist")
 
 	require.NoError(t, os.WriteFile(childPath, []byte("  users:\n    - admin\n"), 0o600))
 
