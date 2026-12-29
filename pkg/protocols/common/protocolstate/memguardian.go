@@ -3,6 +3,7 @@ package protocolstate
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/docker/go-units"
@@ -100,7 +101,38 @@ func StopActiveMemGuardian() {
 	}
 }
 
+const (
+	lowMemoryOverrideUnset int32 = iota
+	lowMemoryOverrideOff
+	lowMemoryOverrideOn
+)
+
+// lowMemoryOverride replaces the guardian's own signal while it is set. The
+// guardian keeps refreshing that signal from the machine's memory, so a test
+// that needs the pressure on or off cannot rely on the flag alone: on a loaded
+// runner the real signal comes back on its own.
+var lowMemoryOverride atomic.Int32
+
+// OverrideLowMemory makes IsLowOnMemory report low while low is true and not low
+// while it is false, until the returned function is called. It is for tests: the
+// pressure they need must not depend on how loaded the machine is.
+func OverrideLowMemory(low bool) (restore func()) {
+	previous := lowMemoryOverride.Load()
+	if low {
+		lowMemoryOverride.Store(lowMemoryOverrideOn)
+	} else {
+		lowMemoryOverride.Store(lowMemoryOverrideOff)
+	}
+	return func() { lowMemoryOverride.Store(previous) }
+}
+
 func IsLowOnMemory() bool {
+	switch lowMemoryOverride.Load() {
+	case lowMemoryOverrideOn:
+		return true
+	case lowMemoryOverrideOff:
+		return false
+	}
 	if memguardian.DefaultMemGuardian != nil && memguardian.DefaultMemGuardian.Warning.Load() {
 		return true
 	}

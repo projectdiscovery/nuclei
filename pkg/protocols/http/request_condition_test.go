@@ -26,8 +26,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/projectdiscovery/utils/memguardian"
 )
 
 func TestIndexedResponsePayloadCannotUseIndependentRequestThreads(t *testing.T) {
@@ -128,9 +128,10 @@ func TestIndexedResponsePayloadThreadsKeepPairsOrdered(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	var firstStarted atomic.Int32
 	var firstActive atomic.Int32
@@ -351,9 +352,10 @@ func TestIndexedResponsePayloadThreadsStopAfterFirstMatch(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	// Miss payloads are held until the match is reported, otherwise a slow
 	// match worker lets the other worker drain every miss before the stop.
@@ -430,9 +432,10 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	// The gauge is swapped per case: the capped cases probe their cap, the
 	// grouped one only has a floor to reach.
@@ -464,7 +467,7 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		{name: "grouped", payloadThreads: 10, minimumActive: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			memguardian.DefaultMemGuardian.Warning.Store(tc.lowMemory)
+			t.Cleanup(protocolstate.OverrideLowMemory(tc.lowMemory))
 			var gauge *overlapGauge
 			if tc.maximumActive > 0 {
 				gauge = newOverlapCapGauge(tc.maximumActive)
@@ -543,9 +546,10 @@ func TestIndexedResponsePayloadThreadsPreserveCachePoisoningDetection(t *testing
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	var mu sync.Mutex
 	cache := make(map[string]string)

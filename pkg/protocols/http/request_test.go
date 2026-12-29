@@ -37,7 +37,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
-	"github.com/projectdiscovery/utils/memguardian"
 )
 
 func executeDynamicHTTPTestRequest(t *testing.T, request *Request, target string) {
@@ -1866,9 +1865,10 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected rather than read from the machine: the guardian
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	// GuardThreadsOrDefault takes the 20 threads down to 4, so the guarded run
 	// has to reach 4 requests in flight and the run after the pressure clears
@@ -1914,7 +1914,7 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	gauge.requireReached(t, 4, "the guarded run")
 	require.Equal(t, int32(4), gauge.maximum.Load(), "the guard has to cap the payload concurrency at 4")
 
-	memguardian.DefaultMemGuardian.Warning.Store(false)
+	protocolstate.OverrideLowMemory(false)
 	gauge.reset(5)
 	matched.Store(0)
 	require.NoError(t, request.ExecuteWithResults(
@@ -1939,9 +1939,10 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	options.PayloadConcurrency = 25
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected rather than read from the machine: the guardian
+	// refreshes its own flag from real memory on a timer, so on a loaded runner
+	// the flag comes back on its own and the second phase cannot prove release
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	guarded := int32(protocolstate.GuardThreadsOrDefault(options.PayloadConcurrency))
 	gauge := newOverlapGauge(guarded)
