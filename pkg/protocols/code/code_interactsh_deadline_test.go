@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
@@ -91,6 +92,65 @@ func TestCodeProtocolRegistersInteractshForATimedOutRun(t *testing.T) {
 	require.Len(t, recorder.requests, 1)
 	require.NotContains(t, recorder.requests[0].Event.InternalEvent, "response",
 		"the registered event carries a response for a run that never finished")
+
+	// a late interaction is matched against the registered event: a matcher on
+	// the interaction still fires, one that needs the output never does, even
+	// when negated
+	late := map[string]interface{}{"interactsh_protocol": "dns"}
+	for k, v := range recorder.requests[0].Event.InternalEvent {
+		late[k] = v
+	}
+	newDSL := func(expr string, negative bool) *matchers.Matcher {
+		m := &matchers.Matcher{Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher}, DSL: []string{expr}, Negative: negative}
+		require.NoError(t, m.CompileMatchers())
+		return m
+	}
+	matched, _ := recorder.requests[0].MatchFunc(late, newDSL(`contains(interactsh_protocol, "dns")`, false))
+	require.True(t, matched, "a late interaction is no longer attributed to the stopped run")
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL("len(response) == 0", true))
+	require.False(t, matched, "a negative matcher on the output matched a run whose output was never read")
+	// the same holds for every other key the stopped run does not have
+	for _, expr := range []string{`contains(stderr, "x")`, `contains(code_response, "x")`} {
+		matched, _ = recorder.requests[0].MatchFunc(late, newDSL(expr, true))
+		require.False(t, matched, "a negative matcher on %s matched a run that has no such key", expr)
+		matched, _ = recorder.requests[0].MatchFunc(late, newDSL(expr, false))
+		require.False(t, matched, "a matcher on %s matched a run that has no such key", expr)
+	}
+
+	// several expressions: with or, the expression that can be read still decides
+	// and a late interaction matches; with and, or with a negation, one expression
+	// that cannot be read leaves no match
+	multi := func(condition string, negative bool, exprs ...string) *matchers.Matcher {
+		m := &matchers.Matcher{Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher}, DSL: exprs, Condition: condition, Negative: negative}
+		require.NoError(t, m.CompileMatchers())
+		return m
+	}
+	unreadable, readable, wrong := `contains(stderr, "x")`, `contains(interactsh_protocol, "dns")`, `contains(interactsh_protocol, "http")`
+	for _, order := range [][]string{{unreadable, readable}, {readable, unreadable}} {
+		matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, order...))
+		require.True(t, matched, "an or matcher did not fire on the late interaction with %v", order)
+		matched, _ = recorder.requests[0].MatchFunc(late, multi("and", false, order...))
+		require.False(t, matched, "an and matcher fired with an expression that cannot be read: %v", order)
+		matched, _ = recorder.requests[0].MatchFunc(late, multi("or", true, order...))
+		require.False(t, matched, "a negative or matcher fired with an expression that cannot be read: %v", order)
+	}
+	matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, unreadable, wrong))
+	require.False(t, matched, "an or matcher fired although the readable expression is false")
+	matched, _ = recorder.requests[0].MatchFunc(late, multi("or", false, unreadable, "len(response) == 0"))
+	require.False(t, matched, "an or matcher fired with nothing it can read")
+
+	// an expression that cannot be evaluated, such as a comparison between a
+	// string and a number, has nothing to read either, and a negation must not
+	// turn that into a match
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL(`interactsh_protocol > 0`, true))
+	require.False(t, matched, "a negative matcher matched an expression that cannot be evaluated")
+
+	// the evaluator's short circuit decides: the first operand answers without
+	// the key the run does not have, so the expression is readable
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL(`interactsh_protocol == "dns" || stderr == "x"`, false))
+	require.True(t, matched, "an expression whose short circuit decides was discarded for a key the run does not have")
+	matched, _ = recorder.requests[0].MatchFunc(late, newDSL(`interactsh_protocol == "http" && stderr == "x"`, true))
+	require.True(t, matched, "a negative matcher did not match an expression that evaluates to false")
 }
 
 // a run the scan itself stopped registers nothing: there is no interaction to

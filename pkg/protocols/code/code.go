@@ -529,9 +529,56 @@ func (request *Request) registerInteractshWithoutResponse(input *contextargs.Con
 		MakeResultFunc: request.MakeResultEvent,
 		Event:          event,
 		Operators:      request.CompiledOperators,
-		MatchFunc:      request.Match,
+		MatchFunc:      request.matchWithoutResponse,
 		ExtractFunc:    request.Extract,
 	})
+}
+
+// matchWithoutResponse matches the event of a run that did not finish. Such a
+// run has no response, no stderr and, in a flow or multi protocol template, none
+// of the prefixed copies of them. An expression that reads a key the event does
+// not have has nothing to read, so it is never a match, and a negation never
+// turns it into one. A matcher on the interaction itself is matched as usual.
+//
+// With the and condition one such expression decides the matcher. With the or
+// condition the expressions that can be read are still evaluated, as they are
+// for any event, so a late interaction matches through its own expression. A
+// negative matcher with such an expression does not match.
+func (request *Request) matchWithoutResponse(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
+	if matcher.GetType() != matchers.DSLMatcher {
+		if matcher.NeedsResponse() {
+			return false, nil
+		}
+		return request.Match(data, matcher)
+	}
+	evalCtx := request.options.EvalContext()
+	var readable []string
+	for i, expression := range matcher.DSL {
+		// an expression that reads the response, which a stopped run never has,
+		// says nothing about this event
+		if matchers.DSLMentionsResponse([]string{expression}) {
+			continue
+		}
+		// the matcher's own evaluation decides, so a marker in the expression is
+		// resolved and a result that is not a boolean is not read as a mismatch
+		result, err := matcher.EvalDSLExpression(i, data, evalCtx)
+		if err != nil || !result.Readable || result.EmptyNeedle {
+			continue
+		}
+		readable = append(readable, expression)
+	}
+	if len(readable) == len(matcher.DSL) {
+		return request.Match(data, matcher)
+	}
+	if len(readable) == 0 || matcher.Negative || strings.EqualFold(matcher.Condition, "and") {
+		return false, nil
+	}
+	narrowed := *matcher
+	narrowed.DSL = readable
+	if err := narrowed.CompileMatchers(); err != nil {
+		return false, nil
+	}
+	return request.Match(data, &narrowed)
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their
