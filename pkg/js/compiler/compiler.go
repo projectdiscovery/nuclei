@@ -212,15 +212,122 @@ func CanRunAsIIFE(script string) bool {
 	return stringsutil.ContainsAny(script, exportAsToken, exportToken)
 }
 
-// SourceIIFEMode is a mode where the script is wrapped in a function and compiled.
-// This is used when the script is not exported or exported as a function.
+// SourceIIFEMode compiles a script for the pooled path. A script that calls
+// Export or ExportAs is wrapped in a function. Any other script compiles as it
+// is, and gets the wrapper only when it doesn't compile without one, such as a
+// script with a top-level return.
 func SourceIIFEMode(script string, strict bool) (*goja.Program, error) {
+	// A function body drops the completion value of its last statement, which is
+	// the result of the same script on the plain path, so a pooled script that
+	// ends on an expression would return nothing where the plain path returns it.
+	// A script that never calls an export helper is only pooled because the token
+	// appears in its text, in a comment or a name, so it runs as it is and keeps
+	// that value. A script that does export keeps the wrapper: Export writes the
+	// output, and the value of a trailing statement must not be appended to it.
+	if !callsAnExportHelper(script) {
+		if program, err := goja.Compile("", script, strict); err == nil {
+			return program, nil
+		}
+	}
 	val := fmt.Sprintf(`
 		(function() {
 			%s
 		})()
 	`, script)
 	return goja.Compile("", val, strict)
+}
+
+// callsAnExportHelper reports whether a script calls Export or ExportAs, rather
+// than only carrying the token in its text. The call is found outside strings and
+// comments, so whitespace or a comment between the helper's name and its opening
+// parenthesis does not hide it: a script the wrapper is skipped for keeps the
+// completion value of its last statement, and that value would be appended to
+// what the helper already wrote.
+func callsAnExportHelper(script string) bool {
+	for i := 0; i < len(script); {
+		switch c := script[i]; {
+		case c == '/' && i+1 < len(script) && script[i+1] == '/':
+			i = skipToLineEnd(script, i)
+		case c == '/' && i+1 < len(script) && script[i+1] == '*':
+			i = skipBlockComment(script, i)
+		case c == '"' || c == '\'' || c == '`':
+			i = skipString(script, i)
+		case isIdentifierStart(c):
+			start := i
+			for i < len(script) && isIdentifierPart(script[i]) {
+				i++
+			}
+			name := script[start:i]
+			if name == exportToken || name == exportAsToken {
+				if next := skipSpaceAndComments(script, i); next < len(script) && script[next] == '(' {
+					return true
+				}
+			}
+		default:
+			i++
+		}
+	}
+	return false
+}
+
+// skipSpaceAndComments returns the offset of the first byte at or after i that is
+// neither whitespace nor part of a comment.
+func skipSpaceAndComments(script string, i int) int {
+	for i < len(script) {
+		switch c := script[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		case c == '/' && i+1 < len(script) && script[i+1] == '/':
+			i = skipToLineEnd(script, i)
+		case c == '/' && i+1 < len(script) && script[i+1] == '*':
+			i = skipBlockComment(script, i)
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipToLineEnd(script string, i int) int {
+	for i < len(script) && script[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func skipBlockComment(script string, i int) int {
+	i += 2
+	for i+1 < len(script) {
+		if script[i] == '*' && script[i+1] == '/' {
+			return i + 2
+		}
+		i++
+	}
+	return len(script)
+}
+
+func skipString(script string, i int) int {
+	quote := script[i]
+	i++
+	for i < len(script) {
+		switch script[i] {
+		case '\\':
+			i += 2
+			continue
+		case quote:
+			return i + 1
+		}
+		i++
+	}
+	return len(script)
+}
+
+func isIdentifierStart(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
+}
+
+func isIdentifierPart(c byte) bool {
+	return isIdentifierStart(c) || (c >= '0' && c <= '9')
 }
 
 // SourceAutoMode is a mode where the script is wrapped in a function and compiled.
@@ -230,12 +337,7 @@ func SourceAutoMode(script string, strict bool) (*goja.Program, error) {
 		// this will not be run in a pooled runtime
 		return goja.Compile("", script, strict)
 	}
-	val := fmt.Sprintf(`
-		(function() {
-			%s
-		})()
-	`, script)
-	return goja.Compile("", val, strict)
+	return SourceIIFEMode(script, strict)
 }
 
 // executionTimeout also bounds admission, with a fresh budget after a slot is acquired.
