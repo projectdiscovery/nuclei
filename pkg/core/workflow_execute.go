@@ -285,6 +285,11 @@ func (e *Engine) runWorkflowStep(
 					mainErr = err
 				} else {
 					gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
+					// one executer of the step lost a result: the step reports it
+					// even though the other executers still run
+					if output.IsResultNotPersisted(err) && mainErr == nil {
+						mainErr = err
+					}
 				}
 				continue
 			}

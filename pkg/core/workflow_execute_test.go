@@ -536,7 +536,7 @@ func (m *mockExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.Resu
 	for _, output := range m.outputs {
 		ctx.LogEvent(output)
 	}
-	return ctx.GenerateResult(), nil
+	return ctx.GenerateResult(), m.err
 }
 
 // A workflow step whose template runs its requests in parallel logs each result
@@ -798,4 +798,30 @@ func TestExecuteWorkflowReportsAnUnpersistedChildResult(t *testing.T) {
 	require.True(t, childRan.Load(), "the child step still runs")
 	require.True(t, matched, "the step that matched is still reported as a match")
 	require.True(t, output.IsResultNotPersisted(err), "the child's lost result was not reported")
+}
+
+// A matcher-mode step can load several templates through its tags, and each is
+// an executer of the step. A refused result from one of them must still reach
+// the scan, like one from a step with a single executer.
+func TestExecuteWorkflowMatcherStepReportsAnUnpersistedResult(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	writeErr := &output.ResultNotPersistedError{Err: errors.New("no space left on device")}
+
+	workflow := &workflows.Workflow{Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}}, Workflows: []*workflows.WorkflowTemplate{
+		{
+			ConfiguredMatchers: true,
+			Matchers:           []*workflows.Matcher{{Name: stringslice.StringSlice{Value: "x"}}},
+			Executers: []*workflows.ProtocolExecuterPair{
+				{Executer: &mockExecuter{result: true, err: writeErr}, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+				{Executer: &mockExecuter{result: true}, Options: &protocols.ExecutorOptions{Progress: progressBar}},
+			},
+		},
+	}}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	_, err := engine.executeWorkflowWithError(ctx, workflow)
+	require.True(t, output.IsResultNotPersisted(err), "the matcher step's lost result was not reported")
 }
