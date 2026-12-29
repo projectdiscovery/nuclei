@@ -575,7 +575,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					cloned.Form = url.Values{}
 					for k, v := range values {
-						cloned.Form.Set(k, types.ToString(v))
+						for _, item := range formFieldValuesForEncoding(v, mediaEncoding(value, k)) {
+							cloned.Form.Add(k, item)
+						}
 					}
 					encoded := cloned.Form.Encode()
 					cloned.ContentLength = int64(len(encoded))
@@ -592,11 +594,23 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 						v := values[k]
 						// This is a file if format is binary, otherwise field
 						if property, ok := value.Schema.Value.Properties[k]; ok && property.Value.Format == "binary" {
-							if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {
-								_, _ = writer.Write([]byte(types.ToString(v)))
+							for _, item := range formFieldValues(v) {
+								if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {
+									_, _ = writer.Write([]byte(item))
+								}
 							}
 						} else {
-							_ = multipartWriter.WriteField(k, types.ToString(v))
+							// OAS 3.0.3 ignores style and explode when the media type is not
+							// application/x-www-form-urlencoded, so a part is written per item
+							// there; 3.1 lets a document set them for multipart, and then they
+							// are honored.
+							items := formFieldValues(v)
+							if openapi31(opts.schema) {
+								items = formFieldValuesForEncoding(v, mediaEncoding(value, k))
+							}
+							for _, item := range items {
+								_ = multipartWriter.WriteField(k, item)
+							}
 						}
 					}
 					_ = multipartWriter.Close()
@@ -669,6 +683,73 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	return nil
 }
 
+// formFieldValues returns the values one form field carries. A field whose
+// schema is an array carries one value per item, which is what style form with
+// explode sends and what a form parser reads back; printing the slice would
+// send "[a b]" as a single value. Any other value is sent as it is, and an
+// array with no item still sends the field, with an empty value.
+func formFieldValues(value interface{}) []string {
+	switch items := value.(type) {
+	case []interface{}:
+		values := make([]string, 0, len(items))
+		for _, item := range items {
+			values = append(values, types.ToString(item))
+		}
+		if len(values) == 0 {
+			return []string{""}
+		}
+		return values
+	case []string:
+		// A Go caller can hand a schema an example typed as []string, which
+		// schema example generation keeps as it is, so the slice is split here
+		// too rather than printed as "[a b]".
+		if len(items) == 0 {
+			return []string{""}
+		}
+		return items
+	default:
+		return []string{types.ToString(value)}
+	}
+}
+
+// formFieldValuesForEncoding returns the values one form field carries, as the
+// media type's encoding for that property asks. A form body repeats the key per
+// item unless the encoding sets explode false, which joins the items into one
+// value with the separator its style names.
+func formFieldValuesForEncoding(value interface{}, encoding *openapi3.Encoding) []string {
+	items := formFieldValues(value)
+	if len(items) < 2 || encoding == nil {
+		return items
+	}
+	// A form body explodes by default; the spaceDelimited and pipeDelimited
+	// styles only describe the non-exploded form, so they default to false.
+	explode := encoding.Style == "" || encoding.Style == "form"
+	if encoding.Explode != nil {
+		explode = *encoding.Explode
+	}
+	if explode {
+		return items
+	}
+	separator := arraySeparator(encoding.Style)
+	return []string{strings.Join(items, separator)}
+}
+
+// openapi31 reports whether the document declares OpenAPI 3.1, where a
+// multipart encoding may set style and explode. OAS 3.0.3 ignores both when the
+// media type is not application/x-www-form-urlencoded.
+func openapi31(schema *openapi3.T) bool {
+	return schema != nil && strings.HasPrefix(schema.OpenAPI, "3.1")
+}
+
+// mediaEncoding returns the encoding a media type declares for a property, or
+// nil when it declares none.
+func mediaEncoding(mediaType *openapi3.MediaType, property string) *openapi3.Encoding {
+	if mediaType == nil || mediaType.Encoding == nil {
+		return nil
+	}
+	return mediaType.Encoding[property]
+}
+
 // multipartBoundaryFor returns a deterministic boundary that does not occur
 // in any part name or content, so a field value cannot end the body early.
 //
@@ -679,7 +760,11 @@ func multipartBoundaryFor(values map[string]interface{}) string {
 	occupied := make(map[int]struct{})
 	for key, value := range values {
 		recordBoundarySuffixes(occupied, key)
-		recordBoundarySuffixes(occupied, types.ToString(value))
+		// The part text is what formFieldValues writes for the property, one part
+		// per item, so each item's own text has to be scanned for the boundary.
+		for _, item := range formFieldValues(value) {
+			recordBoundarySuffixes(occupied, item)
+		}
 	}
 
 	for suffix := 0; ; suffix++ {
