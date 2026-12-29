@@ -1088,11 +1088,28 @@ var (
 	javascriptTemplateIndex      = regexp.MustCompile(`\btemplate\s*\[\s*(?:'([^']+)'|"([^"]+)")\s*\]`)
 )
 
+// javascriptWithoutCommentLines drops lines whose first non-blank characters
+// are //. Strings, block comments, and trailing comments stay unchanged so an
+// ambiguous use keeps every callback URL.
+func javascriptWithoutCommentLines(source string) string {
+	if !strings.Contains(source, "//") {
+		return source
+	}
+	lines := strings.Split(source, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "//") {
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // javascriptTemplateUsedOtherwise reports whether the sources use the template
 // object in any way other than template.name or template['name'], such as
 // passing it to a function or destructuring it.
 func javascriptTemplateUsedOtherwise(sources ...string) bool {
 	for _, source := range sources {
+		source = javascriptWithoutCommentLines(source)
 		uses := len(javascriptTemplateIdentifier.FindAllStringIndex(source, -1))
 		named := len(javascriptTemplateProperty.FindAllStringIndex(source, -1)) +
 			len(javascriptTemplateIndex.FindAllStringIndex(source, -1))
@@ -1110,6 +1127,7 @@ func javascriptTemplateReferences(sources ...string) []string {
 	var names []string
 	seen := make(map[string]struct{})
 	for _, source := range sources {
+		source = javascriptWithoutCommentLines(source)
 		for _, match := range javascriptTemplateProperty.FindAllStringSubmatch(source, -1) {
 			if _, ok := seen[match[1]]; !ok {
 				seen[match[1]] = struct{}{}

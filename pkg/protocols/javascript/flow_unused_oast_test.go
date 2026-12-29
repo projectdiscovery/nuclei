@@ -47,6 +47,7 @@ flow: javascript(1) && http(1)
 
 javascript:
   - code: |
+      // template
       function run() {
         return { success: true, response: "javascript-block" };
       }
