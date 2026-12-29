@@ -418,7 +418,6 @@ type runOptions struct {
 }
 
 // Copy returns a copy of the executeroptions structure
-
 func (e *ExecutorOptions) Copy() *ExecutorOptions {
 	copy := &ExecutorOptions{
 		optionsForRuns:               e.optionsForRuns,

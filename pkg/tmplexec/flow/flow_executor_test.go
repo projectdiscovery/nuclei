@@ -401,7 +401,6 @@ func TestFlowProgressEndsComplete(t *testing.T) {
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			hits.Store(0)
-			// each case is its own scan, which the engine starts this way
 			httpclientpool.ResetSharedResponses(executerOpts.Options)
 			p := &countingProgress{}
 			opts := executerOpts.Copy()
