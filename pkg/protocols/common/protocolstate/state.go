@@ -91,6 +91,7 @@ func Init(options *types.Options) error {
 		existingDialers.LocalFileAccessAllowed = options.AllowLocalFileAccess
 		existingDialers.RestrictLocalNetworkAccess = options.RestrictLocalNetworkAccess
 		existingDialers.ExcludeTargets = options.ExcludeTargets
+		existingDialers.ExcludedTargets = buildExcludedTargets(options.ExcludeTargets)
 		existingDialers.Unlock()
 		SetLfaAllowed(options)
 		return nil
@@ -257,6 +258,7 @@ func initDialers(options *types.Options) error {
 		LocalFileAccessAllowed:     options.AllowLocalFileAccess,
 		RestrictLocalNetworkAccess: options.RestrictLocalNetworkAccess,
 		ExcludeTargets:             options.ExcludeTargets,
+		ExcludedTargets:            buildExcludedTargets(options.ExcludeTargets),
 		SocksProxy:                 options.AliveSocksProxy != "",
 		SNIName:                    options.SNI,
 	}

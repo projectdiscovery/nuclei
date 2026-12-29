@@ -25,6 +25,10 @@ type Dialers struct {
 	LocalFileAccessAllowed     bool
 	RestrictLocalNetworkAccess bool
 	ExcludeTargets             []string
+	// ExcludedTargets is ExcludeTargets in canonical form, built once when the
+	// dialers are created. Every host check consults it, so the list is not
+	// canonicalized again per check.
+	ExcludedTargets map[string]struct{}
 	// SocksProxy reports whether TCP connections go through a SOCKS proxy.
 	// Raw sockets that cannot use it (e.g. javascript UDP sockets) refuse
 	// to open instead of bypassing it.
