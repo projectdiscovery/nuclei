@@ -40,7 +40,9 @@ func ReadIgnoreFile() (IgnoreFile, error) {
 		_ = file.Close()
 	}()
 
-	ignore, err := decodeIgnoreFile(file, false)
+	// strict: a key this struct does not know is a typo in the list of templates
+	// the user wanted blocked, and dropping it silently runs them instead
+	ignore, err := decodeIgnoreFile(file, true)
 	if err != nil {
 		return IgnoreFile{}, fmt.Errorf("error parsing %q: %w", path, err)
 	}

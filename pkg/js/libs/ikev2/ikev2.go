@@ -1,8 +1,11 @@
 package ikev2
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
+
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 )
 
 const (
@@ -47,7 +50,7 @@ func (m *IKEMessage) AppendPayload(payload any) error {
 	return nil
 }
 
-// Encode encodes the final IKE message
+// Encode encodes the final IKE message and returns it as a Uint8Array
 // @example
 // ```javascript
 // const ikev2 = require('nuclei/ikev2');
@@ -57,7 +60,15 @@ func (m *IKEMessage) AppendPayload(payload any) error {
 // message.AppendPayload(nonce);
 // log(message.Encode());
 // ```
-func (m *IKEMessage) Encode() ([]byte, error) {
+func (m *IKEMessage) Encode(ctx context.Context) (jsutils.Uint8Array, error) {
+	encoded, err := m.encode()
+	if err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, encoded)
+}
+
+func (m *IKEMessage) encode() ([]byte, error) {
 	firstNext := ikePayloadNone
 	if len(m.payloads) > 0 {
 		firstNext = m.payloads[0].payloadType()

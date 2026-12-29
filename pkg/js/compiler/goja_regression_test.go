@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,6 +26,8 @@ func TestCompileDeepNesting(t *testing.T) {
 // A context-first Go function called with fewer arguments used to panic in reflect.
 // The missing port must reach GetServerInfo as 0, so its dial error names 127.0.0.1:0.
 func TestContextFunctionMissingArguments(t *testing.T) {
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: t.Name()}))
+	t.Cleanup(func() { protocolstate.Close(t.Name()) })
 	result, err := executeScript(t, t.Name(), false, `require("nuclei/redis").GetServerInfo("127.0.0.1")`)
 	require.ErrorContains(t, err, "127.0.0.1:0")
 	errText, _ := result["error"].(string)

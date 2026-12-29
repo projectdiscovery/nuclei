@@ -136,10 +136,11 @@ func (r *Registry) Merge(input *contextargs.MetaInput, selection *Selection) {
 }
 
 // BindTech narrows input to the templates tech selects, as a `tech` target
-// line would. An input bound by a target line keeps its selection, also when a
-// plain duplicate widened it to every template: a union with tech would widen
-// a selection, replacing it would drop what the line asked for.
-func (r *Registry) BindTech(input *contextargs.MetaInput, tech []string) error {
+// line would, and records the versions detected for some of that tech. An
+// input bound by a target line keeps its selection, also when a plain
+// duplicate widened it to every template: a union with tech would widen a
+// selection, replacing it would drop what the line asked for.
+func (r *Registry) BindTech(input *contextargs.MetaInput, tech []string, versions map[string][]string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -147,7 +148,13 @@ func (r *Registry) BindTech(input *contextargs.MetaInput, tech []string) error {
 	if _, bound := r.targets[key]; bound {
 		return nil
 	}
-	compiled, err := r.internRule(selector{keyTech: tech})
+	sel := selector{keyTech: tech}
+	for name, detected := range versions {
+		for _, version := range detected {
+			sel[keyTechVersion] = append(sel[keyTechVersion], name+techVersionSeparator+version)
+		}
+	}
+	compiled, err := r.internRule(sel)
 	if err != nil {
 		return err
 	}
@@ -280,6 +287,21 @@ type Selection struct {
 }
 
 var _ protocols.TemplateSelection = (*Selection)(nil)
+
+// Key identifies the selection: the canonical keys of its rules, sorted. Targets
+// that select the same templates share a key, and a profile that now selects
+// another set for a target changes it.
+func (s *Selection) Key() string {
+	if s == nil {
+		return ""
+	}
+	keys := make([]string, len(s.rules))
+	for i, compiled := range s.rules {
+		keys[i] = compiled.key
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, "\x00")
+}
 
 // Allows reports whether the template loaded from templatePath is selected.
 // Templates unknown to Prepare are allowed rather than silently dropped.

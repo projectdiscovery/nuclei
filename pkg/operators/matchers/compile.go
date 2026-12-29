@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
@@ -18,10 +19,17 @@ func (matcher *Matcher) CompileMatchers() error {
 
 	// Support hexadecimal encoding for matchers too. hexWords records which words
 	// decoded to raw bytes, so matching folds those as bytes and the rest as text.
+	// Preserve prior hexWords marks so recompiling (for example after cloning
+	// from the compiled template cache) does not hex-decode already-decoded words.
+	prevHexWords := matcher.hexWords
 	matcher.hexWords = nil
 	if matcher.Encoding == "hex" {
 		matcher.hexWords = make([]bool, len(matcher.Words))
 		for i, word := range matcher.Words {
+			if i < len(prevHexWords) && prevHexWords[i] {
+				matcher.hexWords[i] = true
+				continue
+			}
 			// A word that does not decode is left as written. Published templates
 			// set encoding: hex next to plain words ("xfiles", "SQLDB2RA") and next
 			// to odd-length byte prefixes ("030000130ed"), so refusing them breaks
@@ -68,6 +76,14 @@ func (matcher *Matcher) CompileMatchers() error {
 		matcher.Part = "body"
 	}
 
+	// Reset compiled slices so repeated calls to CompileMatchers are idempotent
+	// and do not share backing arrays with cached templates.
+	matcher.regexCompiled = nil
+	matcher.offsetRegexCompiled = nil
+	matcher.binaryDecoded = nil
+	matcher.dslCompiled = nil
+	matcher.dslMarkers = nil
+
 	// Compile the regexes (with shared cache)
 	for _, regex := range matcher.Regex {
 		compiled, err := compileRegex(regex)
@@ -96,6 +112,10 @@ func (matcher *Matcher) CompileMatchers() error {
 
 	// Compile the dsl expressions (with shared cache)
 	for _, dslExpression := range matcher.DSL {
+		// The marker check depends on the expression text alone, so it is done
+		// once here instead of on every evaluation.
+		matcher.dslMarkers = append(matcher.dslMarkers, dslmarkers.HasMarkers(dslExpression))
+
 		if cached, err := cache.DSL().GetIFPresent(dslExpression); err == nil && cached != nil {
 			matcher.dslCompiled = append(matcher.dslCompiled, cached)
 			continue

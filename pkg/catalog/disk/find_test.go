@@ -2,6 +2,7 @@ package disk
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -416,4 +417,109 @@ func TestGetTemplatesPathResolvesEachDirectoryOnce(t *testing.T) {
 	_, errs = cat.GetTemplatesPath([]string{filepath.Join(root, "dir1", "*.yaml")})
 	require.Empty(t, errs)
 	require.Equal(t, 1, calls)
+}
+
+// TestGetTemplatesPathReportsUnreadableDirectory covers a tree that could not
+// be read completely: the templates that were found are still returned, and
+// the directory that could not be read is reported instead of being dropped
+// silently.
+func TestGetTemplatesPathReportsUnreadableDirectory(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "visible.yaml"), []byte("id: visible"), 0o600))
+
+	locked := filepath.Join(root, "locked")
+	require.NoError(t, os.MkdirAll(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "hidden.yaml"), []byte("id: hidden"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(locked, 0o755)
+	})
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	catalog := NewCatalog(root)
+	paths, errs := catalog.GetTemplatesPath([]string{root})
+
+	require.Contains(t, paths, filepath.Join(root, "visible.yaml"), "the templates that could be read are still returned")
+	require.Contains(t, errs, root, "a directory that could not be read is reported")
+}
+
+// TestGetTemplatesPathReportsUnreadableGlobMatch covers the same failure when
+// the tree is reached through a glob: the matches that could be read are
+// returned and the glob reports what it could not.
+func TestGetTemplatesPathReportsUnreadableGlobMatch(t *testing.T) {
+	root := t.TempDir()
+	open := filepath.Join(root, "open")
+	require.NoError(t, os.MkdirAll(open, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(open, "visible.yaml"), []byte("id: visible"), 0o600))
+
+	locked := filepath.Join(root, "locked")
+	require.NoError(t, os.MkdirAll(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "hidden.yaml"), []byte("id: hidden"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(locked, 0o755)
+	})
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	glob := filepath.Join(root, "*")
+	paths, errs := NewCatalog(root).GetTemplatesPath([]string{glob})
+
+	require.Contains(t, paths, filepath.Join(open, "visible.yaml"))
+	require.Contains(t, errs, glob, "a glob match that could not be read is reported")
+}
+
+// TestGetTemplatesPathSkipsExcludedDirectories covers a directory templates are
+// never loaded from: its read errors are not the gate's business, so the walk
+// skips it instead of failing -validate on a tree it could read completely for
+// every template that exists.
+func TestGetTemplatesPathSkipsExcludedDirectories(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "visible.yaml"), []byte("id: visible"), 0o600))
+
+	for _, name := range []string{".git", "helpers"} {
+		excluded := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(excluded, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(excluded, "hidden.yaml"), []byte("id: hidden"), 0o600))
+		require.NoError(t, os.Chmod(excluded, 0o000))
+		t.Cleanup(func() {
+			_ = os.Chmod(excluded, 0o755)
+		})
+	}
+	if _, err := os.ReadDir(filepath.Join(root, ".git")); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	catalog := NewCatalog(root)
+	for _, target := range []string{root, filepath.Join(root, "*")} {
+		paths, errs := catalog.GetTemplatesPath([]string{target})
+		require.Equal(t, []string{filepath.Join(root, "visible.yaml")}, paths)
+		require.Empty(t, errs, "an unreadable excluded directory is not reported for %s", target)
+	}
+}
+
+// A directory can be visible to stat and glob even when it cannot be listed.
+type blockedDirFS struct{ fstest.MapFS }
+
+func (f blockedDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == "root/helpers" {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrPermission}
+	}
+	return f.MapFS.ReadDir(name)
+}
+
+func TestEmbeddedGlobSkipsExcludedMatchedDirectories(t *testing.T) {
+	catalog := NewFSCatalog(blockedDirFS{fstest.MapFS{
+		"root/helpers/hidden.yaml":   {},
+		"root/visible/template.yaml": {},
+	}}, "")
+	paths, errs := catalog.GetTemplatesPath([]string{"root/*"})
+	require.Equal(t, []string{"root/visible/template.yaml"}, paths)
+	require.Empty(t, errs)
+
+	_, errs = catalog.GetTemplatesPath([]string{"root/helpers"})
+	require.Contains(t, errs, "root/helpers", "an explicitly requested root is walked")
 }

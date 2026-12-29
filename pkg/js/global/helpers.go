@@ -13,7 +13,7 @@ func registerAdditionalHelpers(runtime *goja.Runtime) {
 		Signatures: []string{
 			"atob(string) string",
 		},
-		Description: "Base64 decodes a given string",
+		Description: "Base64 decodes a given string. For binary data prefer bytes.FromBase64, which returns a Uint8Array",
 		FuncDecl: func(call goja.FunctionCall) goja.Value {
 			input := call.Argument(0).String()
 
@@ -30,7 +30,7 @@ func registerAdditionalHelpers(runtime *goja.Runtime) {
 		Signatures: []string{
 			"bota(string) string",
 		},
-		Description: "Base64 encodes a given string",
+		Description: "Base64 encodes a given string (as UTF-8). For binary data prefer bytes.ToBase64, which accepts a Uint8Array",
 		FuncDecl: func(call goja.FunctionCall) goja.Value {
 			input := call.Argument(0).String()
 			encoded := base64.StdEncoding.EncodeToString([]byte(input))

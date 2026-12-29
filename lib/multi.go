@@ -57,6 +57,7 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	if opts.ShouldUseHostError() && base.hostErrCache != nil {
 		u.executerOpts.HostErrorsCache = base.hostErrCache
 	}
+	u.executerOpts.AttachScanFeatures()
 	if opts.RateLimitMinute > 0 {
 		opts.RateLimit = opts.RateLimitMinute
 		opts.RateLimitDuration = time.Minute
@@ -162,6 +163,10 @@ func NewThreadSafeNucleiEngineCtx(ctx context.Context, opts ...NucleiSDKOptions)
 		}
 	}
 	if err := e.init(ctx); err != nil {
+		// init can fail after an option created state this engine owns, such as
+		// a temporary directory: the caller gets no engine to close, so the
+		// engine closes what it built before it reports the failure
+		e.Close()
 		return nil, err
 	}
 	return &ThreadSafeNucleiEngine{eng: e}, nil

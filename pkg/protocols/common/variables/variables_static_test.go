@@ -185,3 +185,28 @@ variables:
 	require.Equal(t, "example.com", got["alias"])
 	require.Equal(t, "example.com", got["spaced"])
 }
+
+// TestRuntimeDependentUsesSelfAwareReferences covers a hyphenated value that
+// names itself with one operand from the scan: its operands are runtime edges,
+// so the value is not kept as a static marker.
+func TestRuntimeDependentUsesSelfAwareReferences(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  a: "{{Port}}"
+  b: "2"
+  a-b: "{{a-b}}"
+`)
+
+	require.Equal(t, []string{"a", "b", "a-b"}, variables.evalOrder)
+
+	runtime := variables.runtimeDependent()
+	require.True(t, runtime["a"])
+	require.False(t, runtime["b"])
+	require.True(t, runtime["a-b"])
+	require.NotContains(t, variables.staticValues, "a-b")
+	require.Contains(t, variables.staticValues, "b")
+
+	got := variables.Evaluate(map[string]interface{}{"Port": "80"})
+	require.Equal(t, "80", got["a"])
+	require.Equal(t, "2", got["b"])
+}

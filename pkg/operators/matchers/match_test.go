@@ -1,12 +1,12 @@
 package matchers
 
 import (
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/stretchr/testify/require"
 )
 
@@ -953,6 +953,21 @@ func TestMatcher_MatchXPath_ANDConditionError(t *testing.T) {
 	require.False(t, mXML.MatchXML(xmlBody))
 }
 
+// TestMatcherMatchDSLSectionMarkerIsEvaluated covers a §marker§ inside a DSL
+// string literal. The expression path resolves brace markers by recompiling, and
+// cannot replace a section marker, so a section marker alone must leave the
+// expression to be evaluated as written rather than send it into the resolver.
+func TestMatcherMatchDSLSectionMarkerIsEvaluated(t *testing.T) {
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`contains(body, '§needle§')`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(map[string]interface{}{"body": "a §needle§ b"}))
+	require.False(t, matcher.MatchDSL(map[string]interface{}{"body": "nothing here"}))
+}
+
 // TestMatcherMatchDSLLeavesEscapedBracesAlone covers an expression whose string
 // literal only holds escaped braces: it is not a marker, so the matcher does not
 // try to resolve it and the literal is compared as written.
@@ -980,4 +995,41 @@ func TestMatcherMatchDSLResolvesHelperOnlyMarker(t *testing.T) {
 
 	require.True(t, matcher.MatchDSL(map[string]interface{}{"body": "alice"}))
 	require.False(t, matcher.MatchDSL(map[string]interface{}{"body": "bob"}))
+}
+
+// TestMatcherMatchDSLResolvesDoubleQuotedBracePairs covers a marker inside a
+// double-quoted literal whose helper argument holds a whole brace pair.
+func TestMatcherMatchDSLResolvesDoubleQuotedBracePairs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dsl  string
+		body string
+	}{
+		{name: "closing pair", dsl: `contains(body, "{{concat(\"}}\", name)}}")`, body: "}}alice"},
+		{name: "opening pair", dsl: `contains(body, "{{concat(\"{{\", name)}}")`, body: "{{alice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matcher := &Matcher{
+				Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+				DSL:  []string{tc.dsl},
+			}
+			require.NoError(t, matcher.CompileMatchers())
+
+			require.True(t, matcher.MatchDSL(map[string]interface{}{"name": "alice", "body": tc.body}))
+			require.False(t, matcher.MatchDSL(map[string]interface{}{"name": "alice", "body": "other"}))
+		})
+	}
+}
+
+// TestMatcherMatchDSLResolvesQuotesInHelperArguments covers an escaped outer
+// quote around a helper argument that holds an apostrophe: the closing outer
+// quote has to close the helper string instead of leaving it open.
+func TestMatcherMatchDSLResolvesQuotesInHelperArguments(t *testing.T) {
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`to_upper("{{concat(\"it's\", 'it\'s')}}") == "IT'SIT'S"`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(map[string]interface{}{}))
 }

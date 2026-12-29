@@ -295,14 +295,14 @@ func (r *Runner) preflightResolveAndPortScan(store *loader.Store) error {
 	swg.Wait()
 	close(stopProgress)
 
-	// Apply filtering wrapper
+	// Apply the filtering wrapper
 	allowedAll := allowed.GetAll()
-	r.inputProvider = &filteringInputProvider{
+	r.setInputProvider(&filteringInputProvider{
 		base:     r.inputProvider,
 		allowed:  allowed,
 		allowCnt: int64(len(allowedAll)),
 		execID:   r.options.ExecutionId,
-	}
+	})
 
 	// Summary
 	if !r.options.Silent {

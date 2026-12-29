@@ -31,6 +31,8 @@ import (
 const (
 	globalAuth                 = "globalAuth"
 	DEFAULT_HTTP_SCHEME_HEADER = "Authorization"
+	// multipartBoundary keeps generated multipart bodies stable across runs.
+	multipartBoundary = "nucleiopenapiboundary"
 )
 
 // GenerateRequestsFromSchema generates http requests from an OpenAPI 3.0 document object
@@ -52,6 +54,7 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		missingVarMap[param.Name] = struct{}{}
 	}
 
+	usableServers := 0
 	for _, serverURL := range schema.Servers {
 		// A null entry in the `servers:` list decodes to a nil *Server, so skip
 		// it rather than dereferencing it.
@@ -64,17 +67,30 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		if err != nil {
 			return errors.Wrap(err, "could not parse server url")
 		}
+		// OAS allows a relative server URL such as "/v1", which only resolves
+		// against the location the document is served from. A document read from
+		// a file has no such location, so every request built from it would carry
+		// no host: skip that server and say so, instead of generating nothing and
+		// reporting success.
+		if u.Scheme == "" || u.Host == "" {
+			gologger.Warning().Msgf("openapi: skipping server %q: it is relative and names no host to send requests to\n", pathURL)
+			continue
+		}
+		usableServers++
 		baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
 		// A trailing slash, as in "https://host/", would double the slash in front of every path.
 		serverPath := strings.TrimSuffix(u.Path, "/")
 
-		for path, v := range schema.Paths.Map() {
+		paths := schema.Paths.Map()
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			v := paths[path]
 			// a path item can have parameters
 			ops := v.Operations()
 			// Exactly one slash joins the server path and the operation path,
 			// whether or not the path key has a leading slash.
 			requestPath := serverPath + "/" + strings.TrimPrefix(path, "/")
-			for method, ov := range ops {
+			for _, method := range slices.Sorted(maps.Keys(ops)) {
+				ov := ops[method]
 				// An override need not use an unsupported global security scheme.
 				if ov.Security == nil && globalSecurityErr != nil {
 					return globalSecurityErr
@@ -96,6 +112,12 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 				}
 			}
 		}
+	}
+
+	if usableServers == 0 {
+		// A document whose only servers are relative names no host at all, which
+		// is the same dead end as a document without servers.
+		return errors.New("no servers with a host found in openapi schema")
 	}
 
 	if len(missingVarMap) > 0 && !opts.SkipFormatValidation {
@@ -496,7 +518,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
-		for content, value := range opts.op.RequestBody.Value.Content {
+		bodyContent := opts.op.RequestBody.Value.Content
+		for _, content := range slices.Sorted(maps.Keys(bodyContent)) {
+			value := bodyContent[content]
 			// A null media-type entry (e.g. `content: {application/json: }`)
 			// decodes to a nil *MediaType, so skip it before dereferencing.
 			if value == nil {
@@ -563,7 +587,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					buffer := &bytes.Buffer{}
 					multipartWriter := multipart.NewWriter(buffer)
-					for k, v := range values {
+					_ = multipartWriter.SetBoundary(multipartBoundaryFor(values))
+					for _, k := range objectPropertyKeys(values) {
+						v := values[k]
 						// This is a file if format is binary, otherwise field
 						if property, ok := value.Schema.Value.Properties[k]; ok && property.Value.Format == "binary" {
 							if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {
@@ -641,6 +667,74 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	opts.callback(rr)
 	return nil
+}
+
+// multipartBoundaryFor returns a deterministic boundary that does not occur
+// in any part name or content, so a field value cannot end the body early.
+//
+// One pass over the parts records which suffixes of the base boundary they
+// occupy, so a value that names many of them costs one scan instead of one per
+// candidate.
+func multipartBoundaryFor(values map[string]interface{}) string {
+	occupied := make(map[int]struct{})
+	for key, value := range values {
+		recordBoundarySuffixes(occupied, key)
+		recordBoundarySuffixes(occupied, types.ToString(value))
+	}
+
+	for suffix := 0; ; suffix++ {
+		if _, taken := occupied[suffix]; taken {
+			continue
+		}
+		if suffix == 0 {
+			return multipartBoundary
+		}
+		return multipartBoundary + strconv.Itoa(suffix)
+	}
+}
+
+// maxBoundarySuffixDigits is how many digits of a candidate suffix are parsed.
+// A candidate is the number that follows the base boundary, so a run longer
+// than the digits of the largest int cannot name one that is ever chosen.
+const maxBoundarySuffixDigits = 18
+
+// boundarySuffixPrefixes is how many prefixes of a digit run are parsed, which
+// is what keeps a long run from costing a parse per digit.
+func boundarySuffixPrefixes(digits int) int {
+	if digits > maxBoundarySuffixDigits {
+		return maxBoundarySuffixDigits
+	}
+	return digits
+}
+
+// recordBoundarySuffixes records the suffix of every "--" + base boundary that
+// text holds. The base boundary alone is suffix zero, and the ones that follow
+// it carry the digits of the candidate they collide with.
+func recordBoundarySuffixes(occupied map[int]struct{}, text string) {
+	marker := "--" + multipartBoundary
+	for {
+		index := strings.Index(text, marker)
+		if index < 0 {
+			return
+		}
+		// The base boundary counts as occupied as soon as the marker appears at
+		// all, which is the check this replaces.
+		occupied[0] = struct{}{}
+		rest := text[index+len(marker):]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		// Every prefix of the digits is a candidate the text already holds:
+		// "...boundary12" collides with "...boundary1" as well as with
+		// "...boundary12", so each one is parsed.
+		for length := 1; length <= boundarySuffixPrefixes(digits); length++ {
+			if parsed, err := strconv.Atoi(rest[:length]); err == nil {
+				occupied[parsed] = struct{}{}
+			}
+		}
+		text = rest
+	}
 }
 
 // extractPathParams maps 1-based non-empty path segment indices in the

@@ -60,6 +60,10 @@ type Config struct {
 	Decay           float64
 	ForbiddenStreak int
 	MaxHosts        int
+	// ExtraRecoveryStatuses are status codes that shrink the delay in addition to
+	// 2xx and 3xx, such as 404 for a scan where most probes miss. None by
+	// default. 429 and 503 always grow the delay, so listing them does nothing.
+	ExtraRecoveryStatuses []int
 }
 
 func (c *Config) applyDefaults() {
@@ -97,7 +101,29 @@ type hostState struct {
 	slots []time.Time
 }
 
-// Governor holds the per-host delay for a scan.
+// Pacer decides how long requests to a host wait, from how that host answered
+// before. Hosts are normalized host:port keys. Implementations must be safe for
+// concurrent use. Embedding a Governor and overriding Observe is enough to
+// change which answers slow a host down or let it recover.
+//
+// SDK users install one by setting HostBackoff on the options returned by
+// NucleiEngine.GetExecuterOptions, before loading templates.
+// ThreadSafeNucleiEngine has no way to set one yet.
+type Pacer interface {
+	// Wait pauses until the caller may send to host, or ctx is done.
+	Wait(ctx context.Context, host string) error
+	// WaitUntil is Wait, but never returns nil before earliest.
+	WaitUntil(ctx context.Context, host string, earliest time.Time) error
+	// Observe reports one response, or the transport error when there is none.
+	Observe(host string, statusCode int, retryAfter time.Duration, err error)
+	// ObserveDial reports one connection attempt, for protocols without a
+	// response status.
+	ObserveDial(host string, err error)
+}
+
+var _ Pacer = (*Governor)(nil)
+
+// Governor is the default Pacer. It holds the per-host delay for a scan.
 type Governor struct {
 	cfg   Config
 	mu    sync.Mutex
@@ -107,6 +133,7 @@ type Governor struct {
 // New returns a governor using cfg, with unset fields defaulted.
 func New(cfg Config) *Governor {
 	cfg.applyDefaults()
+	cfg.ExtraRecoveryStatuses = slices.Clone(cfg.ExtraRecoveryStatuses)
 	return &Governor{cfg: cfg, hosts: gcache.New[string, *hostState](cfg.MaxHosts).ARC().Build()}
 }
 
@@ -138,7 +165,7 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 // capped delay is covered by the slot itself instead of a second wait.
 func (g *Governor) WaitUntil(ctx context.Context, host string, earliest time.Time) error {
 	if g == nil || host == "" {
-		return nil
+		return waitUntil(ctx, earliest)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -216,7 +243,7 @@ func (g *Governor) Observe(host string, statusCode int, retryAfter time.Duration
 
 	if statusCode == http.StatusForbidden {
 		state.forbidden++
-	} else if healthyStatus(statusCode) {
+	} else if g.isRecovery(statusCode) {
 		state.forbidden = 0
 	}
 	// A 403 that names Retry-After is the host asking for a wait. The streak
@@ -226,10 +253,10 @@ func (g *Governor) Observe(host string, statusCode int, retryAfter time.Duration
 	}
 
 	if !g.isBlocking(statusCode, err, state) {
-		// Only a response that actually served (2xx/3xx) is evidence the host
-		// recovered. A 404 or 500 is what most templates get back, and treating
-		// it as healthy would wipe the delay on the next probe.
-		if healthyStatus(statusCode) {
+		// By default only a response that actually served (2xx/3xx) is evidence
+		// the host recovered. A 404 or 500 is what most templates get back, and
+		// treating it as healthy would wipe the delay on the next probe.
+		if g.isRecovery(statusCode) {
 			g.decay(state)
 		}
 		return
@@ -321,6 +348,15 @@ func (g *Governor) isBlocking(statusCode int, err error, state *hostState) bool 
 		return state.forbidden >= g.cfg.ForbiddenStreak
 	}
 	return false
+}
+
+// isRecovery reports whether an answer is evidence the host recovered.
+func (g *Governor) isRecovery(statusCode int) bool {
+	switch statusCode {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return false
+	}
+	return healthyStatus(statusCode) || slices.Contains(g.cfg.ExtraRecoveryStatuses, statusCode)
 }
 
 // healthyStatus reports whether the host served a normal response. Template

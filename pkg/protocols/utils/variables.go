@@ -58,7 +58,7 @@ const (
 
 // GenerateVariablesWithContextArgs will create default variables with context args
 func GenerateVariablesWithContextArgs(input *contextargs.Context, trailingSlash bool) map[string]interface{} {
-	parsed, err := urlutil.Parse(input.MetaInput.Input)
+	parsed, err := parseTargetURL(input.MetaInput.Input)
 	if err != nil {
 		return nil
 	}
@@ -118,7 +118,7 @@ func GenerateVariables(input interface{}, removeTrailingSlash bool, additionalVa
 	var vars = make(map[string]interface{})
 	switch input := input.(type) {
 	case string:
-		parsed, err := urlutil.Parse(input)
+		parsed, err := parseTargetURL(input)
 		if err != nil {
 			return map[string]interface{}{KnownVariables[Input]: input, KnownVariables[Hostname]: input}
 		}
@@ -132,6 +132,42 @@ func GenerateVariables(input interface{}, removeTrailingSlash bool, additionalVa
 		gologger.Error().Msgf("unknown type %T for input %v", input, input)
 	}
 	return generators.MergeMaps(vars, additionalVars)
+}
+
+// parseTargetURL parses a target URL.
+//
+// A target may spell its scheme in another case ("HTTP://host"), which the
+// parser refuses, leaving every variable but Input and Hostname empty. The
+// scheme is case-insensitive, so it is lower-cased and the target parsed again.
+func parseTargetURL(input string) (*urlutil.URL, error) {
+	parsed, err := urlutil.Parse(input)
+	if err == nil {
+		return parsed, nil
+	}
+	normalized, ok := LowerCaseScheme(input)
+	if !ok {
+		return nil, err
+	}
+	reparsed, reparseErr := urlutil.Parse(normalized)
+	if reparseErr != nil {
+		return nil, err
+	}
+	return reparsed, nil
+}
+
+// LowerCaseScheme returns input with a lower-case scheme, and whether it had a
+// scheme to lower.
+func LowerCaseScheme(input string) (string, bool) {
+	idx := strings.Index(input, "://")
+	if idx <= 0 {
+		return input, false
+	}
+	scheme := input[:idx]
+	lower := strings.ToLower(scheme)
+	if scheme == lower {
+		return input, false
+	}
+	return lower + input[idx:], true
 }
 
 func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[string]interface{} {
@@ -169,7 +205,9 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 	}
 
 	base := path.Base(escapedPath)
-	if base == "." {
+	// the root path has no file name, and a target written without the slash
+	// would otherwise give a different {{File}} than the same target with it
+	if base == "." || base == "/" {
 		base = ""
 	}
 

@@ -5,6 +5,7 @@ package kerberos
 // it is copied here because the library does not export "SendToKDC()"
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jcmturner/gokrb5/v8/messages"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
@@ -39,9 +41,9 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCTcp(kclient, msg)
 	if err == nil {
 		// if it related to tcp
-		bin, err := CheckKrbError(response)
+		err = checkKrbError(response)
 		if err == nil {
-			return string(bin), nil
+			return string(response), nil
 		}
 		// if it is krb error no need to do udp
 		if e, ok := err.(messages.KRBError); ok {
@@ -53,9 +55,9 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCUdp(kclient, msg)
 	if err == nil {
 		// if it related to udp
-		bin, err := CheckKrbError(response)
+		err = checkKrbError(response)
 		if err == nil {
-			return string(bin), nil
+			return string(response), nil
 		}
 	}
 	return string(response), err
@@ -64,8 +66,12 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 // sendToKDCTcp sends a message to the KDC via TCP.
 func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, true)
-	kclient.nj.HandleError(err, "error getting KDCs")
-	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+	if err != nil {
+		return nil, fmt.Errorf("error getting KDCs: %w", err)
+	}
+	if len(kdcs) == 0 {
+		return nil, fmt.Errorf("no KDCs found")
+	}
 
 	executionId := kclient.nj.ExecutionId()
 	dialers := protocolstate.GetDialersWithId(executionId)
@@ -90,7 +96,7 @@ func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 			_ = tcpConn.Close()
 		}()
 		_ = tcpConn.SetDeadline(time.Now().Add(time.Duration(kclient.config.timeout) * time.Second)) //read and write deadline
-		rb, err := sendTCP(tcpConn.(*net.TCPConn), []byte(msg))
+		rb, err := sendTCP(tcpConn, []byte(msg))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("error sending to %s: %v", kdcs[i], err))
 			continue
@@ -105,9 +111,13 @@ func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
 
 // sendToKDCUdp sends a message to the KDC via UDP.
 func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
-	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, true)
-	kclient.nj.HandleError(err, "error getting KDCs")
-	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, false)
+	if err != nil {
+		return nil, fmt.Errorf("error getting KDCs: %w", err)
+	}
+	if len(kdcs) == 0 {
+		return nil, fmt.Errorf("no KDCs found")
+	}
 
 	executionId := kclient.nj.ExecutionId()
 	dialers := protocolstate.GetDialersWithId(executionId)
@@ -131,7 +141,7 @@ func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
 			_ = udpConn.Close()
 		}()
 		_ = udpConn.SetDeadline(time.Now().Add(time.Duration(kclient.config.timeout) * time.Second)) //read and write deadline
-		rb, err := sendUDP(udpConn.(*net.UDPConn), []byte(msg))
+		rb, err := sendUDP(udpConn, []byte(msg))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("error sending to %s: %v", kdcs[i], err))
 			continue
@@ -146,7 +156,7 @@ func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
 }
 
 // sendUDP sends bytes to connection over UDP.
-func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
+func sendUDP(conn net.Conn, b []byte) ([]byte, error) {
 	var r []byte
 	defer func() {
 		_ = conn.Close()
@@ -156,7 +166,7 @@ func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
 		return r, fmt.Errorf("error sending to (%s): %v", conn.RemoteAddr().String(), err)
 	}
 	udpbuf := make([]byte, 4096)
-	n, _, err := conn.ReadFrom(udpbuf)
+	n, err := conn.Read(udpbuf)
 	r = udpbuf[:n]
 	if err != nil {
 		return r, fmt.Errorf("sending over UDP failed to %s: %v", conn.RemoteAddr().String(), err)
@@ -176,7 +186,7 @@ const maxKDCResponseSize = 1 << 20
 const minHashcatCipherLen = 16
 
 // sendTCP sends bytes to connection over TCP.
-func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
+func sendTCP(conn net.Conn, b []byte) ([]byte, error) {
 	defer func() {
 		_ = conn.Close()
 	}()
@@ -217,12 +227,25 @@ func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
 }
 
 // CheckKrbError checks if the response bytes from the KDC are a KRBError.
-func CheckKrbError(b []byte) ([]byte, error) {
+// It throws the KRBError when they are and otherwise returns the bytes as a
+// Uint8Array.
+func CheckKrbError(ctx context.Context, b jsutils.BytesLike) (jsutils.Uint8Array, error) {
+	raw, err := jsutils.ToBytes(b)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkKrbError(raw); err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, raw)
+}
+
+func checkKrbError(b []byte) error {
 	var KRBErr messages.KRBError
 	if err := KRBErr.Unmarshal(b); err == nil {
-		return b, KRBErr
+		return KRBErr
 	}
-	return b, nil
+	return nil
 }
 
 // TGStoHashcat converts a TGS to a hashcat format.

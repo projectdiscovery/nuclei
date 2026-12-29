@@ -99,6 +99,41 @@ http:
 	require.Equal(t, "reader-no-parser", parsed.ID)
 }
 
+const readerJSONSource = `{"id":"reader-json","info":{"name":"reader json","author":"pdteam","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"],"matchers":[{"type":"word","words":["HTTP"]}]}]}`
+
+// Options without a parser keep the historical lax behaviour for JSON too.
+func TestParseTemplateFromReaderJSONWithoutParserStaysLax(t *testing.T) {
+	setup()
+
+	source := strings.Replace(readerJSONSource, `"id":"reader-json"`, `"id":"reader-json","idz":"typo"`, 1)
+	opts := executerOpts.Copy()
+	opts.Parser = nil
+
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "reader-json", parsed.ID)
+
+	opts.Parser = templates.NewParser()
+	_, err = templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.Error(t, err, "a strict parser still rejects the unknown field")
+}
+
+// A JSON template signed by the SDK carries a trailing digest comment line.
+func TestParseTemplateFromReaderAcceptsSignedJSON(t *testing.T) {
+	setup()
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+	signed := readerJSONSource + "\n# digest: 3045022100abcd:0123456789abcdef"
+
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(signed), nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "reader-json", parsed.ID)
+
+	_, err = templates.ParseTemplateFromReader(strings.NewReader(readerJSONSource+"\n"+readerJSONSource), nil, opts)
+	require.Error(t, err, "other trailing data is still rejected")
+}
+
 func TestParseTemplateFromReaderStrictRejectsDuplicateKeys(t *testing.T) {
 	setup()
 

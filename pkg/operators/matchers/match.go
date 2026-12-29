@@ -452,6 +452,21 @@ func (matcher *Matcher) MatchBinaryAt(corpus string, base int) (bool, []string) 
 	return false, []string{}
 }
 
+// hasExpressionMarkers reports whether the expression at index i still holds
+// template markers. The answer is recorded when the matcher is compiled; a
+// matcher built without compiling its expressions is checked here.
+func (matcher *Matcher) hasExpressionMarkers(i int) bool {
+	if i < len(matcher.dslMarkers) {
+		return matcher.dslMarkers[i]
+	}
+
+	if i >= len(matcher.dslCompiled) {
+		return false
+	}
+
+	return dslmarkers.HasMarkers(matcher.dslCompiled[i].String())
+}
+
 // matchStringAt reports whether needle is present in corpus, optionally pinned
 // to matcher.Offset when that field is set. base is the position of corpus in
 // the full response.
@@ -508,9 +523,12 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 	}
 
 	// Iterate over all the expressions accepted as valid
-	for i, expression := range matcher.dslCompiled {
-		if dslmarkers.HasMarkers(expression.String()) {
-			resolvedExpression, emptyNeedle, err := dslmarkers.ResolveForMatch(expression.String(), data, ctx)
+	for i, compiledExpression := range matcher.dslCompiled {
+		expression := compiledExpression
+		source := expression.String()
+		values := data
+		if matcher.hasExpressionMarkers(i) {
+			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
@@ -530,6 +548,11 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 				}
 				continue
 			}
+			// A resolved marker is a string, and compiling its literal again would
+			// read a date-shaped value as a TIME constant, so the literal is bound
+			// as a string parameter instead. A literal the template wrote stays a
+			// TIME constant, as the expression language reads it.
+			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
@@ -540,7 +563,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			}
 		}
 
-		result, err := dsl.EvalWithContext(expression, data, ctx)
+		result, err := dsl.EvalWithContext(expression, values, ctx)
 		if err != nil {
 			if matcher.condition == ANDCondition {
 				return false

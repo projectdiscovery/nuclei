@@ -67,13 +67,7 @@ func decodeNTLMBlob(blob string) ([]byte, error) {
 	if s == "" {
 		return nil, fmt.Errorf("ntlm: empty blob")
 	}
-	lower := strings.ToLower(s)
-	switch {
-	case strings.HasPrefix(lower, "ntlm "):
-		s = strings.TrimSpace(s[5:])
-	case strings.HasPrefix(lower, "negotiate "):
-		s = strings.TrimSpace(s[10:])
-	}
+	s = extractNTLMToken(s)
 	// Some servers return "Negotiate <spnego>" - still try base64 of remainder.
 	raw, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
@@ -83,6 +77,32 @@ func decodeNTLMBlob(blob string) ([]byte, error) {
 		}
 	}
 	return raw, nil
+}
+
+// extractNTLMToken extracts the base64 challenge token from single- or
+// multi-scheme WWW-Authenticate / Authorization headers (for example,
+// "Negotiate, NTLM <blob>"). When both schemes carry tokens, NTLM is preferred
+// because Negotiate may hold a SPNEGO wrapper.
+func extractNTLMToken(s string) string {
+	var negotiateTok string
+	for _, part := range strings.Split(s, ",") {
+		p := strings.TrimSpace(part)
+		lower := strings.ToLower(p)
+		switch {
+		case strings.HasPrefix(lower, "ntlm "):
+			if tok := strings.TrimSpace(p[5:]); tok != "" {
+				return tok
+			}
+		case strings.HasPrefix(lower, "negotiate ") && negotiateTok == "":
+			if tok := strings.TrimSpace(p[10:]); tok != "" {
+				negotiateTok = tok
+			}
+		}
+	}
+	if negotiateTok != "" {
+		return negotiateTok
+	}
+	return s
 }
 
 func parseNTLMMessage(data []byte) (*NTLMInfo, error) {
@@ -102,13 +122,26 @@ func parseNTLMMessage(data []byte) (*NTLMInfo, error) {
 		return nil, fmt.Errorf("ntlm: challenge too short")
 	}
 
-	targetNameLen := binary.LittleEndian.Uint16(data[12:14])
-	targetNameOffset := binary.LittleEndian.Uint32(data[16:20])
-	if targetNameLen > 0 && int(targetNameOffset)+int(targetNameLen) <= len(data) {
-		info.TargetName = decodeUTF16LE(data[targetNameOffset : targetNameOffset+uint32(targetNameLen)])
-	}
+	const (
+		ntlmsspNegotiateUnicode = 0x00000001
+		ntlmsspNegotiateOEM     = 0x00000002
+		ntlmsspNegotiateVersion = 0x02000000
+	)
 
 	negotiateFlags := binary.LittleEndian.Uint32(data[20:24])
+
+	targetNameLen := binary.LittleEndian.Uint16(data[12:14])
+	targetNameOffset := binary.LittleEndian.Uint32(data[16:20])
+	nameStart := uint64(targetNameOffset)
+	nameEnd := nameStart + uint64(targetNameLen)
+	if targetNameLen > 0 && nameEnd <= uint64(len(data)) {
+		rawName := data[int(nameStart):int(nameEnd)]
+		if negotiateFlags&ntlmsspNegotiateUnicode == 0 && negotiateFlags&ntlmsspNegotiateOEM != 0 {
+			info.TargetName = string(rawName)
+		} else {
+			info.TargetName = decodeUTF16LE(rawName)
+		}
+	}
 
 	targetInfoLen := binary.LittleEndian.Uint16(data[40:42])
 	targetInfoOffset := binary.LittleEndian.Uint32(data[44:48])
@@ -119,7 +152,6 @@ func parseNTLMMessage(data []byte) (*NTLMInfo, error) {
 	}
 
 	// VERSION is only present when NTLMSSP_NEGOTIATE_VERSION is set (MS-NLMP).
-	const ntlmsspNegotiateVersion = 0x02000000
 	if negotiateFlags&ntlmsspNegotiateVersion != 0 && len(data) >= 56 && info.ProductVersion == "" {
 		major := data[48]
 		minor := data[49]

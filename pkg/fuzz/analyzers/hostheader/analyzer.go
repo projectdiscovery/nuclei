@@ -12,7 +12,6 @@ package hostheader
 import (
 	"net/url"
 	"regexp"
-	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
 )
@@ -56,7 +55,7 @@ func ReflectsCanary(body, locationHeader, canaryHost string) bool {
 		return false
 	}
 	if locationHeader != "" {
-		if u, err := url.Parse(locationHeader); err == nil && strings.EqualFold(u.Hostname(), canaryHost) {
+		if u, err := url.Parse(locationHeader); err == nil && analyzers.SameHost(u.Hostname(), canaryHost) {
 			return true
 		}
 	}
@@ -64,7 +63,7 @@ func ReflectsCanary(body, locationHeader, canaryHost string) bool {
 		return false
 	}
 	for _, candidate := range absoluteURLPattern.FindAllString(body, -1) {
-		if u, err := url.Parse(candidate); err == nil && strings.EqualFold(u.Hostname(), canaryHost) {
+		if u, err := url.Parse(candidate); err == nil && analyzers.SameHost(u.Hostname(), canaryHost) {
 			return true
 		}
 	}
@@ -97,7 +96,7 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 		}
 
 		options.RateLimit()
-		resp, body, err := analyzers.DoAndReadBody(options.HttpClient, rebuilt)
+		resp, body, err := analyzers.DoAndReadBodyWithin(options.HttpClient, rebuilt, options.ProbeTimeout)
 		if resp == nil {
 			continue
 		}

@@ -143,3 +143,12 @@ func TestAnalyzeUsesRedirectResponseReturnedWithError(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, matched)
 }
+
+// The reflection check has to accept the canary written as an absolute name,
+// in the Location header and in an absolute URL in the body alike.
+func TestReflectsCanaryAcceptsTheAbsoluteFormOfTheCanary(t *testing.T) {
+	const canary = "abc123.canary.example"
+	require.True(t, ReflectsCanary("", "https://"+canary+"./reset", canary), "a Location to the canary's absolute name was missed")
+	require.True(t, ReflectsCanary(`<a href="https://`+canary+`./reset">x</a>`, "", canary), "an absolute URL naming the canary's absolute form was missed")
+	require.False(t, ReflectsCanary(`<a href="https://`+canary+`.evil.example/">x</a>`, "", canary), "a different host was read as the canary")
+}

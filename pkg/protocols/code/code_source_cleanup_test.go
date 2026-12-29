@@ -89,7 +89,9 @@ func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
 	const inputValue = "timed-out-run-input"
 	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), inputValue), nil, nil,
 		func(event *output.InternalWrappedEvent) {})
-	require.NoError(t, err)
+	// a run that never finished is not a result: it reports the stop rather than
+	// matching the output it happened to have
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)

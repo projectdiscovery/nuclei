@@ -1,14 +1,16 @@
 package extractors
 
 import (
+	stdjson "encoding/json"
 	"fmt"
-	"github.com/projectdiscovery/govaluate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
+	"math"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"golang.org/x/net/html"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -198,7 +200,26 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	if err := json.Unmarshal([]byte(corpus), &jsonObj); err != nil {
+	// Decode numbers as json.Number, not float64: a float64 holds integers
+	// exactly only up to 2^53, so an id like 741234567890123456 would read back
+	// as 741234567890123500. gojq turns a json.Number into an int or a
+	// *big.Int, which keeps every digit.
+	// The whole corpus has to be one JSON value. The JSON implementation used
+	// here accepts a document followed by other content, so `{"id":1} garbage`
+	// and a second document both decoded and extracted from a corpus the
+	// extractor used to reject.
+	if !stdjson.Valid([]byte(corpus)) {
+		return results
+	}
+	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
+		return results
+	}
+	// gojq parses a number that does not fit an int or a float64 with big.Int,
+	// in time quadratic in its length, so a response carrying one number of
+	// millions of digits would hold the CPU for seconds. No such number fits a
+	// float64, so the document extracted nothing before and still extracts
+	// nothing.
+	if hasSlowNumber(jsonObj) {
 		return results
 	}
 
@@ -218,6 +239,21 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			if _, ok := v.(error); ok {
 				break
 			}
+			// gojq turns a decimal or exponent literal too large for a float64,
+			// such as 1e400, into an infinity. Skip any result that carries one
+			// instead of reporting "+Inf"; the other results still extract.
+			if hasNonFinite(v) {
+				continue
+			}
+			// A nil is the absence of a value: jq yields it both for an explicit
+			// null and for a key that is not there. Recording it as an empty
+			// extraction is indistinguishable from extracting an empty string the
+			// response really carried, and for an extractor-only template it prints
+			// a result the response never had. An empty string is a value and is
+			// still extracted.
+			if v == nil {
+				continue
+			}
 			var result string
 			if res, err := types.JSONScalarToString(v); err == nil {
 				result = res
@@ -234,21 +270,6 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	return results
 }
 
-// hasExpressionMarkers reports whether the expression at index i still holds
-// template markers. The answer is recorded when the extractor is compiled; an
-// extractor built without compiling its expressions is checked here.
-func (e *Extractor) hasExpressionMarkers(i int) bool {
-	if i < len(e.dslMarkers) {
-		return e.dslMarkers[i]
-	}
-
-	if i >= len(e.dslCompiled) {
-		return false
-	}
-
-	return dslmarkers.HasMarkers(e.dslCompiled[i].String())
-}
-
 // ExtractDSL execute the expression and returns the results
 func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} {
 	return e.ExtractDSLWithOptions(data, nil)
@@ -258,17 +279,31 @@ func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} 
 func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) map[string]struct{} {
 	results := make(map[string]struct{})
 
-	for i, compiledExpression := range e.dslCompiled {
+	for _, compiledExpression := range e.dslCompiled {
 		expression := compiledExpression
+		source := expression.String()
+		values := data
 
 		// An expression that holds template markers is resolved from the data
 		// before it is evaluated, as a matcher's expression is.
-		if e.hasExpressionMarkers(i) {
-			resolved, err := dslmarkers.Resolve(expression.String(), data, ctx)
+		if resolved, marked, err := dslmarkers.ResolveIfPresent(source, data, ctx); marked {
 			if err != nil {
 				continue
 			}
 
+			// The resolved expression is the literal the marker sat in, and a
+			// literal evaluates to its own contents. Compiling it again would
+			// read those contents the way the expression language reads them,
+			// so a date-shaped value would come back as Unix seconds instead of
+			// the date the template named.
+			if literal, ok := dslmarkers.SingleLiteral(resolved); ok {
+				if literal != "" {
+					results[literal] = struct{}{}
+				}
+				continue
+			}
+
+			resolved, values = dslmarkers.BindTimeLiterals(source, resolved, data, compiledExpression.Vars())
 			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
 			if err != nil {
 				continue
@@ -277,7 +312,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.
 			expression = recompiled
 		}
 
-		result, err := dsl.EvalWithContext(expression, data, ctx)
+		result, err := dsl.EvalWithContext(expression, values, ctx)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.
@@ -371,6 +406,66 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	for _, attr := range n.Attr {
 		if attr.Name.Local == local && attr.Name.Space == space {
 			return true
+		}
+	}
+	return false
+}
+
+// maxJSONNumberLength bounds the length of a number literal handed to gojq.
+// It is well above the 309 digits of the largest float64.
+const maxJSONNumberLength = 1024
+
+// hasSlowNumber reports whether a decoded document holds a number literal that
+// gojq would parse in quadratic time, directly or inside a map or a slice. gojq
+// parses a literal with big.Int unless it has a ".", "e" or "E" and fits a
+// float64, so a literal longer than maxJSONNumberLength that does not is slow.
+// A long fraction, with or without a small exponent, parses as a float and is
+// not slow.
+func hasSlowNumber(value interface{}) bool {
+	switch typed := value.(type) {
+	case json.Number:
+		if len(typed) <= maxJSONNumberLength {
+			return false
+		}
+		if !strings.ContainsAny(string(typed), ".eE") {
+			return true
+		}
+		_, err := typed.Float64()
+		return err != nil
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasSlowNumber(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasSlowNumber(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasNonFinite reports whether a result carries an infinity or a NaN, directly or
+// inside a map or a slice. A composite result reaches the same place a scalar
+// does, and a value that cannot be marshaled would be printed by fmt instead.
+func hasNonFinite(value interface{}) bool {
+	switch typed := value.(type) {
+	case float64:
+		return math.IsInf(typed, 0) || math.IsNaN(typed)
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
 		}
 	}
 	return false

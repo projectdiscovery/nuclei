@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	javascript "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -291,6 +292,138 @@ func TestPreConditionRequestsAreCounted(t *testing.T) {
 
 			require.Equal(t, int64(request.Requests()), progress.requests.Load())
 			require.Equal(t, tt.wantErrors, progress.errors.Load())
+		})
+	}
+}
+
+// A precondition can make network calls, so it must wait for a stream slot of
+// the endpoint like the main script does.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestPreConditionWaitsForStreamLimit(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "pre-condition-stream-limit"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	progress := &countingProgress{}
+	executorOptions.Progress = progress
+
+	// A false precondition ends the run, so only the precondition can wait.
+	request := &javascript.Request{
+		Args:         map[string]interface{}{},
+		PreCondition: "false",
+		Code:         `true`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	const endpoint = "127.0.0.1:1"
+	held, err := executorOptions.StreamLimit.Acquire(context.Background(), endpoint)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		target := contextargs.NewWithInput(context.Background(), endpoint)
+		done <- request.ExecuteWithResults(target, nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("precondition ran while the endpoint had no free stream slot: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.Zero(t, progress.requests.Load(), "precondition must not run before admission")
+
+	held.Release(hostlimit.Outcome{})
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("precondition did not run after the stream slot was released")
+	}
+	require.Equal(t, int64(request.Requests()), progress.requests.Load())
+}
+
+// A pre-condition that enters the pooled runtime (for example via ExportAs or
+// Export) must still gate the main script when it returns a falsy JS value.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestPreConditionPooledFalsyReturnSkipsMainScript(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	tests := []struct {
+		name         string
+		preCondition string
+		wantMainRun  bool
+	}{
+		{
+			name:         "false with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return false;`,
+		},
+		{
+			name:         "zero with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return 0;`,
+		},
+		{
+			name:         "NaN with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return NaN;`,
+		},
+		{
+			name:         "0n with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return 0n;`,
+		},
+		{
+			name:         "false with Export comment",
+			preCondition: "// Export check\nreturn false;",
+		},
+		{
+			name:         "false after Export",
+			preCondition: `Export("banner"); return false;`,
+		},
+		{
+			name:         "true with ExportAs runs main script",
+			preCondition: `ExportAs("probe", "checked"); return true;`,
+			wantMainRun:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "pre-condition-pooled-falsy"})
+			executorOptions.JsCompiler = templates.GetJsCompiler()
+			executorOptions.Verified = true
+			progress := &countingProgress{}
+			executorOptions.Progress = progress
+
+			request := &javascript.Request{
+				Args:         map[string]interface{}{},
+				PreCondition: tt.preCondition,
+				Code:         `"main-script-executed"`,
+			}
+			require.NoError(t, request.Compile(executorOptions))
+
+			var events []*output.InternalWrappedEvent
+			target := contextargs.NewWithInput(context.Background(), "127.0.0.1:1")
+			err := request.ExecuteWithResults(target, nil, nil, func(event *output.InternalWrappedEvent) {
+				events = append(events, event)
+			})
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.Equal(t, int64(request.Requests()), progress.requests.Load())
+
+			if tt.wantMainRun {
+				require.Equal(t, "main-script-executed", events[0].InternalEvent["response"])
+				require.NotContains(t, events[0].InternalEvent, "error")
+			} else {
+				require.NotEqual(t, "main-script-executed", events[0].InternalEvent["response"])
+				require.Contains(t, fmt.Sprint(events[0].InternalEvent["error"]), "pre-condition not satisfied")
+			}
 		})
 	}
 }

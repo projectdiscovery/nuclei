@@ -3,7 +3,11 @@ package openapi
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"os/exec"
@@ -349,6 +353,221 @@ func TestGenerateParameterUnsupportedSecurityScheme(t *testing.T) {
 	require.ErrorContains(t, err, "unsupported security scheme type (mutualTLS)")
 }
 
+func TestGenerateRequestsUsesStableOrder(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Stable order", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/c": {"get": {"responses": {"200": {"description": "OK"}}}, "post": {"responses": {"200": {"description": "OK"}}}},
+			"/a": {"post": {"responses": {"200": {"description": "OK"}}}, "get": {"responses": {"200": {"description": "OK"}}}},
+			"/b": {"get": {"responses": {"200": {"description": "OK"}}}, "post": {"responses": {"200": {"description": "OK"}}}}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	want := []string{"GET /a", "POST /a", "GET /b", "POST /b", "GET /c", "POST /c"}
+	for range 20 {
+		var got []string
+		err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+			got = append(got, strings.ToUpper(rr.Request.Method)+" "+rr.URL.Path)
+			return true
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestGenerateRequestsSortsRequestBodyMediaTypes(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Body order", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/body": {
+				"post": {
+					"requestBody": {
+						"content": {
+							"text/plain": {"schema": {"type": "string", "example": "hello"}},
+							"application/x-www-form-urlencoded": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"alpha": {"type": "string", "example": "one"},
+										"zeta": {"type": "string", "example": "two"}
+									}
+								}
+							},
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {"alpha": {"type": "string", "example": "one"}}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	want := []string{"application/json", "application/x-www-form-urlencoded", "text/plain"}
+	for range 20 {
+		var got []string
+		err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+			contentType, _ := rr.Request.Headers.Get("Content-Type")
+			mediaType, _, _ := strings.Cut(contentType, ";")
+			got = append(got, mediaType)
+			return true
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestGenerateRequestsStableMultipartBody(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Multipart order", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/upload": {
+				"post": {
+					"requestBody": {
+						"content": {
+							"multipart/form-data": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"zeta": {"type": "string", "example": "last"},
+										"upload": {"type": "string", "format": "binary", "example": "filedata"},
+										"alpha": {"type": "string", "example": "first"},
+										"middle": {"type": "string", "example": "middle"}
+									}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	wantOrder := []string{`name="alpha"`, `name="middle"`, `name="upload"`, `name="zeta"`}
+	var expectedRaw, expectedContentType, expectedBody string
+	for iteration := range 20 {
+		var got *httpTypes.RequestResponse
+		err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+			got = rr
+			return false
+		})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+
+		contentType, _ := got.Request.Headers.Get("Content-Type")
+		body := got.Request.Body
+		require.Equal(t, "multipart/form-data; boundary="+multipartBoundary, contentType)
+
+		positions := make([]int, len(wantOrder))
+		for index, marker := range wantOrder {
+			positions[index] = strings.Index(body, marker)
+			require.GreaterOrEqual(t, positions[index], 0, "missing part %s", marker)
+			if index > 0 {
+				require.Less(t, positions[index-1], positions[index], "parts are not in sorted order")
+			}
+		}
+
+		if iteration == 0 {
+			expectedRaw, expectedContentType, expectedBody = got.Request.Raw, contentType, body
+			continue
+		}
+		require.Equal(t, expectedContentType, contentType)
+		require.Equal(t, expectedBody, body)
+		require.Equal(t, expectedRaw, got.Request.Raw)
+	}
+}
+
+func TestGenerateRequestsMultipartBoundaryAvoidsContent(t *testing.T) {
+	colliding := "first\r\n--" + multipartBoundary + "--\r\nlast"
+	document := fmt.Sprintf(`{
+		"openapi": "3.0.3",
+		"info": {"title": "Multipart collision", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/upload": {
+				"post": {
+					"requestBody": {
+						"content": {
+							"multipart/form-data": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"alpha": {"type": "string", "example": %q},
+										"zeta": {"type": "string", "example": "after"}
+									}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`, colliding)
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	var got *httpTypes.RequestResponse
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+		got = rr
+		return false
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	contentType, _ := got.Request.Headers.Get("Content-Type")
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	require.NoError(t, err)
+	require.Equal(t, "multipart/form-data", mediaType)
+	boundary := params["boundary"]
+	require.NotEqual(t, multipartBoundary, boundary)
+
+	reader := multipart.NewReader(strings.NewReader(got.Request.Body), boundary)
+	parts := make(map[string]string)
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		body, err := io.ReadAll(part)
+		require.NoError(t, err)
+		parts[part.FormName()] = string(body)
+	}
+	require.Equal(t, colliding, parts["alpha"])
+	require.Equal(t, "after", parts["zeta"])
+
+	var again *httpTypes.RequestResponse
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+		again = rr
+		return false
+	})
+	require.NoError(t, err)
+	require.NotNil(t, again)
+	require.Equal(t, got.Request.Raw, again.Request.Raw)
+}
+
 func TestGenerateRequestsRecordsPathParams(t *testing.T) {
 	document := `{
 		"openapi": "3.0.3",
@@ -550,4 +769,48 @@ func TestGenerateRequestsScalarAfterExplodedObjectQuery(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "page=1&page=2", rawQuery)
+}
+
+// The boundary search records every suffix a part names in one pass, so a value
+// that holds many of them still yields the first free one.
+func TestMultipartBoundarySkipsEverySuffixAPartNames(t *testing.T) {
+	values := map[string]interface{}{
+		"alpha": "--" + multipartBoundary + "1\n--" + multipartBoundary + "2",
+		"zeta":  "--" + multipartBoundary + "3",
+	}
+
+	got := multipartBoundaryFor(values)
+	require.Equal(t, multipartBoundary+"4", got)
+
+	// A marker carrying several digits also holds every shorter candidate:
+	// "--<boundary>12" contains "--<boundary>1".
+	prefixed := map[string]interface{}{
+		"alpha": "--" + multipartBoundary + "12",
+	}
+	gotPrefixed := multipartBoundaryFor(prefixed)
+	require.NotContains(t, prefixed["alpha"], "--"+gotPrefixed, "a prefix of the digits still collides")
+
+	for _, value := range values {
+		require.NotContains(t, fmt.Sprint(value), "--"+got, "the chosen boundary still occurs in a part")
+	}
+}
+
+// A run of digits costs a parse per prefix only up to the digits of the largest
+// int, so a long run cannot turn the single pass into a quadratic one.
+func TestMultipartBoundaryHandlesALongDigitRun(t *testing.T) {
+	values := map[string]interface{}{
+		"alpha": "--" + multipartBoundary + strings.Repeat("9", 50000),
+	}
+
+	got := multipartBoundaryFor(values)
+	require.NotContains(t, values["alpha"], "--"+got, "the chosen boundary still occurs in a part")
+
+	// What makes the run cheap is the number of prefixes parsed, and that is
+	// what the test pins: a timing check would pass either way, since the parse
+	// of a prefix that overflows is cheap and the recorded candidates come out
+	// the same.
+	require.Equal(t, maxBoundarySuffixDigits, boundarySuffixPrefixes(50000),
+		"a long digit run parses no more prefixes than the digits of the largest int")
+	require.Equal(t, 3, boundarySuffixPrefixes(3), "a short run parses each of its digits")
+	require.Equal(t, 0, boundarySuffixPrefixes(0), "a run of no digits parses nothing")
 }
