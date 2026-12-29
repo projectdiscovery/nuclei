@@ -79,7 +79,8 @@ func (input *ExecuteRuleInput) recordSkippedFuzzPoint() {
 }
 
 // SkippedFuzzPoints is the number of fuzz points this run could not fuzz because
-// the payload does not fit the type of the value.
+// the payload could not be written to the value, as a number does not take "abc"
+// and an empty property name is refused outright.
 func (input *ExecuteRuleInput) SkippedFuzzPoints() int64 {
 	if input == nil {
 		return 0

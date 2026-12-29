@@ -176,7 +176,7 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 			// The points were not fuzzed at all, so the run says so once per rule
 			// and target: a scan that skipped a fuzz point otherwise looks exactly
 			// like one that found nothing there.
-			gologger.Warning().Msgf("[%s] fuzz: %d fuzz point(s) were skipped because the payload cannot be written to a value of that type", request.options.TemplateID, skipped)
+			gologger.Warning().Msgf("[%s] fuzz: %d fuzz point(s) were skipped because the payload could not be written to the value", request.options.TemplateID, skipped)
 		}
 		if callbackErr != nil {
 			return callbackErr
