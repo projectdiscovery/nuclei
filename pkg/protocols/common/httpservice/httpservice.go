@@ -105,6 +105,15 @@ func (c *Cache) SpeaksHTTP(ctx context.Context, hostPort string, useTLS bool) bo
 		return v
 	}
 	res, _, _ := c.group.Do(key, func() (any, error) {
+		// A caller that missed the cache just before another caller's probe landed
+		// starts a flight of its own once that probe is gone, so without this
+		// second look the two probes are not deduplicated.
+		c.mu.RLock()
+		cached, hit := c.seen[key]
+		c.mu.RUnlock()
+		if hit {
+			return probeResult{speaks: cached, verdict: true}, nil
+		}
 		got, verdict := c.probe(ctx, hostPort, useTLS)
 		if verdict {
 			c.mu.Lock()
