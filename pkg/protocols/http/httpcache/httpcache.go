@@ -142,6 +142,10 @@ func (t *transport) Unwrap() http.RoundTripper {
 }
 
 // keylessHeader is a request header whose value does not identify the caller:
+// content negotiation, framing, caching and conditional-request fields. Referer
+// is on the list because the client adds one to every redirect hop it follows,
+// and a hop that bypassed the cache would contact a site the previous response
+// already answered.
 // content negotiation, framing, caching and conditional-request fields. The
 // cache key is the URL alone, so a response to a request carrying any other
 // header is not stored: the origin may answer that header differently, and the
@@ -169,6 +173,7 @@ var keylessHeaders = map[string]struct{}{
 	"Keep-Alive":                {},
 	"Pragma":                    {},
 	"Range":                     {},
+	"Referer":                   {},
 	"Te":                        {},
 	"Trailer":                   {},
 	"Transfer-Encoding":         {},
