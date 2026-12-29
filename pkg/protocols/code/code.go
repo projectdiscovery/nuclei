@@ -200,6 +200,21 @@ func (request *Request) GetID() string {
 	return request.ID
 }
 
+// preconditionError reads the error a pre-condition script exported. An exported
+// list is not a value to format: its elements are kept raw, and formatting one
+// that names itself never ends, so the code protocol's precondition would take
+// the process down instead of failing the template.
+func preconditionError(result compiler.ExecuteResult) string {
+	value, ok := result["error"]
+	if !ok {
+		return ""
+	}
+	if _, isList := value.(compiler.ExportedList); isList {
+		return "ExportAsList cannot be used for the error key"
+	}
+	return types.ToString(value)
+}
+
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) (err error) {
 	// code execution requires the -code flag, enforced here as well as in the
@@ -291,7 +306,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		if err != nil {
 			return errkit.Newf("could not execute pre-condition: %s", err)
 		}
-		if !result.GetSuccess() || types.ToString(result["error"]) != "" {
+		if !result.GetSuccess() || preconditionError(result) != "" {
 			gologger.Warning().Msgf("[%s] Precondition for request %s was not satisfied\n", request.TemplateID, request.PreCondition)
 			request.options.Progress.IncrementFailedRequestsBy(1)
 			return nil

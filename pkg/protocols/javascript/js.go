@@ -3,6 +3,7 @@ package javascript
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -249,6 +250,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if err != nil {
 			return errkit.Newf("could not execute pre-condition: %s", err)
 		}
+		result = withEncodedLists(result)
 		if types.ToString(result["error"]) != "" {
 			gologger.Warning().Msgf("[%s] Init failed with error %v\n", request.TemplateID, result["error"])
 			return nil
@@ -609,8 +611,13 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				outError = errkit.New("pre-condition not satisfied skipping template execution")
 			}
 
-			results := map[string]interface{}(result)
+			results := map[string]interface{}(withEncodedLists(result))
 			results["error"] = outError.Error()
+			if _, isList := result["success"].(compiler.ExportedList); isList {
+				// A list exported under success is refused, so the failure
+				// event must not carry its encoded form as a success value.
+				results["success"] = false
+			}
 
 			// generate and return failed event
 			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort, preConditionDials.dialedIP(requestOptions.Options.ExecutionId))
@@ -898,14 +905,45 @@ func (request *Request) executeRequestWithPayloads(
 		}
 	}
 
+	// A script that exported a list asks for one event per element, so the lists
+	// are taken out here and the key carries their string form on the single
+	// event paths below.
+	listExports := results.ExportedLists()
 	values := mapsutil.Merge(payloadValues, results)
 	// Only the host this script dialed is looked up, so an entry another script
 	// left for the same host does not become this event's address.
 	scriptDialedIP := scriptDials.dialedIP(request.options.Options.ExecutionId)
+	var listEncodeErr error
+	for key, list := range listExports {
+		encoded, err := listString(list)
+		if err != nil {
+			// The failure event must not carry a value the encoder refused: a
+			// matcher on this key formats it, and a cycle never ends.
+			delete(values, key)
+			listEncodeErr = err
+			continue
+		}
+		values[key] = encoded
+	}
 	// generate event data
 	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort, scriptDialedIP)
 	if genErr != nil {
 		return genErr
+	}
+
+	// A list that cannot be emitted is a failure of this request, and it has to
+	// be known before the template context records the request's success: a
+	// flow's <id>_success would otherwise stay true, and a check_success matcher
+	// would report the rejected export as a match.
+	listFailure := listEncodeErr
+	if listFailure == nil && len(listExports) > 0 {
+		listFailure = validateListExportKeys(listExports)
+		if listFailure == nil {
+			_, listFailure = listEventCount(listExports)
+		}
+	}
+	if listFailure != nil {
+		data["success"] = false
 	}
 
 	// add and get values from templatectx
@@ -913,13 +951,20 @@ func (request *Request) executeRequestWithPayloads(
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(results))
+		msg := fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(withEncodedLists(results)))
 		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
 			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
 		}
 		if requestOptions.Options.StoreResponse {
 			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), msg)
 		}
+	}
+
+	// The failure is caught before the error branch below: a list exported under
+	// "error" puts its own string in data, and that branch keeps the script's
+	// success, so a success matcher would report the rejected export as a match.
+	if listFailure != nil {
+		return request.emitListFailure(data, payload, listFailure, callback)
 	}
 
 	if _, ok := data["error"]; ok {
@@ -932,6 +977,10 @@ func (request *Request) executeRequestWithPayloads(
 
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)
+	}
+
+	if len(listExports) > 0 && len(interactshURLs) == 0 {
+		return request.emitListEvents(ctx, data, payload, payloadValues, listExports, callback)
 	}
 
 	var event *output.InternalWrappedEvent
@@ -951,6 +1000,179 @@ func (request *Request) executeRequestWithPayloads(
 		})
 	}
 	return nil
+}
+
+// emitListEvents emits one event per element of the lists a script exported
+// with ExportAsList. Element i of every list belongs to the same event, so all
+// the lists have to be the same length. An empty list emits no event: there is
+// no row to report. The keys are the caller's to check: the only caller refuses
+// a reserved one before it gets here.
+func (request *Request) emitListEvents(ctx context.Context, data map[string]interface{}, payload, payloadValues map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
+	length, err := listEventCount(lists)
+	if err != nil {
+		return request.emitListFailure(data, payload, err, callback)
+	}
+	// The callers check stop-at-first-match only after every row is emitted, so
+	// the rows check it themselves.
+	stopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch || request.options.StopAtFirstMatch
+
+	for i := range length {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// The row merges the payload values the same way as the single-event
+		// path. The element of an exported list is what the event is about, so
+		// it is assigned after the merge and wins over a payload value of the
+		// same name.
+		eventData := generators.MergeMaps(data, payloadValues)
+		for key, list := range lists {
+			element, err := listElementString(list[i])
+			if err != nil {
+				return request.emitListFailure(data, payload, err, callback)
+			}
+			eventData[key] = element
+		}
+		event := eventcreator.CreateEventWithAdditionalOptions(request, eventData, request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+			wrappedEvent.OperatorsResult.PayloadValues = payload
+		})
+		callback(event)
+		if stopAtFirstMatch && event.OperatorsResult != nil && event.OperatorsResult.Matched {
+			break
+		}
+	}
+	return nil
+}
+
+// emitListFailure reports a list that cannot be emitted as one event carrying
+// the error and no element row, so the failure is visible with payloads too,
+// where the caller drops a returned non-permanent error. The script's own
+// success is cleared, or a success matcher would report the failure as a match.
+func (request *Request) emitListFailure(data map[string]interface{}, payload map[string]interface{}, cause error, callback protocols.OutputEventCallback) error {
+	failureData := maps.Clone(data)
+	failureData["error"] = cause.Error()
+	failureData["success"] = false
+	event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(payload, failureData), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+		wrappedEvent.OperatorsResult.PayloadValues = payload
+	})
+	callback(event)
+	return nil
+}
+
+// reservedListKeys are the keys the event path writes for the result itself. An
+// exported list that carries one of them would replace a value the event is
+// built from, and template-info is read with a type assertion, so replacing it
+// panics instead of producing a wrong field.
+var reservedListKeys = map[string]struct{}{
+	"template-id":           {},
+	"template-path":         {},
+	"template-info":         {},
+	"type":                  {},
+	"host":                  {},
+	"matched":               {},
+	"ip":                    {},
+	"error":                 {},
+	"request":               {},
+	"request-pre-condition": {},
+	"response":              {},
+	"success":               {},
+	"stop-at-first-match":   {},
+}
+
+// validateListExportKeys refuses an exported list named after a key the event
+// path owns. It runs before any row is emitted, so a template that does this
+// reports one failure instead of a partial set of rows.
+func validateListExportKeys(lists map[string][]interface{}) error {
+	for key := range lists {
+		if _, reserved := reservedListKeys[key]; reserved {
+			return errkit.Newf("ExportAsList cannot use the reserved key %q", key)
+		}
+	}
+	return nil
+}
+
+// listEventCount is the number of events the exported lists describe, which is
+// the length they all share. Lists of different lengths cannot be paired by
+// index, so they are an error.
+func listEventCount(lists map[string][]interface{}) (int, error) {
+	length := -1
+	for _, list := range lists {
+		if length == -1 {
+			length = len(list)
+			continue
+		}
+		if len(list) != length {
+			return 0, errkit.New("ExportAsList exported lists of different lengths, which cannot be paired by index")
+		}
+	}
+	return length, nil
+}
+
+// listElementString is what an event carries for its element: a string as it
+// is, anything else as JSON, so a json extractor or a word matcher can read the
+// fields of a structured element and a null stays distinguishable from an empty
+// string.
+func listElementString(element interface{}) (string, error) {
+	switch value := element.(type) {
+	case string:
+		return value, nil
+	case compiler.ExportedJSON:
+		return string(value), nil
+	}
+	encoded, err := encodeListJSON(element)
+	if err != nil {
+		// Formatting the value instead would walk a self-referencing one until
+		// the process dies, and it would hide the failure from the caller.
+		return "", errkit.Wrap(err, "could not encode an exported list element")
+	}
+	return encoded, nil
+}
+
+// listString is the string form of a whole exported list, used where a single
+// event carries everything.
+func listString(list []interface{}) (string, error) {
+	encoded, err := encodeListJSON(list)
+	if err != nil {
+		return "", errkit.Wrap(err, "could not encode an exported list")
+	}
+	return encoded, nil
+}
+
+// withEncodedLists returns result with each exported list replaced by its
+// string form, and left out when the encoder refuses it, for the paths that
+// format a result instead of emitting one event per element: formatting a list
+// that holds a cycle never ends. A result without a list is returned as it is.
+func withEncodedLists(result compiler.ExecuteResult) compiler.ExecuteResult {
+	lists := result.ExportedLists()
+	if len(lists) == 0 {
+		return result
+	}
+	cleaned := make(compiler.ExecuteResult, len(result))
+	for key, value := range result {
+		cleaned[key] = value
+	}
+	for key, list := range lists {
+		encoded, err := listString(list)
+		if err != nil {
+			delete(cleaned, key)
+			continue
+		}
+		cleaned[key] = encoded
+	}
+	return cleaned
+}
+
+// encodeListJSON encodes an exported element or list without HTML escaping.
+// json.Marshal writes "<", ">" and "&" as \u003c, \u003e and \u0026, so a word
+// matcher or a json extractor reading a field that holds a query string sees an
+// escaped copy and misses it: contains(urls, "a=1&b=2") is false.
+func encodeListJSON(value interface{}) (string, error) {
+	var buff bytes.Buffer
+	encoder := json.NewEncoder(&buff)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buff.String(), "\n"), nil
 }
 
 // rawHostname extracts the host from inputs urlutil.Parse treats as relative

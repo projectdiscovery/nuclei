@@ -3,6 +3,7 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 
@@ -89,6 +90,42 @@ func NewExecuteArgs() *ExecuteArgs {
 // ExecuteResult is the result of executing a script.
 type ExecuteResult map[string]interface{}
 
+// ExportedList is what a script exported with ExportAsList: the elements of the
+// array it passed, kept typed instead of flattened into a string. A protocol
+// that can emit more than one event per execution emits one per element.
+type ExportedList []interface{}
+
+// ExportedJSON is a list element the script already encoded, kept as that string
+// so the protocol emits it as it is instead of encoding the Go value again.
+type ExportedJSON string
+
+// MarshalJSON writes the encoded element as it is. Without it a list holding one
+// encodes it as a JSON string, so an element that is an object reaches a matcher
+// as `"{\"a\":1}"` and no field of it can be read.
+func (e ExportedJSON) MarshalJSON() ([]byte, error) {
+	if json.Valid([]byte(e)) {
+		return []byte(e), nil
+	}
+	return json.Marshal(string(e))
+}
+
+// ExportedLists returns the lists a script exported with ExportAsList, keyed by
+// export name. Everything else a script exported is left out.
+func (e ExecuteResult) ExportedLists() map[string][]interface{} {
+	var lists map[string][]interface{}
+	for key, value := range e {
+		list, ok := value.(ExportedList)
+		if !ok {
+			continue
+		}
+		if lists == nil {
+			lists = make(map[string][]interface{}, 1)
+		}
+		lists[key] = list
+	}
+	return lists
+}
+
 // Map returns the map representation of the ExecuteResult
 func (e ExecuteResult) Map() map[string]interface{} {
 	if e == nil {
@@ -148,8 +185,15 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 	} else {
 		res = NewExecuteResult()
 	}
-	res["response"] = opts.exportedResult
-	res["success"] = opts.resultSuccess
+	// A list exported under a reserved key stays the list: the protocol
+	// rejects a reserved key before it emits anything, and overwriting the
+	// registration here would hide it and let the run report a success.
+	if _, isList := res["response"].(ExportedList); !isList {
+		res["response"] = opts.exportedResult
+	}
+	if _, isList := res["success"].(ExportedList); !isList {
+		res["success"] = opts.resultSuccess
+	}
 	return res, nil
 }
 
