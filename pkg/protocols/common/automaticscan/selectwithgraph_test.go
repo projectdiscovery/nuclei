@@ -139,6 +139,9 @@ func TestSelectWithGraphKeepsCustomTemplates(t *testing.T) {
 	writeTemplate(t, dir, "my-wp-check", "wordpress")
 	writeTemplate(t, dir, "my-php-check", "php")
 	writeTemplate(t, dir, "my-two-techs", "wordpress,joomla")
+	nested := filepath.Join(dir, "http", "cves")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
+	writeTemplate(t, nested, "my-nested-php", "php")
 
 	graph := &techgraph.Graph{Techs: map[string]*techgraph.Tech{
 		"wordpress": {ID: "wordpress", Product: "wordpress", Aliases: []string{"wordpress"}, Templates: []techgraph.TemplateRef{{ID: "wp-one"}}},
@@ -156,5 +159,5 @@ func TestSelectWithGraphKeepsCustomTemplates(t *testing.T) {
 	for _, tpl := range out {
 		ids = append(ids, tpl.ID)
 	}
-	require.ElementsMatch(t, []string{"my-wp-check", "my-php-check", "my-two-techs", "wp-one"}, ids)
+	require.ElementsMatch(t, []string{"my-wp-check", "my-php-check", "my-two-techs", "my-nested-php", "wp-one"}, ids)
 }

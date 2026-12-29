@@ -414,17 +414,14 @@ func (s *Service) reloadTemplates(selected []*templates.Template) []*templates.T
 }
 
 // candidateCategory is categoryFromPath, except that a template passed with -t
-// outside the templates directory, whose path names no category, counts as
+// outside the templates directory, even under a protocol folder, counts as
 // "custom" so that its tags can still link it to a detected tech.
 func candidateCategory(path string) string {
-	if category := categoryFromPath(path); category != "" {
-		return category
-	}
 	root := filepath.Clean(config.DefaultConfig.GetTemplateDir())
-	if rel, err := filepath.Rel(root, filepath.Clean(path)); err == nil && !strings.HasPrefix(rel, "..") {
-		return ""
+	if rel, err := filepath.Rel(root, filepath.Clean(path)); err != nil || strings.HasPrefix(rel, "..") {
+		return "custom"
 	}
-	return "custom"
+	return categoryFromPath(path)
 }
 
 type sharedProgress struct {
