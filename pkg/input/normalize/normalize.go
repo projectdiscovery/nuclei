@@ -193,8 +193,21 @@ func canonicalizeHost(host string) string {
 	hostPart, port, hasPort := splitHostPort(host)
 	switch {
 	case strings.HasPrefix(hostPart, "[") && strings.HasSuffix(hostPart, "]"):
-		if addr, err := netip.ParseAddr(hostPart[1 : len(hostPart)-1]); err == nil {
-			hostPart = "[" + addr.String() + "]"
+		inner := hostPart[1 : len(hostPart)-1]
+		// A link-local address can carry a zone. RFC 6874 writes it as %25 in a
+		// URL, and the parser hands it over decoded, so it is split off before
+		// the address is parsed and written back encoded: the raw form is not a
+		// URL, and a canonical form has to parse again to the same value.
+		zone := ""
+		if idx := strings.IndexByte(inner, '%'); idx >= 0 {
+			inner, zone = inner[:idx], inner[idx+1:]
+		}
+		if addr, err := netip.ParseAddr(inner); err == nil {
+			hostPart = "[" + addr.String()
+			if zone != "" {
+				hostPart += "%25" + zone
+			}
+			hostPart += "]"
 		}
 	case strings.HasSuffix(hostPart, ".") && len(hostPart) > 1:
 		hostPart = strings.TrimSuffix(hostPart, ".")
