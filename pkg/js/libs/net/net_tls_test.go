@@ -326,6 +326,11 @@ func newSilentServer(t *testing.T) string {
 	return ln.Addr().String()
 }
 
+// handshakeReadTimeout is far above the budgets the test below sets, so a
+// handshake bounded by the read timeout instead of by its own budget still
+// fails, while a loaded runner no longer decides the result.
+const handshakeReadTimeout = 30 * time.Second
+
 // TestOpenTLSWithOptionsHandshakeTimeout checks that the handshake run for an
 // explicit ServerName or a proxy is bounded by the dial timeout and by an
 // earlier caller deadline.
@@ -334,15 +339,17 @@ func TestOpenTLSWithOptionsHandshakeTimeout(t *testing.T) {
 	baseCtx := newTLSTestContext(t)
 	opts := TLSOptions{ServerName: "call.example"}
 
+	// openWithin asserts the property this test means: the handshake ends because
+	// the budget it was given ran out, not because a wall-clock budget expired.
 	openWithin := func(t *testing.T, ctx context.Context, opts TLSOptions) {
 		t.Helper()
 		start := time.Now()
 		_, err := OpenTLSWithOptions(ctx, "tcp", addr, opts)
-		require.Error(t, err)
-		require.Less(t, time.Since(start), 3*time.Second)
+		require.ErrorIs(t, err, context.DeadlineExceeded, "the handshake must end with the deadline that bounded it")
+		require.Less(t, time.Since(start), handshakeReadTimeout/2, "the handshake must not run until the read timeout")
 	}
 
-	shortDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: 300 * time.Millisecond, TcpReadTimeout: 5 * time.Second}) // nolint: staticcheck
+	shortDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: 300 * time.Millisecond, TcpReadTimeout: handshakeReadTimeout}) // nolint: staticcheck
 
 	t.Run("dial timeout direct", func(t *testing.T) {
 		openWithin(t, shortDial, opts)
@@ -354,9 +361,23 @@ func TestOpenTLSWithOptionsHandshakeTimeout(t *testing.T) {
 	})
 
 	t.Run("caller deadline", func(t *testing.T) {
-		longDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: time.Minute, TcpReadTimeout: 5 * time.Second}) // nolint: staticcheck
+		longDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: time.Minute, TcpReadTimeout: handshakeReadTimeout}) // nolint: staticcheck
 		ctx, cancel := context.WithTimeout(longDial, 300*time.Millisecond)
 		defer cancel()
 		openWithin(t, ctx, opts)
+	})
+
+	// A cancellation is not a deadline: the handshake has to end with the reason
+	// it was given instead of waiting for a timeout of its own.
+	t.Run("caller cancel", func(t *testing.T) {
+		longDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: time.Minute, TcpReadTimeout: handshakeReadTimeout}) // nolint: staticcheck
+		ctx, cancel := context.WithCancel(longDial)
+		defer cancel()
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+		}()
+		_, err := OpenTLSWithOptions(ctx, "tcp", addr, opts)
+		require.ErrorIs(t, err, context.Canceled, "the handshake must end with the cancellation that stopped it")
 	})
 }
