@@ -9,7 +9,7 @@
  * log(ok);
  * ```
  */
-export function CheckLogin(ctx: any, host: string, port: number, username: string): boolean | null {
+export function CheckLogin(host: string, port: number, username: string, password: string): boolean | null {
     return null;
 }
 
@@ -24,7 +24,7 @@ export function CheckLogin(ctx: any, host: string, port: number, username: strin
  * log(banner);
  * ```
  */
-export function GrabBanner(ctx: any, host: string, port: number): string | null {
+export function GrabBanner(host: string, port: number): string | null {
     return null;
 }
 
@@ -39,7 +39,7 @@ export function GrabBanner(ctx: any, host: string, port: number): string | null 
  * log(allowed);
  * ```
  */
-export function IsAnonymousAllowed(ctx: any, host: string, port: number): boolean | null {
+export function IsAnonymousAllowed(host: string, port: number): boolean | null {
     return null;
 }
 
@@ -54,7 +54,7 @@ export function IsAnonymousAllowed(ctx: any, host: string, port: number): boolea
  * log(isFtp);
  * ```
  */
-export function IsFTP(ctx: any, host: string, port: number): boolean | null {
+export function IsFTP(host: string, port: number): boolean | null {
     return null;
 }
 
@@ -89,7 +89,7 @@ export class Client {
     * log(res.Success, res.Banner);
     * ```
     */
-    public Connect(ctx: any, host: string, port: number, opts: any): ConnectResult | null {
+    public Connect(host: string, port: number, ...opts: ConnectOptions[]): ConnectResult | null {
         return null;
     }
     
@@ -105,7 +105,7 @@ export class Client {
     * log(ok);
     * ```
     */
-    public Login(ctx: any, username: string): boolean | null {
+    public Login(username: string, password: string): boolean | null {
         return null;
     }
     
@@ -121,7 +121,7 @@ export class Client {
     * log(feats);
     * ```
     */
-    public Features(ctx: any): string[] | null {
+    public Features(): string[] | null {
         return null;
     }
     
@@ -137,7 +137,7 @@ export class Client {
     * log(sys);
     * ```
     */
-    public Syst(ctx: any): string | null {
+    public Syst(): string | null {
         return null;
     }
     
@@ -153,7 +153,7 @@ export class Client {
     * log(res.Code, res.Message);
     * ```
     */
-    public Command(ctx: any, cmd: string): ConnectResult | null {
+    public Command(cmd: string): ConnectResult | null {
         return null;
     }
     

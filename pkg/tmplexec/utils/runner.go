@@ -10,6 +10,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	nucleiutils "github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 // ErrNoInput says that a block has nothing to send to this target: its
@@ -162,7 +163,7 @@ func (r *Runner) ReconcileProgress() {
 		case runs == 0:
 			r.options.Progress.SetRequests(uint64(req.Requests()))
 		case runs > 1:
-			r.options.Progress.AddToTotal((runs - 1) * int64(req.Requests()))
+			r.options.Progress.AddToTotal(nucleiutils.SaturatingMulInt64(runs-1, int64(req.Requests())))
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 // nonHTTPModules are nuclei JS libraries that each speak one dedicated wire
@@ -84,7 +85,7 @@ func (request *Request) requestsPerPort() int {
 		n = request.generator.NewIterator().Total()
 	}
 	if request.PreCondition != "" {
-		n++
+		n = utils.SaturatingAddInt(n, 1)
 	}
 	return n
 }

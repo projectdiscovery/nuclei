@@ -55,7 +55,7 @@ func RedirectsToCanary(locationHeader, finalHost, canaryHost string) bool {
 	if canaryHost == "" {
 		return false
 	}
-	if finalHost != "" && strings.EqualFold(finalHost, canaryHost) {
+	if finalHost != "" && analyzers.SameHost(finalHost, canaryHost) {
 		return true
 	}
 	if locationHeader == "" {
@@ -63,7 +63,7 @@ func RedirectsToCanary(locationHeader, finalHost, canaryHost string) bool {
 	}
 	normalized := strings.ReplaceAll(locationHeader, "\\", "/")
 	if u, err := url.Parse(normalized); err == nil {
-		if strings.EqualFold(u.Hostname(), canaryHost) {
+		if analyzers.SameHost(u.Hostname(), canaryHost) {
 			return true
 		}
 	}

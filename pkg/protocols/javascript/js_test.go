@@ -347,6 +347,87 @@ func TestPreConditionWaitsForStreamLimit(t *testing.T) {
 	require.Equal(t, int64(request.Requests()), progress.requests.Load())
 }
 
+// A pre-condition that enters the pooled runtime (for example via ExportAs or
+// Export) must still gate the main script when it returns a falsy JS value.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestPreConditionPooledFalsyReturnSkipsMainScript(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	tests := []struct {
+		name         string
+		preCondition string
+		wantMainRun  bool
+	}{
+		{
+			name:         "false with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return false;`,
+		},
+		{
+			name:         "zero with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return 0;`,
+		},
+		{
+			name:         "NaN with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return NaN;`,
+		},
+		{
+			name:         "0n with ExportAs",
+			preCondition: `ExportAs("probe", "checked"); return 0n;`,
+		},
+		{
+			name:         "false with Export comment",
+			preCondition: "// Export check\nreturn false;",
+		},
+		{
+			name:         "false after Export",
+			preCondition: `Export("banner"); return false;`,
+		},
+		{
+			name:         "true with ExportAs runs main script",
+			preCondition: `ExportAs("probe", "checked"); return true;`,
+			wantMainRun:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "pre-condition-pooled-falsy"})
+			executorOptions.JsCompiler = templates.GetJsCompiler()
+			executorOptions.Verified = true
+			progress := &countingProgress{}
+			executorOptions.Progress = progress
+
+			request := &javascript.Request{
+				Args:         map[string]interface{}{},
+				PreCondition: tt.preCondition,
+				Code:         `"main-script-executed"`,
+			}
+			require.NoError(t, request.Compile(executorOptions))
+
+			var events []*output.InternalWrappedEvent
+			target := contextargs.NewWithInput(context.Background(), "127.0.0.1:1")
+			err := request.ExecuteWithResults(target, nil, nil, func(event *output.InternalWrappedEvent) {
+				events = append(events, event)
+			})
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.Equal(t, int64(request.Requests()), progress.requests.Load())
+
+			if tt.wantMainRun {
+				require.Equal(t, "main-script-executed", events[0].InternalEvent["response"])
+				require.NotContains(t, events[0].InternalEvent, "error")
+			} else {
+				require.NotEqual(t, "main-script-executed", events[0].InternalEvent["response"])
+				require.Contains(t, fmt.Sprint(events[0].InternalEvent["error"]), "pre-condition not satisfied")
+			}
+		})
+	}
+}
+
 //nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
 func TestMatchedCountsEachPayloadResultOnce(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()

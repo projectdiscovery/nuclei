@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -211,3 +212,43 @@ func (p *recordingProgress) IncrementErrorsBy(int64)         {}
 func (p *recordingProgress) IncrementFailedRequestsBy(int64) {}
 func (p *recordingProgress) SetRequests(count uint64)        { p.skipped += int64(count) }
 func (p *recordingProgress) AddToTotal(delta int64)          { p.addedToTotal += delta }
+
+// clampedRequest reports a request count clamped at math.MaxInt.
+type clampedRequest struct {
+	fakeRequest
+}
+
+func (r *clampedRequest) Requests() int { return math.MaxInt }
+
+// The extra runs of a request whose count was clamped at math.MaxInt saturate
+// the total instead of wrapping it negative.
+//
+//nolint:paralleltest // the logger is process global
+func TestRunnerReconcileSaturatesAClampedRequest(t *testing.T) {
+	_ = captureLogs(t)
+
+	options := &protocols.ExecutorOptions{
+		TemplateID:  "t",
+		Options:     &types.Options{},
+		InputHelper: input.NewHelper(),
+		Progress:    &recordingProgress{},
+	}
+	ranThrice := &clampedRequest{fakeRequest: fakeRequest{protocolType: templateTypes.HTTPProtocol}}
+
+	runner := newRunner(options, false, true, []protocols.Request{ranThrice})
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com"))
+	for range 3 {
+		require.NoError(t, runner.Run(ctx, ranThrice, output.InternalEvent{}, func(*output.InternalWrappedEvent) {}))
+	}
+
+	runner.ReconcileProgress()
+
+	// The extra runs are counted from the request's own count, which is clamped
+	// to MaxInt: on a 32-bit build two of those fit in an int64 and the sum is
+	// not saturated.
+	want := int64(math.MaxInt)
+	if want <= math.MaxInt64/2 {
+		want *= 2
+	}
+	require.Equal(t, want, options.Progress.(*recordingProgress).addedToTotal)
+}

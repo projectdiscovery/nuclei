@@ -187,6 +187,10 @@ func (e *NucleiEngine) loadIgnoreFile() error {
 }
 
 // init
+// protocolInitMu serializes claiming the protocol state of an execution id, so
+// exactly one engine creates it and owns closing it.
+var protocolInitMu sync.Mutex
+
 func (e *NucleiEngine) init(ctx context.Context) error {
 	if err := config.DefaultConfig.InitializationError(); err != nil {
 		return errors.Wrap(err, "initialize nuclei configuration")
@@ -237,7 +241,21 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 	}
 
 	if protocolstate.ShouldInit(e.opts.ExecutionId) {
-		_ = protocolinit.Init(e.opts)
+		// The check, the initialization and the ownership claim are one step: two
+		// constructors on the same execution id can both pass the check above, and
+		// the second would replace the first entry without closing it while both
+		// engines believed they owned it.
+		protocolInitMu.Lock()
+		if protocolstate.ShouldInit(e.opts.ExecutionId) {
+			// a failed initialization leaves the engine without dialers, and a
+			// request from a caller that never saw the error panics on them
+			if err := protocolinit.Init(e.opts); err != nil {
+				protocolInitMu.Unlock()
+				return err
+			}
+			e.protocolInitialized = true
+		}
+		protocolInitMu.Unlock()
 	}
 
 	if e.opts.ProxyInternal && (e.opts.AliveHttpProxy != "" || e.opts.AliveSocksProxy != "") {

@@ -343,3 +343,22 @@ func TestSendValueAndReadBodyRefusesWhenTheRateLimiterRefuses(t *testing.T) {
 	require.ErrorIs(t, err, refused, "the refusal is returned to the caller")
 	require.Zero(t, hits.Load(), "a refused probe is not sent")
 }
+
+// A host name is the same name with or without its trailing dot, and in any
+// case: the analyzers decide "did the target point at my canary" with this, so
+// a name written as an absolute one must not read as a different host.
+func TestSameHost(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"example.com", "example.com", true},
+		{"example.com.", "example.com", true},
+		{"EXAMPLE.com.", "example.COM", true},
+		{"example.com", "example.com.evil", false},
+		{"", "example.com", false},
+		{"example.com..", "example.com", false},
+	} {
+		require.Equal(t, tc.same, SameHost(tc.a, tc.b), "SameHost(%q, %q)", tc.a, tc.b)
+	}
+}
