@@ -253,6 +253,14 @@ func registerExportHelpers(runtime *goja.Runtime, opts *ExecuteOptions, buff *by
 			array := call.Argument(1).ToObject(runtime)
 			for i := range elements {
 				elements[i] = exportedListElement(array.Get(fmt.Sprintf("%d", i)), runtime)
+				// the event encoder writes every element, so a value it cannot
+				// write is refused here rather than reaching a caller that
+				// formats the list itself: the code protocol's pre-condition
+				// stringifies an export with types.ToString, which a value the
+				// encoder cannot walk would take down with it
+				if _, err := json.Marshal(elements[i]); err != nil {
+					panic(runtime.ToValue(fmt.Sprintf("ExportAsList cannot export an element the event encoder cannot write: %s", err)))
+				}
 			}
 			opts.exports[key] = ExportedList(elements)
 			return goja.Null()
