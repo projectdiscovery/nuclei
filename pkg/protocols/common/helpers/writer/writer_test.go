@@ -42,7 +42,7 @@ func (l *logCapture) text() string {
 	return strings.Join(l.lines, "\n")
 }
 
-func writeWith(t *testing.T, err error) (matched bool, logged string, writeErr error) {
+func captureLogger(t *testing.T) *logCapture {
 	t.Helper()
 	capture := &logCapture{}
 	previous := gologger.DefaultLogger
@@ -51,13 +51,28 @@ func writeWith(t *testing.T, err error) (matched bool, logged string, writeErr e
 	gologger.DefaultLogger.SetWriter(capture)
 	gologger.DefaultLogger.SetMaxLevel(levels.LevelWarning)
 	t.Cleanup(func() { gologger.DefaultLogger = previous })
+	return capture
+}
 
+func writeEvent(t *testing.T, err error, issues reporting.Client) (matched bool, logged string, writeErr error) {
+	t.Helper()
+	capture := captureLogger(t)
 	event := &output.InternalWrappedEvent{
 		OperatorsResult: &operators.Result{Matched: true},
 		Results:         []*output.ResultEvent{{TemplateID: "t"}},
 	}
-	matched, writeErr = writer.WriteResult(event, &failingWriter{err: err}, &testutils.MockProgressClient{}, nil)
+	matched, writeErr = writer.WriteResult(event, &failingWriter{err: err}, &testutils.MockProgressClient{}, issues)
 	return matched, capture.text(), writeErr
+}
+
+func writeWith(t *testing.T, err error) (matched bool, logged string, writeErr error) {
+	t.Helper()
+	return writeEvent(t, err, nil)
+}
+
+func writeWithIssues(t *testing.T, issues reporting.Client) (matched bool, logged string, writeErr error) {
+	t.Helper()
+	return writeEvent(t, nil, issues)
 }
 
 func TestWriteResultSuppressionAloneIsNotLogged(t *testing.T) {
@@ -105,16 +120,42 @@ type refusingIssues struct {
 
 func (r *refusingIssues) CreateIssue(*output.ResultEvent) error { return r.err }
 
+// A tracker failure stays the warning it always was: the finding reached the
+// output, so there is no lost result to resume for.
+func TestWriteResultKeepsATrackerFailureAWarning(t *testing.T) {
+	matched, logged, writeErr := writeWithIssues(t, &refusingIssues{err: errors.New("tracker down")})
+	require.True(t, matched)
+	require.NoError(t, writeErr)
+	require.Contains(t, logged, "tracker down")
+}
+
 // A result the report exporter refused is lost although the output took it, so
 // it is returned typed like an output failure.
 func TestWriteResultReturnsTheExporterFailure(t *testing.T) {
-	event := &output.InternalWrappedEvent{
-		OperatorsResult: &operators.Result{Matched: true},
-		Results:         []*output.ResultEvent{{TemplateID: "t"}},
-	}
-	matched, writeErr := writer.WriteResult(event, &failingWriter{}, &testutils.MockProgressClient{},
-		&refusingIssues{err: errors.New("no space left on device")})
+	exporterCause := errors.New("no space left on device")
+	matched, _, writeErr := writeWithIssues(t, &refusingIssues{
+		err: &reporting.ExporterError{Err: exporterCause},
+	})
 	require.True(t, matched)
 	require.ErrorContains(t, writeErr, "no space left on device")
 	require.True(t, output.IsResultNotPersisted(writeErr))
+	require.ErrorIs(t, writeErr, exporterCause)
+	var exporterErr *reporting.ExporterError
+	require.ErrorAs(t, writeErr, &exporterErr)
+}
+
+// A joined failure that carries both a tracker error and an exporter error is
+// still a lost result, and the write error carries the exporter failure.
+func TestWriteResultReturnsTheExporterFailureFromAJoinedError(t *testing.T) {
+	trackerCause := errors.New("tracker down")
+	exporterCause := errors.New("no space left on device")
+	joined := multierr.Combine(trackerCause, &reporting.ExporterError{Err: exporterCause})
+
+	matched, logged, writeErr := writeWithIssues(t, &refusingIssues{err: joined})
+	require.True(t, matched)
+	require.True(t, output.IsResultNotPersisted(writeErr))
+	require.ErrorContains(t, writeErr, "no space left on device")
+	require.NotContains(t, writeErr.Error(), "tracker down")
+	require.ErrorIs(t, writeErr, exporterCause)
+	require.Contains(t, logged, "tracker down")
 }

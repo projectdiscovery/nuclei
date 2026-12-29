@@ -1,14 +1,51 @@
 package core //nolint:testpackage // it uses the unexported resume helpers of the package
 
 import (
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
+
+type warningCapture struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (c *warningCapture) Write(data []byte, _ levels.Level) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lines = append(c.lines, string(data))
+}
+
+func (c *warningCapture) text() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.lines, "\n")
+}
+
+func engineWithWarningLog(t *testing.T, entries map[string]*types.ResumeInfo) (*Engine, *warningCapture) {
+	t.Helper()
+	capture := &warningCapture{}
+	previous := gologger.DefaultLogger
+	gologger.DefaultLogger = &gologger.Logger{}
+	gologger.DefaultLogger.SetFormatter(formatter.NewCLI(true))
+	gologger.DefaultLogger.SetWriter(capture)
+	gologger.DefaultLogger.SetMaxLevel(levels.LevelWarning)
+	t.Cleanup(func() { gologger.DefaultLogger = previous })
+
+	engine := engineWithProgress(entries)
+	engine.Logger = gologger.DefaultLogger
+	return engine, capture
+}
 
 // completedEntry returns a progress entry the way a finished spray loop leaves
 // it: completed, with nothing in flight.
@@ -88,4 +125,30 @@ func TestLostInteractionWithoutAnOwnerReportsNoProgress(t *testing.T) {
 		engine.InteractionResultNotPersisted("https://example.com", nil)
 	})
 	require.Empty(t, engine.executerOpts.ResumeCfg.Current, "no entry is created for an execution that has none")
+}
+
+// The resumable wording is only for a target that was actually put back in
+// flight. An interaction with no owner or no saved progress has nothing to
+// resume, including when the input name is empty.
+func TestLostInteractionMessageResumableOnlyWhenReopened(t *testing.T) {
+	t.Run("empty input without owner", func(t *testing.T) {
+		engine, capture := engineWithWarningLog(t, nil)
+		engine.InteractionResultNotPersisted("", nil)
+		require.Contains(t, capture.text(), "no progress is saved")
+		require.NotContains(t, capture.text(), "stays resumable")
+	})
+
+	t.Run("input without owner", func(t *testing.T) {
+		engine, capture := engineWithWarningLog(t, nil)
+		engine.InteractionResultNotPersisted("https://example.com", nil)
+		require.Contains(t, capture.text(), "no progress is saved")
+		require.NotContains(t, capture.text(), "stays resumable")
+	})
+
+	t.Run("reopened target", func(t *testing.T) {
+		engine, capture := engineWithWarningLog(t, map[string]*types.ResumeInfo{"oob.yaml": completedEntry()})
+		engine.InteractionResultNotPersisted("https://example.com", &contextargs.InteractionOwner{ResumeKey: "oob.yaml", Index: 4})
+		require.Contains(t, capture.text(), "stays resumable")
+		require.NotContains(t, capture.text(), "no progress is saved")
+	})
 }

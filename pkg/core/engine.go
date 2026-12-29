@@ -70,15 +70,19 @@ func (e *Engine) InteractionResultNotPersisted(input string, owner *contextargs.
 	if e.Logger == nil {
 		return
 	}
+	if !reopened {
+		if input == "" {
+			e.Logger.Warning().Msgf("An interaction result could not be written; no progress is saved for the execution that produced it")
+			return
+		}
+		e.Logger.Warning().Msgf("Interaction result for %q could not be written; no progress is saved for the execution that produced it", input)
+		return
+	}
 	if input == "" {
 		e.Logger.Warning().Msgf("An interaction result could not be written; the target that produced it stays resumable")
 		return
 	}
-	if reopened {
-		e.Logger.Warning().Msgf("Interaction result for %q could not be written; that target stays resumable", input)
-		return
-	}
-	e.Logger.Warning().Msgf("Interaction result for %q could not be written; no progress is saved for the execution that produced it", input)
+	e.Logger.Warning().Msgf("Interaction result for %q could not be written; that target stays resumable", input)
 }
 
 // reopenResumeTarget puts the target of an execution whose interaction result

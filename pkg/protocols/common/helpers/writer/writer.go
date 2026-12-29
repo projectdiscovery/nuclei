@@ -14,10 +14,11 @@ import (
 //
 // The bool reports whether the event held a result, which is what it always
 // meant; it does not say whether the record reached its sinks. The error is the
-// first failure to persist one. A record a required sink refused is not a
-// warning between results: the caller is the only place that knows which
-// template and which target lost it, so the failure is returned as well as
-// logged. The callers that cannot act on it still get the log line.
+// first failure to persist one from an output writer or a report exporter. A
+// tracker or dedupe failure stays a warning. A record a required sink refused
+// is not a warning between results: the caller is the only place that knows
+// which template and which target lost it, so the failure is returned as well
+// as logged. The callers that cannot act on it still get the log line.
 func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress progress.Progress, issuesClient reporting.Client) (bool, error) {
 	// Handle the case where no result found for the template.
 	// In this case, we just show misc information about the failed
@@ -53,7 +54,10 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 				gologger.Warning().Msgf("Could not create issue on tracker: %s", err)
 				// a report exporter such as -jle that refused the result lost
 				// it as surely as the output did
-				writeErr = multierr.Append(writeErr, err)
+				var exporterErr *reporting.ExporterError
+				if stderrors.As(err, &exporterErr) {
+					writeErr = multierr.Append(writeErr, exporterErr)
+				}
 			}
 		}
 		if !matched {

@@ -167,7 +167,7 @@ func (e *exportRefusingExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		Results:         []*output.ResultEvent{{TemplateID: resumeTemplateID}},
 	}
 	return writer.WriteResult(event, acceptingWriter{}, &testutils.MockProgressClient{},
-		&refusingReport{err: errors.New("no space left on device")})
+		&refusingReport{err: &reporting.ExporterError{Err: errors.New("no space left on device")}})
 }
 func (e *exportRefusingExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
 	return nil, nil
