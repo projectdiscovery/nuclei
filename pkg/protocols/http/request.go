@@ -284,6 +284,7 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	// same bytes as the first reads the first's buffer instead of holding a
 	// second one for the length of the send.
 	var raceBody []byte
+	var raceRaw, raceAuthored string
 	for i := 0; i < request.RaceNumberRequests; i++ {
 		generator := request.newGenerator(false)
 		inputData, payloads, ok := generator.nextValue()
@@ -304,6 +305,23 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 				raceBody = body
 			} else if len(body) == len(raceBody) && bytes.Equal(body, raceBody) {
 				httpbody.Set(generatedRequest.request, raceBody)
+			}
+		}
+		// The rendered request text and the authored text are immutable, so a
+		// copy that rendered the same bytes can read the first copy's string
+		// instead of holding a second one.
+		if generatedRequest.rawRequest != nil && generatedRequest.rawRequest.Data != "" {
+			if raceRaw == "" {
+				raceRaw = generatedRequest.rawRequest.Data
+			} else if generatedRequest.rawRequest.Data == raceRaw {
+				generatedRequest.rawRequest.Data = raceRaw
+			}
+		}
+		if generatedRequest.authoredRaw != "" {
+			if raceAuthored == "" {
+				raceAuthored = generatedRequest.authoredRaw
+			} else if generatedRequest.authoredRaw == raceAuthored {
+				generatedRequest.authoredRaw = raceAuthored
 			}
 		}
 		generatedRequests = append(generatedRequests, generatedRequest)
