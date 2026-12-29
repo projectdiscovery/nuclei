@@ -682,6 +682,14 @@ func formFieldValues(value interface{}) []string {
 			return []string{""}
 		}
 		return values
+	case []string:
+		// A Go caller can hand a schema an example typed as []string, which
+		// schema example generation keeps as it is, so the slice is split here
+		// too rather than printed as "[a b]".
+		if len(items) == 0 {
+			return []string{""}
+		}
+		return items
 	default:
 		return []string{types.ToString(value)}
 	}
