@@ -451,8 +451,12 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	defer w.mutex.Unlock()
 
 	if !w.DisableStdout {
-		_, _ = os.Stdout.Write(data)
-		_, _ = os.Stdout.Write([]byte("\n"))
+		if _, err := os.Stdout.Write(data); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not write to stdout"))
+		}
+		if _, err := os.Stdout.Write([]byte("\n")); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not write to stdout"))
+		}
 	}
 
 	if w.outputFile != nil {
@@ -463,7 +467,9 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 			return errors.Wrap(writeErr, "could not write to output")
 		}
 		if w.AddNewLinesOutputFile && w.json {
-			_, _ = w.outputFile.Write([]byte("\n"))
+			if _, writeErr := w.outputFile.Write([]byte("\n")); writeErr != nil {
+				NoteWriteFailure(errors.Wrap(writeErr, "could not write to output"))
+			}
 		}
 	}
 	w.resultCount.Add(1)
@@ -669,11 +675,15 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 
 	if w.traceFile != nil {
-		_, _ = w.traceFile.Write(data)
+		if _, err := w.traceFile.Write(data); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not write to the trace file"))
+		}
 	}
 
 	if requestErr != nil && w.errorFile != nil {
-		_, _ = w.errorFile.Write(data)
+		if _, err := w.errorFile.Write(data); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not write to the error file"))
+		}
 	}
 }
 
@@ -920,10 +930,15 @@ func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string,
 		f, err := os.OpenFile(filename, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
 		if err != nil {
 			gologger.Error().Msgf("Could not open debug output file: %s", err)
+			NoteWriteFailure(errors.Wrap(err, "could not write stored response"))
 			return
 		}
-		_, _ = fmt.Fprintln(f, data)
-		_ = f.Close()
+		if _, err := fmt.Fprintln(f, data); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not write stored response"))
+		}
+		if err := f.Close(); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not close stored response"))
+		}
 	}
 }
 

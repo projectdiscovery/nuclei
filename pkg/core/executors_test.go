@@ -21,6 +21,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	tmpltypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeExecuter is a simple stub for protocols.Executer used to test executeTemplateOnInput
@@ -865,4 +866,40 @@ func TestExecuteTemplateWithTargetsDoesNotWaitOnTheSlotItHolds(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("executeTemplateWithTargets waited on the slot it holds")
 	}
+}
+
+// failingOutputWriter refuses every event, the way a full disk does.
+type failingOutputWriter struct {
+	output.Writer
+	err error
+}
+
+func (w *failingOutputWriter) Write(*output.ResultEvent) error { return w.err }
+
+// A host the scan skips as unresponsive is reported through the output writer,
+// and under -ms that report is the only record the user gets: a write that fails
+// there has to be counted, or the skipped target leaves no trace at all.
+func TestASkippedHostWhoseEventCannotBeWrittenIsCounted(t *testing.T) {
+	output.ResetWriteFailures()
+	e := newTestEngine()
+	e.SetExecuterOptions(&protocols.ExecutorOptions{
+		Logger:       e.Logger,
+		ResumeCfg:    types.NewResumeCfg(),
+		ProtocolType: tmpltypes.HTTPProtocol,
+		Output:       &failingOutputWriter{err: errors.New("no space left on device")},
+		HostErrorsCache: &downHosts{inputs: map[string]bool{
+			"https://unresponsive.example.com": true,
+		}},
+	})
+
+	tpl := &templates.Template{RequestsHTTP: []*httpprotocol.Request{{Path: []string{"{{BaseURL}}"}}}}
+	tpl.Executer = &fakeExecuter{withResults: false}
+
+	targets := &fakeTargetProvider{values: []*contextargs.MetaInput{{Input: "https://unresponsive.example.com"}}}
+
+	var matched atomic.Bool
+	e.executeTemplateWithTargets(context.Background(), e.GetWorkPool(), tpl, targets, &matched)
+
+	require.EqualValues(t, 1, output.WriteFailureCount(), "the skip event the writer refused has to be counted")
+	require.Contains(t, output.WriteFailureCause(), "no space left on device")
 }

@@ -33,7 +33,11 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 				}
 			}
 			if len(writeErrs) > 0 {
-				gologger.Warning().Msgf("Could not write output event: %s\n", multierr.Combine(writeErrs...))
+				combined := multierr.Combine(writeErrs...)
+				// the scan counts it as well as warns about it: a result the
+				// output would not take is a result the user does not have
+				output.NoteWriteFailure(combined)
+				gologger.Warning().Msgf("Could not write output event: %s\n", combined)
 			}
 		}
 

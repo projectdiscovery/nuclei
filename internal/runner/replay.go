@@ -20,5 +20,6 @@ func (r *Runner) replay(store *loader.Store) error {
 		}
 	}
 	r.Logger.Info().Msgf("Replayed %s: %d findings", r.options.ReplayFile, len(results))
+	r.reportWriteFailures()
 	return nil
 }

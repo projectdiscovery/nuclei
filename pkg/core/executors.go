@@ -229,7 +229,9 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool,
 			if e.Callback != nil {
 				e.Callback(skipEvent)
 			} else if e.executerOpts.Output != nil {
-				_ = e.executerOpts.Output.Write(skipEvent)
+				if err := e.executerOpts.Output.Write(skipEvent); err != nil {
+					output.NoteWriteFailure(err)
+				}
 			}
 			// This target still occupies its resume index. Leaving the index in
 			// place would hand it to the next target, and a resumed scan would
@@ -390,7 +392,9 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			if e.Callback != nil {
 				e.Callback(skipEvent)
 			} else if e.executerOpts.Output != nil {
-				_ = e.executerOpts.Output.Write(skipEvent)
+				if err := e.executerOpts.Output.Write(skipEvent); err != nil {
+					output.NoteWriteFailure(err)
+				}
 			}
 
 			e.tasksDone(1)
