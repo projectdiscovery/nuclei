@@ -216,6 +216,12 @@ func (c *payloadFileCache) readOnce(key string, info os.FileInfo, read func() ([
 	// a read is about one version of the file: a caller that sees a newer
 	// version must not be served the lines of the one being read
 	inflightKey := fmt.Sprintf("%s\x00%d\x00%d", key, info.Size(), info.ModTime().UnixNano())
+	// the change time is part of the version: a caller that stats a rewrite
+	// keeping the size and the modification time must not join the read of the
+	// file it replaced
+	if changeTime, ok := changeTimeOf(info); ok {
+		inflightKey += fmt.Sprintf("\x00%d", changeTime.UnixNano())
+	}
 
 	c.mu.Lock()
 	if pending, ok := c.inflight[inflightKey]; ok {

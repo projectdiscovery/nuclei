@@ -86,3 +86,65 @@ func TestPayloadCacheStillServesAnUnchangedFile(t *testing.T) {
 		t.Fatalf("the cached lines changed, got %v", lines)
 	}
 }
+
+// TestPayloadCacheDoesNotJoinAReadOfAReplacedFile pins that a caller that stats
+// a file replaced at the same size with its modification time restored starts
+// its own read instead of waiting on a read of the file it replaced.
+func TestPayloadCacheDoesNotJoinAReadOfAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "words.txt")
+
+	oldBody := "alpha\nbravo\n"
+	newBody := "charl\ndelta\n"
+	if err := os.WriteFile(path, []byte(oldBody), 0o644); err != nil {
+		t.Fatalf("could not write the payload: %v", err)
+	}
+	first, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("could not stat the payload: %v", err)
+	}
+	if _, ok := changeTimeOf(first); !ok {
+		t.Skip("this platform exposes no change time, so size and modification time are all there is")
+	}
+	modTime := first.ModTime()
+
+	cache := newPayloadFileCache(1 << 20)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = cache.readOnce(path, first, func() ([]string, error) {
+			close(started)
+			<-release
+			return []string{"alpha", "bravo"}, nil
+		})
+	}()
+	<-started
+
+	if err := os.WriteFile(path, []byte(newBody), 0o644); err != nil {
+		t.Fatalf("could not rewrite the payload: %v", err)
+	}
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatalf("could not restore the modification time: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("could not stat the payload after the rewrite: %v", err)
+	}
+
+	read := false
+	lines, err := cache.readOnce(path, after, func() ([]string, error) {
+		read = true
+		return []string{"charl", "delta"}, nil
+	})
+	close(release)
+	<-done
+
+	if err != nil {
+		t.Fatalf("the second read failed: %v", err)
+	}
+	if !read {
+		t.Fatalf("the second caller joined the read of the replaced file and got %v", lines)
+	}
+}
