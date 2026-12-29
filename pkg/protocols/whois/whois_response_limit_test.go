@@ -47,8 +47,13 @@ func TestRDAPResponseIsBounded(t *testing.T) {
 			for i := range chunk {
 				chunk[i] = 'a'
 			}
-			// Far more than the limit, so the read has to stop short of it.
-			for i := 0; i < 32; i++ {
+			// Far more than the limit, so the read has to stop short of it. The
+			// offer is well past twice the limit because the assertion below is
+			// on what the server could write, and bytes the client never reads
+			// still sit in the two socket buffers for a while: on macOS a 32MB
+			// offer let the server write 16MB before it blocked, the 10MB the
+			// client read plus 6MB of buffering (job 162052569958).
+			for i := 0; i < 64; i++ {
 				n, err := w.Write(chunk)
 				written.Add(int64(n))
 				if err != nil {
@@ -68,9 +73,10 @@ func TestRDAPResponseIsBounded(t *testing.T) {
 		require.ErrorIs(t, err, rdapclientpool.ErrResponseTooLarge,
 			"a response past the limit has to be reported, not returned as a body")
 
-		// The server may have written a little more than was read, since the
-		// connection is closed under it, but nowhere near the 32MB it offered.
-		require.Less(t, written.Load(), int64(16<<20),
+		// The server may have written more than was read, since the connection
+		// is closed under it and a socket buffer holds the difference, but it
+		// cannot have written the whole response unless the client read it.
+		require.Less(t, written.Load(), int64(64<<20),
 			"the whole response was read past the limit")
 	})
 
