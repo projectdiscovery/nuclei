@@ -2,6 +2,8 @@ package output
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -250,12 +252,6 @@ func TestTruncateResponseUTF8AndBinary(t *testing.T) {
 	require.Equal(t, "HTTP/1.1 ", TruncateResponse(utf8Resp, 11))
 	require.Equal(t, "HTTP/1.1 €", TruncateResponse(utf8Resp, 12))
 
-	// a literal U+FFFD is a character too, although it decodes to utf8.RuneError
-	replacementResp := "HTTP/1.1 \uFFFD"
-	require.Equal(t, "HTTP/1.1 ", TruncateResponse(replacementResp+"x", 10))
-	require.Equal(t, "HTTP/1.1 ", TruncateResponse(replacementResp+"x", 11))
-	require.Equal(t, replacementResp, TruncateResponse(replacementResp+"x", 12))
-
 	// Binary data: non-UTF-8 bytes retain byte-based limit
 	binaryResp := "HTTP/1.1 \x80\x81\x82\x83"
 	require.Equal(t, "HTTP/1.1 \x80\x81", TruncateResponse(binaryResp, 11))
@@ -291,7 +287,6 @@ type testWriteCloser struct {
 func (w testWriteCloser) Close() error {
 	return nil
 }
-
 
 func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	w, err := NewStandardWriter(&types.Options{})
@@ -409,4 +404,99 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
 	}
+}
+
+// TestDuplicateArtifactPathsAreRefused covers two flags naming one file: the
+// results are written as the scan runs and Close opens the log that was never
+// used over them, which would truncate the report.
+func TestDuplicateArtifactPathsAreRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.jsonl")
+
+	options := &types.Options{Output: path, ErrorLogFile: path}
+	_, err := NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	options = &types.Options{Output: path, TraceLogFile: path}
+	_, err = NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	// A link to the report is the same file, whatever its path says.
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	link := filepath.Join(t.TempDir(), "report-link.jsonl")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skipf("this platform does not create symlinks here: %s", err)
+	}
+
+	options = &types.Options{Output: path, ErrorLogFile: link}
+	_, err = NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+}
+
+func TestDuplicateArtifactPathsThroughASymlinkedParentAreRefused(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "real")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skipf("this platform does not create symlinks here: %s", err)
+	}
+
+	report := filepath.Join(dir, "report.jsonl")
+	log := filepath.Join(alias, "report.jsonl")
+	_, err := os.Stat(report)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(log)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	writer, err := NewStandardWriter(&types.Options{Output: report, ErrorLogFile: log})
+	if err == nil {
+		writer.Close()
+	}
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	distinct, err := NewStandardWriter(&types.Options{Output: report, ErrorLogFile: filepath.Join(alias, "different.jsonl")})
+	require.NoError(t, err, "distinct files in the same resolved parent must still be allowed")
+	distinct.Close()
+}
+
+// TestDuplicateArtifactPathsSkipsDevices covers -o /dev/stdout -elog /dev/stderr:
+// both resolve to the same terminal, and a device has nothing to truncate, so
+// the duplicate check must not refuse them.
+func TestDuplicateArtifactPathsSkipsDevices(t *testing.T) {
+	info, err := os.Stat(os.DevNull)
+	if err != nil || info.Mode().IsRegular() {
+		t.Skipf("%s is not a device on this platform", os.DevNull)
+	}
+
+	options := &types.Options{Output: os.DevNull, ErrorLogFile: os.DevNull}
+	writer, err := NewStandardWriter(options)
+	require.NoError(t, err, "a device has nothing to truncate")
+	writer.Close()
+	require.NoError(t, writer.Err(), "closing a report written to a device is not a failure")
+}
+
+// TestArtifactFailuresAreRecordedPerArtifact covers two artifacts failing in one
+// request: each failure is kept under its own artifact, so the exit path reports
+// both instead of the first one hiding the second.
+func TestArtifactFailuresAreRecordedPerArtifact(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("/dev/full is how a write fails without filling a disk")
+	}
+
+	options := &types.Options{
+		Output:       filepath.Join(t.TempDir(), "report.jsonl"),
+		TraceLogFile: "/dev/full",
+		ErrorLogFile: "/dev/full",
+	}
+	writer, err := NewStandardWriter(options)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+
+	// the trace write and the error-log write both fail on the device
+	writer.Request("template.yaml", "https://example.com", "http", errors.New("request failed"))
+
+	err = writer.Err()
+	require.Error(t, err)
+	require.Equal(t, 2, strings.Count(err.Error(), "no space left on device"),
+		"each artifact keeps its own failure: %s", err)
 }

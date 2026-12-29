@@ -27,6 +27,13 @@ func IsPathWithinDirectory(path string, directory string) bool {
 	return relativePath == "." || (relativePath != ".." && !strings.HasPrefix(relativePath, ".."+string(filepath.Separator)))
 }
 
+// PathsResolveToSameLocation reports whether two paths resolve to the same
+// location even if the final file has not been created. It resolves existing
+// symlinked parents but does not compare the identities of hard links.
+func PathsResolveToSameLocation(first, second string) bool {
+	return first != "" && second != "" && canonicalizePath(first) == canonicalizePath(second)
+}
+
 // IsPathWithinAnyDirectory returns true when path resolves inside any directory.
 func IsPathWithinAnyDirectory(path string, directories ...string) bool {
 	for _, directory := range directories {

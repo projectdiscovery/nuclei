@@ -76,6 +76,19 @@ func normalizeHeaderValue(s string) string {
 // like CTRL+C does.
 var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
+// closeScan closes the scan and returns the status the process exits with. A
+// scan whose report is incomplete must not look like a clean one: every
+// artifact that could not be finished is named on its own line, with the path
+// and what failed.
+func closeScan(nucleiRunner interface{ Close() error }) int {
+	if err := nucleiRunner.Close(); err != nil {
+		options.Logger.Error().Msgf("Could not finish the scan artifacts:\n%s", err)
+		return 1
+	}
+
+	return 0
+}
+
 func main() {
 	options.Logger = gologger.DefaultLogger
 
@@ -247,10 +260,13 @@ func main() {
 
 	var shutdownMu sync.Mutex
 	runnerClosed := false
+	// closeCode is the status the scan exits with when its artifacts could not
+	// all be finished, decided by the close itself.
+	closeCode := 0
 	closeRunner := func() {
 		if !runnerClosed {
 			runnerClosed = true
-			nucleiRunner.Close()
+			closeCode = closeScan(nucleiRunner)
 		}
 	}
 
@@ -353,6 +369,14 @@ func main() {
 	// The handler ends the process with status 1.
 	if interrupted.Load() {
 		select {}
+	}
+	// An artifact that could not be finished leaves the report incomplete, so
+	// the scan does not exit like one that wrote everything it found.
+	if closeCode != 0 {
+		// os.Exit skips the deferred cleanup, and a profile's inline secrets
+		// file is owned by main from here on: remove it before leaving.
+		cleanupInlineSecretsDirs()
+		os.Exit(closeCode)
 	}
 	// on successful execution remove the resume file in case it exists
 	if fileutil.FileExists(resumeFileName) {

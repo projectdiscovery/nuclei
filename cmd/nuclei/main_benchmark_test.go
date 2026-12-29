@@ -149,7 +149,7 @@ func runEnumBenchmark(b *testing.B, options *types.Options) {
 	if err != nil {
 		b.Fatalf("failed to create runner: %s", err)
 	}
-	defer nucleiRunner.Close()
+	defer func() { _ = nucleiRunner.Close() }()
 
 	benchNameSlug := strings.ReplaceAll(b.Name(), "/", "-")
 

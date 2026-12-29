@@ -326,6 +326,9 @@ func (e *NucleiEngine) closeInternal() {
 	if e.opts != nil {
 		generators.ClearOptionsPayloadMap(e.opts)
 	}
+	// The payload files a run read are kept in a process-wide cache, and nothing
+	// else drops them: an SDK caller that opens and closes engines keeps every
+	// payload file it has read until the process exits.
 	generators.ClearPayloadFileCache()
 	// Purge engine-owned template caches. A caller-supplied parser remains
 	// untouched, while its engine-local compiled cache is always released.

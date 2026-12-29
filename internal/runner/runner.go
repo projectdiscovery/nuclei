@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,7 +36,6 @@ import (
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/projectdiscovery/utils/env"
 	fileutil "github.com/projectdiscovery/utils/file"
-	permissionutil "github.com/projectdiscovery/utils/permission"
 	pprofutil "github.com/projectdiscovery/utils/pprof"
 	updateutils "github.com/projectdiscovery/utils/update"
 
@@ -56,6 +56,7 @@ import (
 	parsers "github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
 	llmclient "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/llm"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -75,6 +76,7 @@ import (
 	httpProtocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/replay"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -125,6 +127,20 @@ type Runner struct {
 	dastServer      *server.DASTServer
 	llmClient       llmclient.Client
 
+	// recorder writes the replay corpus. It is a field rather than a local of
+	// RunEnumeration because the signal handler exits through Close, which
+	// skips that function's defers: a corpus left in Replace mode's temp file
+	// is a corpus the scan never wrote.
+	recorderMu   sync.Mutex
+	recorder     *replay.Recorder
+	recorderDone chan struct{}
+	recorderErr  error
+
+	// closeOnce makes Close run once: the scan's own exit and the signal
+	// handler both end there, and whichever runs first closes the files.
+	closeOnce sync.Once
+	closeErr  error
+
 	// resumeInputsDigest identifies the ordered input list of this run. The
 	// resume positions are indexes into the list the checkpoint was written for,
 	// so this is what tells whether a loaded checkpoint still describes it. It
@@ -140,14 +156,47 @@ type Runner struct {
 	resumeInputsDigestMu sync.Mutex
 }
 
-// projectInteractshDomains returns the interactsh domains the project file
-// strips from requests before hashing them: -iserver, or the feed domain in
-// feed mode, where interaction URLs are built under -interactsh-domain.
-func projectInteractshDomains(options *types.Options) string {
-	if options.InteractshDomain != "" {
-		return options.InteractshDomain
+// setRecorder hands the replay recorder to the runner, which finishes it on
+// whichever exit path runs first.
+func (r *Runner) setRecorder(recorder *replay.Recorder) {
+	r.recorderMu.Lock()
+	defer r.recorderMu.Unlock()
+	r.recorder = recorder
+	r.recorderDone = make(chan struct{})
+}
+
+// closeRecorder commits the replay corpus once and reports what went wrong. A
+// second caller waits for the close the first one started instead of finding
+// the recorder detached and returning before the commit landed.
+func (r *Runner) closeRecorder() error {
+	r.recorderMu.Lock()
+	recorder := r.recorder
+	if recorder == nil {
+		// nothing is attached: a shutdown that runs while the scan is still
+		// loading must not spend the close the recorder will need later. If a
+		// close is in flight, wait for it and report what it found.
+		done := r.recorderDone
+		r.recorderMu.Unlock()
+		if done != nil {
+			<-done
+		}
+		r.recorderMu.Lock()
+		defer r.recorderMu.Unlock()
+		return r.recorderErr
 	}
-	return options.InteractshURL
+	r.recorder = nil
+	done := r.recorderDone
+	r.recorderMu.Unlock()
+
+	err := recorder.Close()
+
+	r.recorderMu.Lock()
+	r.recorderErr = err
+	if done != nil {
+		close(done)
+	}
+	r.recorderMu.Unlock()
+	return err
 }
 
 // New creates a new client for running the enumeration process.
@@ -400,7 +449,7 @@ func New(options *types.Options) (*Runner, error) {
 	// create project file if requested or load the existing one
 	if options.Project {
 		var projectFileErr error
-		runner.projectFile, projectFileErr = projectfile.New(&projectfile.Options{Path: options.ProjectPath, Cleanup: utils.IsBlank(options.ProjectPath), InteractshURL: projectInteractshDomains(options)})
+		runner.projectFile, projectFileErr = projectfile.New(projectFileOptions(options))
 		if projectFileErr != nil {
 			return nil, projectFileErr
 		}
@@ -557,8 +606,18 @@ func (r *Runner) setInputWithExclusions(executionId, value string) {
 	}
 }
 
-// Close releases all the resources and cleans up
-func (r *Runner) Close() {
+// Close releases all the resources and cleans up, and returns the error of an
+// artifact that could not be finished, if any. It is safe to call more than
+// once: the scan's exit and the signal handler both end here, and the files are
+// closed by whichever call gets there first.
+func (r *Runner) Close() error {
+	r.closeOnce.Do(func() { r.closeErr = r.close() })
+
+	return r.closeErr
+}
+
+// close is the body of Close, run once.
+func (r *Runner) close() error {
 	if r.dastServer != nil {
 		r.dastServer.Close()
 	}
@@ -592,13 +651,12 @@ func (r *Runner) Close() {
 	if r.hostErrors != nil {
 		r.hostErrors.Close()
 	}
-	if r.output != nil {
-		r.output.Close()
-	}
 
 	if r.honeypotDetector != nil {
 		r.Logger.Print().Msgf("%s\n", r.honeypotDetector.Summary())
 	}
+	// The reporting client finishes its exporters here; a failure to finish one
+	// is reported by the exporter that owns the file, not by this call.
 	if r.issuesClient != nil {
 		r.issuesClient.Close()
 	}
@@ -620,7 +678,9 @@ func (r *Runner) Close() {
 	if r.rateLimiter != nil {
 		r.rateLimiter.Stop()
 	}
-	r.progress.Stop()
+	if r.progress != nil {
+		r.progress.Stop()
+	}
 	if r.browser != nil {
 		r.browser.Close()
 	}
@@ -628,8 +688,38 @@ func (r *Runner) Close() {
 		_ = os.RemoveAll(r.tmpDir)
 	}
 
-	//this is no-op unless nuclei is built with stats build tag
-	events.Close()
+	// The replay corpus is written by the scan's own goroutines, so it is
+	// finished here too: a signal handler that reaches Close must not leave it
+	// in the temp file Replace mode writes.
+	var recorderErr error
+	if err := r.closeRecorder(); err != nil {
+		r.Logger.Error().Msgf("Could not write %s: %s", r.options.StoreEvents, err)
+		recorderErr = err
+	}
+
+	// The artifacts go last. Everything that hands out results is stopped
+	// above, so this is the point after which nothing writes, and the files are
+	// closed once here rather than at every return.
+	var artifactErr error
+	if r.output != nil {
+		r.output.Close()
+		// A writer that keeps an artifact says what it lost; the Writer
+		// interface does not carry Err, so an SDK's own writer still compiles.
+		if reporter, ok := r.output.(interface{ Err() error }); ok {
+			artifactErr = reporter.Err()
+		}
+	}
+
+	// this is no-op unless nuclei is built with stats build tag. A scan whose
+	// events file stopped taking writes says so: the stats are a diagnostic, so
+	// the scan's result does not change, but the loss is not silent.
+	if statsErr := events.Close(); statsErr != nil {
+		r.Logger.Warning().Msgf("Could not record scan events: %s", statsErr)
+	}
+
+	// A corpus that was not published is a lost artifact like a report that was
+	// not written, so its failure belongs in the close result too.
+	return stderrors.Join(recorderErr, artifactErr)
 }
 
 // setupPDCPUpload sets up the PDCP upload writer
@@ -943,9 +1033,10 @@ func (r *Runner) RunEnumeration() error {
 			return errors.Wrap(err, "could not create events file")
 		}
 		previous := eventcreator.SetRecord(recorder.Record)
+		r.setRecorder(recorder)
 		defer func() {
 			eventcreator.SetRecord(previous)
-			if err := recorder.Close(); err != nil {
+			if err := r.closeRecorder(); err != nil {
 				r.Logger.Error().Msgf("Could not write %s: %s", r.options.StoreEvents, err)
 			}
 		}()
@@ -1022,10 +1113,10 @@ func (r *Runner) RunEnumeration() error {
 	inputCount := int(r.inputProvider.Count())
 
 	// initialize stats worker ( this is no-op unless nuclei is built with stats build tag)
-	// during execution a directory with 2 files will be created in the current directory
+	// during execution a directory with 2 files will be created in the nuclei state directory
 	// config.json - containing below info
 	// events.jsonl - containing all start and end times of all templates
-	events.InitWithConfig(&events.ScanConfig{
+	statsErr := events.InitWithConfig(&events.ScanConfig{
 		Name:                "nuclei-stats", // make this configurable
 		TargetCount:         inputCount,
 		TemplatesCount:      len(store.Templates()) + len(store.Workflows()),
@@ -1033,7 +1124,10 @@ func (r *Runner) RunEnumeration() error {
 		PayloadConcurrency:  r.options.PayloadConcurrency,
 		JsConcurrency:       r.options.JsConcurrency,
 		Retries:             r.options.Retries,
-	}, "")
+	}, config.DefaultConfig.GetStateDir())
+	if statsErr != nil {
+		r.Logger.Warning().Msgf("Could not record scan stats: %s", statsErr)
+	}
 
 	if r.dastServer != nil {
 		go func() {
@@ -1067,7 +1161,9 @@ func (r *Runner) RunEnumeration() error {
 	}
 	r.fuzzFrequencyCache.Close()
 
-	r.progress.Stop()
+	if r.progress != nil {
+		r.progress.Stop()
+	}
 	timeTaken := time.Since(now)
 
 	r.logUnresolvedSummary()
@@ -1296,7 +1392,14 @@ func templateVersionInfo(cfg *config.Config, colorizer *aurora.Aurora) string {
 	return versionInfo(cfg, colorizer, cfg.TemplateVersion, cfg.LatestNucleiTemplatesVersion, "nuclei-templates")
 }
 
-// SaveResumeConfig to file
+// SaveResumeConfig to file.
+//
+// The checkpoint is the only record of what the scan finished, and it is
+// written while the scan may be killed at any moment, so it goes through the
+// sink in Replace mode: the data lands in a temp file next to the destination
+// and the rename that makes it visible happens last, so a scan killed during
+// the write leaves the previous checkpoint in place instead of a truncated one.
+// The sink creates the directory 0700 and the file 0600, as before.
 func (r *Runner) SaveResumeConfig(path string) error {
 	dir := filepath.Dir(path)
 	if !fileutil.FolderExists(dir) {
@@ -1324,7 +1427,20 @@ func (r *Runner) SaveResumeConfig(path string) error {
 		return fmt.Errorf("encode resume configuration: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, permissionutil.ConfigFilePermission); err != nil {
+	file, err := sink.Open(sink.Options{Path: path, Mode: sink.Replace})
+	if err != nil {
+		return fmt.Errorf("write resume configuration %q: %w", path, err)
+	}
+	if err := file.Write(data); err != nil {
+		// Close discards the temp file and keeps the destination as it was.
+		_ = file.Close()
+
+		return fmt.Errorf("write resume configuration %q: %w", path, err)
+	}
+	// Commit is where a Replace sink publishes the file, so its error is the
+	// one that says the checkpoint was not saved and must be reported, not
+	// dropped.
+	if err := file.Commit(); err != nil {
 		return fmt.Errorf("write resume configuration %q: %w", path, err)
 	}
 
@@ -1482,4 +1598,24 @@ func newInteractshHTTPClient(options *types.Options) *retryablehttp.Client {
 	}
 	// in testing it was found most of times when interactsh failed, it was due to failure in registering /polling requests
 	return retryablehttp.NewClient(httpOpts)
+}
+
+// projectFileOptions returns the options the scan's project file is opened
+// with, so the domain it strips is normalized in one place.
+func projectFileOptions(options *types.Options) *projectfile.Options {
+	return &projectfile.Options{
+		Path:          options.ProjectPath,
+		Cleanup:       utils.IsBlank(options.ProjectPath),
+		InteractshURL: projectInteractshDomains(options),
+	}
+}
+
+// projectInteractshDomains returns the interactsh domains the project file
+// strips from requests before hashing them: -iserver, or the feed domain in
+// feed mode, where interaction URLs are built under -interactsh-domain.
+func projectInteractshDomains(options *types.Options) string {
+	if options.InteractshDomain != "" {
+		return options.InteractshDomain
+	}
+	return options.InteractshURL
 }

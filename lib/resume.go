@@ -3,12 +3,10 @@ package nuclei
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 
-	"github.com/pkg/errors"                                       //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"             //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
-	fileutil "github.com/projectdiscovery/utils/file"             //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
-	permissionutil "github.com/projectdiscovery/utils/permission" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/pkg/errors" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 )
 
 // loadResumeCfg returns the scan progression stored in the file set by
@@ -56,21 +54,28 @@ func (e *NucleiEngine) resetResumeProgress() {
 func (e *NucleiEngine) saveResumeCfg() error {
 	path := e.opts.Resume
 
-	dir := filepath.Dir(path)
-	if !fileutil.FolderExists(dir) {
-		err := os.MkdirAll(dir, permissionutil.ConfigFolderPermission)
-		if err != nil {
-			return errors.Wrapf(err, "could not create resume directory %q", dir)
-		}
-	}
-
 	data, err := json.MarshalIndent(e.executerOpts.ResumeCfg.Snapshot(), "", "\t")
 	if err != nil {
 		return errors.Wrap(err, "could not encode resume configuration")
 	}
 
-	err = os.WriteFile(path, data, permissionutil.ConfigFilePermission)
+	// Replace mode writes a temp file next to the destination and renames it on
+	// commit, so a scan killed during the write leaves the previous checkpoint
+	// in place instead of a truncated one. The sink creates the directory 0700
+	// and the file 0600, as this did before.
+	file, err := sink.Open(sink.Options{Path: path, Mode: sink.Replace})
 	if err != nil {
+		return errors.Wrapf(err, "could not write resume file %q", path)
+	}
+	if err := file.Write(data); err != nil {
+		// Close discards the temp file and keeps the destination as it was.
+		_ = file.Close()
+
+		return errors.Wrapf(err, "could not write resume file %q", path)
+	}
+	// Commit publishes the file, so its error is the one that says the
+	// checkpoint was lost and has to reach the caller.
+	if err := file.Commit(); err != nil {
 		return errors.Wrapf(err, "could not write resume file %q", path)
 	}
 
