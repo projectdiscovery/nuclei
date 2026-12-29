@@ -1101,7 +1101,7 @@ func (r *Runner) RunEnumeration() error {
 	// the same reason: a run whose output file stopped taking data must not end
 	// as a clean run.
 	if count := output.WriteFailureCount(); count > 0 {
-		gologger.Error().Label("WRN").Msgf("%d write[s] could not be made, so the scan's own output is incomplete: %s", count, output.WriteFailureCause())
+		r.Logger.Error().Label("WRN").Msgf("%d write[s] could not be made, so the scan's own output is incomplete: %s", count, output.WriteFailureCause())
 	}
 
 	// check if a passive scan was requested but no target was provided
