@@ -90,7 +90,11 @@ type NucleiEngine struct {
 	parser           *templates.Parser
 	compiledParser   *templates.Parser
 	ownsParser       bool // true when the engine created the parser and may purge it on Close
-	authprovider     authprovider.AuthProvider
+	// protocolInitialized is true when this engine created the protocol state of
+	// its execution id. An engine that found the state already there, because
+	// another engine holds the same id, uses it without owning it.
+	protocolInitialized bool
+	authprovider        authprovider.AuthProvider
 
 	metadataIndex     *metadataindex.Index
 	metadataIndexOnce sync.Once
@@ -248,14 +252,27 @@ func (e *NucleiEngine) ParseTemplate(data []byte) (*templates.Template, error) {
 func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []byte) ([]byte, error) {
 	tmpl, err := e.ParseTemplate(data)
 	if err != nil {
+		// A template whose requests all come from an include fails the parse
+		// before the refusal below is reached, so ask the bytes first and report
+		// why it cannot be signed instead of the parse error.
+		if refuseErr := templates.RefuseIncludeForSigning(data); refuseErr != nil {
+			return data, refuseErr
+		}
+		return data, err
+	}
+	if len(tmpl.Workflows) > 0 {
+		return data, templates.ErrNotATemplate
+	}
+	// the same refusal the file signer applies: a template that carries an
+	// include directive cannot be signed into something the loader accepts. It is
+	// asked before the signed check, or an already signed template that carries a
+	// directive is reported as signed here and then refused when it is loaded.
+	if err := templates.RefuseIncludeForSigning(data); err != nil {
 		return data, err
 	}
 	if tmpl.Verified {
 		// already signed
 		return data, nil
-	}
-	if len(tmpl.Workflows) > 0 {
-		return data, templates.ErrNotATemplate
 	}
 	signatureData, err := tmplSigner.Sign(data, tmpl)
 	if err != nil {
@@ -309,6 +326,7 @@ func (e *NucleiEngine) closeInternal() {
 	if e.opts != nil {
 		generators.ClearOptionsPayloadMap(e.opts)
 	}
+	generators.ClearPayloadFileCache()
 	// Purge engine-owned template caches. A caller-supplied parser remains
 	// untouched, while its engine-local compiled cache is always released.
 	if e.compiledParser != nil && e.compiledParser != e.parser {
@@ -322,7 +340,15 @@ func (e *NucleiEngine) closeInternal() {
 // Close all resources used by nuclei engine
 func (e *NucleiEngine) Close() {
 	e.closeInternal()
-	protocolinit.Close(e.opts.ExecutionId)
+	// only the engine that created the state of this execution id may remove it:
+	// a second engine on the same id found it already there, and closing it would
+	// leave the first engine without dialers
+	if e.protocolInitialized && e.opts != nil {
+		protocolinit.Close(e.opts.ExecutionId)
+		// ownership is given up with the state: a second Close must not remove an
+		// entry another engine has created for the same id since
+		e.protocolInitialized = false
+	}
 }
 
 // ExecuteCallbackWithCtx executes templates on targets and calls callback on each result(only if results are found)

@@ -129,7 +129,16 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 	target := ctx.MetaInput.Input
 	input, err := urlutil.Parse(target)
 	if err != nil {
-		return nil, nil, errkit.Wrapf(err, "could not parse URL %s", target)
+		// the scheme is case-insensitive, but the parser refuses "HTTP://host"
+		lowered, ok := utils.LowerCaseScheme(target)
+		if !ok {
+			return nil, nil, errkit.Wrapf(err, "could not parse URL %s", target)
+		}
+		reparsed, reparseErr := urlutil.Parse(lowered)
+		if reparseErr != nil {
+			return nil, nil, errkit.Wrapf(err, "could not parse URL %s", target)
+		}
+		input = reparsed
 	}
 
 	hasTrailingSlash := httputil.HasTrailingSlash(target)

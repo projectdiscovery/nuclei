@@ -54,6 +54,12 @@ func (e *Extractor) CompileExtractors() error {
 		return err
 	}
 
+	// Reset compiled slices so repeated calls to CompileExtractors are idempotent
+	// and do not share backing arrays with cached templates.
+	e.regexCompiled = nil
+	e.jsonCompiled = nil
+	e.dslCompiled = nil
+
 	// Compile the regexes
 	for _, regex := range e.Regex {
 		if cached, err := cache.Regex().GetIFPresent(regex); err == nil && cached != nil {

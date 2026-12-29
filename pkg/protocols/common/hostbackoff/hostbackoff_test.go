@@ -435,9 +435,9 @@ func TestWaitUntilUsesEarliestAsTheSlotStart(t *testing.T) {
 	require.Less(t, elapsed, 240*time.Millisecond, "the earned delay is not waited on top of earliest")
 
 	// The slot ends one delay after earliest, so the next caller queues there.
-	next := time.Now()
+	// Measured from earliest, since the first wait may wake up late.
 	require.NoError(t, governor.WaitUntil(t.Context(), waitHost, time.Time{}))
-	require.GreaterOrEqual(t, time.Since(next), 80*time.Millisecond,
+	require.GreaterOrEqual(t, time.Since(earliest), step,
 		"the next caller starts one delay after the earliest slot's start")
 }
 
@@ -465,4 +465,49 @@ func TestWaitUntilWaitsForEarliestWithoutBackoffState(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, governor.WaitUntil(ctx, "fresh.test", time.Now().Add(time.Hour)), context.Canceled)
+}
+
+func TestNilGovernorStillWaitsUntilEarliest(t *testing.T) {
+	var g *Governor
+	earliest := time.Now().Add(50 * time.Millisecond)
+	require.NoError(t, g.WaitUntil(context.Background(), "example.com:443", earliest))
+	require.False(t, time.Now().Before(earliest), "a nil governor must not cut a Retry-After short")
+}
+
+func TestExtraRecoveryStatusesShrinkTheDelay(t *testing.T) {
+	const host = "example.com:443"
+	delayAfter := func(cfg Config, statuses ...int) time.Duration {
+		g := New(cfg)
+		for _, status := range statuses {
+			g.Observe(host, status, 0, nil)
+		}
+		return g.Delay(host)
+	}
+	notFound := Config{ExtraRecoveryStatuses: []int{http.StatusNotFound}}
+
+	require.Equal(t, DefaultStep, delayAfter(Config{}, http.StatusTooManyRequests, http.StatusNotFound))
+	require.Zero(t, delayAfter(notFound, http.StatusTooManyRequests, http.StatusNotFound))
+	require.Equal(t, DefaultStep, delayAfter(notFound, http.StatusTooManyRequests, http.StatusBadRequest))
+
+	// a listed 429 is still the host asking for less traffic
+	tooMany := Config{ExtraRecoveryStatuses: []int{http.StatusTooManyRequests}}
+	require.Equal(t, 2*DefaultStep, delayAfter(tooMany, http.StatusTooManyRequests, http.StatusTooManyRequests))
+
+	// and does not restart the count of 403s in a row
+	tooMany.ForbiddenStreak = 2
+	require.Equal(t, 2*DefaultStep,
+		delayAfter(tooMany, http.StatusForbidden, http.StatusTooManyRequests, http.StatusForbidden))
+}
+
+func TestNewCopiesExtraRecoveryStatuses(t *testing.T) {
+	const host = "example.com:443"
+	statuses := []int{http.StatusNotFound}
+	g := New(Config{ExtraRecoveryStatuses: statuses})
+	statuses[0] = http.StatusBadRequest
+
+	g.Observe(host, http.StatusTooManyRequests, 0, nil)
+	g.Observe(host, http.StatusBadRequest, 0, nil)
+	require.Equal(t, DefaultStep, g.Delay(host))
+	g.Observe(host, http.StatusNotFound, 0, nil)
+	require.Zero(t, g.Delay(host))
 }

@@ -1,11 +1,18 @@
 package templates
 
 import (
+	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"strings"
+
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -86,7 +93,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	workflow.Matchers = keptMatchers
 
-	if err := parseWorkflowTemplate(workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
+	if err := parseWorkflowTemplate(path, workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
 		return err
 	}
 	// warnings show only with -v, so the count is shown after loading
@@ -98,6 +105,85 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	return nil
 }
 
+// stepPathFromWorkflow returns the path of a step's template resolved against
+// the directory of the workflow that names it. A rooted path, a template URL, a
+// remote workflow and a workflow loaded from a reader are returned unchanged: a
+// URL is fetched by the parser, and joining a rooted path onto a directory would
+// name a file the step did not ask for. A step of a workflow that is itself
+// rooted without a volume is returned unchanged too: the catalog reads that
+// workflow as written but reads a path joined to it as relative.
+func stepPathFromWorkflow(workflowPath, stepPath string) string {
+	if stepPath == "" || workflowPath == "" || isRootedPath(stepPath) {
+		return stepPath
+	}
+	if isTemplateURL(stepPath) || isTemplateURL(workflowPath) {
+		return stepPath
+	}
+	if isRootedPath(workflowPath) && !filepath.IsAbs(workflowPath) {
+		// On Windows a workflow rooted at the current drive, such as
+		// /workflows/a.yaml, carries no volume: the catalog resolves it from
+		// the drive root but resolves a path joined to it as relative, from the
+		// working directory, which can name a file that is not the workflow's
+		// sibling. The step is left as written, as it was before this fallback.
+		return stepPath
+	}
+	if !strings.ContainsRune(workflowPath, '\\') {
+		// A workflow named with slashes comes from an FS-backed catalog, which
+		// names its files the same way, and the joined path is resolved through
+		// it: joining with the OS separator would name a file the catalog does
+		// not have on Windows.
+		return path.Join(path.Dir(workflowPath), filepath.ToSlash(stepPath))
+	}
+	return filepath.Join(filepath.Dir(workflowPath), stepPath)
+}
+
+// isRootedPath reports whether a step path names a location of its own rather
+// than one relative to its workflow. filepath.IsAbs alone does not say: on
+// Windows a path rooted at the current drive, such as /opt/leaf.yaml or
+// \opt\leaf.yaml, is rooted but carries no volume.
+func isRootedPath(stepPath string) bool {
+	if filepath.IsAbs(stepPath) || filepath.VolumeName(stepPath) != "" {
+		return true
+	}
+	return strings.HasPrefix(stepPath, "/") || strings.HasPrefix(stepPath, `\`)
+}
+
+// isTemplateURL reports whether a workflow or a step names its template by URL.
+// The scheme is matched without regard to case, as the catalog does: the parser
+// fetches the URL as written.
+func isTemplateURL(path string) bool {
+	lower := strings.ToLower(path)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// WorkflowStepPath returns the path a step's template is loaded from: the step's
+// own path when the catalog finds it, and otherwise the path resolved against
+// the workflow file that names it.
+func WorkflowStepPath(cat catalog.Catalog, workflowPath, stepPath string) string {
+	if cat == nil || !catalogFindsTemplate(cat, stepPath) {
+		return stepPathFromWorkflow(workflowPath, stepPath)
+	}
+	return stepPath
+}
+
+// catalogFindsTemplate reports whether the catalog resolves a template path to
+// at least one file. The scan filters are not applied here: a template they drop
+// still counts as found.
+func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
+	// A lookup that reads some directories and fails on others still returns the
+	// files it could read. Those matches are found; the loader reports the error
+	// it got and carries on with them, so requiring a clean error here would drop
+	// a step's templates and fall back to the workflow-relative path.
+	matches, err := cat.GetTemplatePath(templatePath)
+	if len(matches) > 0 {
+		return true
+	}
+	// A path that is there but cannot be read is not a path that is missing: the
+	// step keeps it, so the loader reports the error it got, instead of resolving
+	// it against the workflow and loading a different selection quietly.
+	return err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, disk.ErrNoTemplatesFound) && !errors.Is(err, disk.ErrNoSuchPath)
+}
+
 // describeWorkflowStep names a workflow step by the templates it selects.
 func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 	if !workflow.Tags.IsEmpty() {
@@ -107,20 +193,29 @@ func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 }
 
 // parseWorkflowTemplate parses a workflow template creating an executer
-func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
+func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
 	var paths []string
 
 	subTemplateTags := workflow.Tags
 	if !subTemplateTags.IsEmpty() {
 		paths = loader.GetTemplatePathsByTags(subTemplateTags.ToSlice(), noValidate)
 	} else {
-		paths = loader.GetTemplatePaths([]string{workflow.Template}, noValidate)
+		// A step names its template relative to the workflow when neither the
+		// working directory nor the templates directory has that path. The
+		// catalog is asked first, so a step the filters drop is still found and
+		// is never resolved against the workflow, which would load a template
+		// the filters excluded or log an error for a path that never existed.
+		paths = loader.GetTemplatePaths([]string{WorkflowStepPath(options.Catalog, workflowPath, workflow.Template)}, noValidate)
 	}
 	if len(paths) == 0 {
 		return nil
 	}
 
 	var workflowTemplates []*Template
+	// A scan drops a subtemplate it may not run. Validation names each one in a
+	// warning once the step has been walked, so a workflow whose steps will never
+	// execute does not pass silently.
+	var skippedSubtemplates []string
 
 	caps := CapabilitiesFromOptions(options.Options)
 	var allowedDomains []string
@@ -175,6 +270,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 				stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
 			}
 			gologger.Warning().Msgf("Skipping unverified %s template(s) from workflow: %v\n", reason, path)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned %s template", path, reason))
 			continue
 		}
 
@@ -188,6 +284,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 
 		if template.UnsignedSkipReason() == UnsignedSkipRequestSignature {
 			stats.Increment(SkippedRequestSignatureTemplateStats)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned template that signs its requests", path))
 			continue
 		}
 
@@ -204,6 +301,19 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			RecordSignature(Unsigned)
 		}
 		workflowTemplates = append(workflowTemplates, template)
+	}
+
+	// A scan drops a step it may not run and carries on, so validation reports the
+	// same step the same way: a warning that names what will not run. The exit
+	// status stays with the structural errors, which is what -validate does for a
+	// template the scan skips when it is named directly.
+	if options.Options.Validate && len(skippedSubtemplates) > 0 {
+		message := fmt.Sprintf("Workflow step %s selects templates a scan would skip: %s", describeWorkflowStep(workflow), strings.Join(skippedSubtemplates, "; "))
+		if options.Logger != nil {
+			options.Logger.Warning().Msgf("%s\n", message)
+		} else {
+			gologger.Warning().Msgf("%s\n", message)
+		}
 	}
 
 	finalTemplates, _, _ := ClusterTemplates(workflowTemplates, options.Copy())

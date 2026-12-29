@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 )
 
@@ -24,7 +25,15 @@ var ErrTooLarge = errors.New("input exceeds the maximum allowed size")
 // ReadAll reads r completely and fails with ErrTooLarge when it holds more
 // than max bytes.
 func ReadAll(r io.Reader, max int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	// max+1 is the read cap: one byte past the limit is what proves the input
+	// is over it. At math.MaxInt64 that addition overflows to a negative count,
+	// which io.LimitReader reads as "stop at once", so the cap stays at the
+	// maximum there and the input is read in full.
+	limit := max
+	if max < math.MaxInt64 {
+		limit = max + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit))
 	if err != nil {
 		return nil, err
 	}

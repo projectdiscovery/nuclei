@@ -71,7 +71,7 @@ func fakeRetryableClient(t *testing.T, retries int, transport http.RoundTripper)
 	return retryablehttp.NewWithHTTPClient(&http.Client{Transport: transport}, options)
 }
 
-func runNormalRetryAfterRequest(t *testing.T, request *Request, retries int, target string, transport http.RoundTripper, governor *hostbackoff.Governor) (*generatedRequest, *contextargs.Context, *Request) {
+func runNormalRetryAfterRequest(t *testing.T, request *Request, retries int, target string, transport http.RoundTripper, governor hostbackoff.Pacer) (*generatedRequest, *contextargs.Context, *Request) {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()

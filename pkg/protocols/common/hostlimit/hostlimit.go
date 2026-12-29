@@ -71,7 +71,7 @@ func (c *Config) defaults() {
 // Limiter holds one adaptive limit per endpoint for a scan.
 type Limiter struct {
 	cfg       Config
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	endpoints map[string]*endpoint
 }
 
@@ -81,21 +81,37 @@ func New(cfg Config) *Limiter {
 	return &Limiter{cfg: cfg, endpoints: make(map[string]*endpoint)}
 }
 
-// Reset clears the endpoint limits for the next scan.
+// Reset clears the endpoint limits for the next scan. Callers already queued on
+// an endpoint are let go: the endpoint they wait on is gone, and its slot would
+// never be handed to them.
 func (l *Limiter) Reset() {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
-	clear(l.endpoints)
+	retired := l.endpoints
+	l.endpoints = make(map[string]*endpoint)
 	l.mu.Unlock()
+	for _, e := range retired {
+		e.retire()
+	}
 }
 
 // Outcome describes how one admitted request ended.
 type Outcome struct {
-	// Overload is set when the endpoint showed strain: a timeout, a reset, a
-	// refused connection on an endpoint that was answering, or a 429/503.
+	// Overload is set when the endpoint showed strain: a timeout, a reset or a
+	// 429/503.
 	Overload bool
+	// Refused is set when the connection was refused. A refusal only says the
+	// endpoint is strained when it answered before: on a port that never
+	// answered, refusing is what it does, and halving the limit there would
+	// serialise a scan of dead targets.
+	Refused bool
+	// Answered is set when a response arrived, whatever its status: a refusal
+	// on an endpoint that answered is the host dropping traffic, not a closed
+	// port. It is set for responses whose latency is no sample, such as a 429
+	// or one the template's own timeout covers.
+	Answered bool
 	// Sample is set when the latency is a fair health signal (an ordinary
 	// request with the default timeout).
 	Sample bool
@@ -115,11 +131,18 @@ func (l *Limiter) Acquire(ctx context.Context, key string) (*Ticket, error) {
 	if l == nil || key == "" {
 		return &Ticket{}, nil
 	}
-	e := l.endpoint(key)
-	if err := e.acquire(ctx); err != nil {
-		return nil, err
+	for {
+		e := l.endpoint(key)
+		if err := e.acquire(ctx); err != nil {
+			return nil, err
+		}
+		// A reset replaced this endpoint while the caller queued on it, so the
+		// slot it got limits nothing. Take one on the endpoint that replaced it
+		// instead of running unbounded.
+		if !e.isRetired() {
+			return &Ticket{e: e, start: time.Now()}, nil
+		}
 	}
-	return &Ticket{e: e, start: time.Now()}, nil
 }
 
 // Since returns the time elapsed since admission.
@@ -143,9 +166,9 @@ func (l *Limiter) Limit(key string) int {
 	if l == nil {
 		return 0
 	}
-	l.mu.Lock()
+	l.mu.RLock()
 	e, ok := l.endpoints[key]
-	l.mu.Unlock()
+	l.mu.RUnlock()
 	if !ok {
 		return l.cfg.Initial
 	}
@@ -158,11 +181,29 @@ func (l *Limiter) endpoint(key string) *endpoint {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.endpoints[key]
-	if !ok {
+	if !ok || e.isRetired() {
 		e = &endpoint{cfg: &l.cfg, limit: float64(l.cfg.Initial)}
 		l.endpoints[key] = e
 	}
 	return e
+}
+
+func (e *endpoint) isRetired() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.retired
+}
+
+// retire lets go of every caller queued on the endpoint and stops it counting.
+func (e *endpoint) retire() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.retired = true
+	waiters := e.waiters
+	e.waiters = nil
+	for _, ch := range waiters {
+		close(ch)
+	}
 }
 
 type endpoint struct {
@@ -172,15 +213,27 @@ type endpoint struct {
 	limit    float64
 	inflight int
 	waiters  []chan struct{}
+	// retired is set when the limiter was reset: the endpoint is replaced by a
+	// fresh one, and the callers still queued on this one are let go.
+	retired bool
 
 	samples   []time.Duration
 	overloads int
 	peakUse   int
 	baseline  time.Duration
+	// answered is set once the endpoint returned a response, so a refused dial
+	// after that is a host that stopped listening rather than a closed port.
+	answered bool
 }
 
 func (e *endpoint) acquire(ctx context.Context) error {
 	e.mu.Lock()
+	// A caller that arrives after Reset retired the endpoint must not queue on
+	// it: nothing will hand it a slot. Acquire re-reads the limiter instead.
+	if e.retired {
+		e.mu.Unlock()
+		return nil
+	}
 	if e.inflight < int(e.limit) && len(e.waiters) == 0 {
 		e.inflight++
 		e.notePeak()
@@ -221,14 +274,20 @@ func (e *endpoint) notePeak() {
 func (e *endpoint) release(o Outcome) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.retired {
+		return
+	}
 	e.inflight--
-	if o.Overload {
+	if o.Overload || (o.Refused && e.answered) {
 		e.overloads++
+	}
+	if o.Answered || (o.Sample && o.Latency > 0) {
+		e.answered = true
 	}
 	if o.Sample && o.Latency > 0 {
 		e.samples = append(e.samples, o.Latency)
 	}
-	if o.Overload || len(e.samples) >= e.cfg.Window {
+	if e.overloads > 0 || len(e.samples) >= e.cfg.Window {
 		e.adjust()
 	}
 	e.wake()
@@ -298,8 +357,10 @@ func clamp(v, lo, hi float64) float64 {
 }
 
 // IsOverload reports whether a transport error suggests the endpoint is
-// overloaded rather than the scan stopping: a timeout, a reset, a refused
-// connection or a truncated reply. A cancelled context is not overload.
+// overloaded rather than the scan stopping: a timeout, a reset or a truncated
+// reply. A cancelled context is not overload. A refused connection is reported
+// by IsRefused instead, because it only says the endpoint is strained when it
+// answered before.
 func IsOverload(err error) bool {
 	if err == nil || stderrors.Is(err, context.Canceled) {
 		return false
@@ -309,9 +370,25 @@ func IsOverload(err error) bool {
 		return true
 	}
 	if stderrors.Is(err, context.DeadlineExceeded) || stderrors.Is(err, syscall.ECONNRESET) ||
-		stderrors.Is(err, syscall.ECONNREFUSED) || stderrors.Is(err, io.ErrUnexpectedEOF) {
+		stderrors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "timeout") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "connection refused")
+	return strings.Contains(msg, "timeout") || strings.Contains(msg, "connection reset")
+}
+
+// IsRefused reports whether the error is a refused connection: nothing listens
+// on the endpoint. It is counted against an endpoint that answered before, and
+// ignored on one that never did.
+func IsRefused(err error) bool {
+	if err == nil || stderrors.Is(err, context.Canceled) {
+		return false
+	}
+	if stderrors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	// A dialer can wrap the refusal in its own error and drop the errno, and
+	// Windows words it as the target machine actively refusing the connection.
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") || strings.Contains(msg, "actively refused")
 }

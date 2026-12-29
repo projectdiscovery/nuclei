@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -127,7 +128,15 @@ func (e *Engine) ExecuterOptions() *protocols.ExecutorOptions {
 
 // WorkPool returns the worker pool for the engine
 func (e *Engine) WorkPool() *WorkPool {
+	return e.scanPool(context.Background(), e.workPool)
+}
+
+// scanPool refreshes a scan's pool against the engine's current concurrency
+// settings and returns it. -c and -headc are scan settings, so a scan builds
+// its own pool and every dispatch of that scan shares it; an engine can run
+// several scans at once and none of them takes a slot of another's.
+func (e *Engine) scanPool(ctx context.Context, pool *WorkPool) *WorkPool {
 	// resize check point - nop if there are no changes
-	e.workPool.RefreshWithConfig(e.GetWorkPoolConfig())
-	return e.workPool
+	pool.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+	return pool
 }

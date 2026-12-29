@@ -48,7 +48,7 @@ func TestHARPostDataParamsBuildTheBody(t *testing.T) {
 			"response":{"status":200}}]}}`)
 		require.Equal(t, "--XYZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhi\r\n"+
 			"--XYZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\ndata\r\n"+
-			"--XYZ--", body)
+			"--XYZ--\r\n", body)
 	})
 
 	t.Run("text wins over params", func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestHARPostDataParamsBuildTheBody(t *testing.T) {
 		require.Equal(t, "--XYZ\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"\"\r\n\r\n\r\n"+
 			"--XYZ\r\nContent-Disposition: form-data; name=\"a%0D%0Ab\"; filename=\"x%0Ay.txt\"\r\n\r\nv\r\n"+
 			"--XYZ\r\nContent-Disposition: form-data; name=\"plain\"\r\n\r\n1\r\n"+
-			"--XYZ--", body)
+			"--XYZ--\r\n", body)
 	})
 
 	t.Run("an explicitly empty text is kept even with params", func(t *testing.T) {
@@ -91,7 +91,7 @@ func TestHARPostDataParamsBuildTheBody(t *testing.T) {
 			"headers":[{"name":"Content-Type","value":"multipart/form-data"}],
 			"postData":{"mimeType":"multipart/form-data; boundary=META","params":[{"name":"a","value":"1"}]}},
 			"response":{"status":200}}]}}`)
-		require.Equal(t, "--META\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--META--", body)
+		require.Equal(t, "--META\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--META--\r\n", body)
 		require.Equal(t, "multipart/form-data; boundary=META", contentType)
 	})
 
@@ -99,7 +99,7 @@ func TestHARPostDataParamsBuildTheBody(t *testing.T) {
 		body, contentType := bodyAndTypeOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/up",
 			"postData":{"mimeType":"multipart/form-data","params":[{"name":"a","value":"1"}]}},
 			"response":{"status":200}}]}}`)
-		require.Equal(t, "--"+defaultBoundary+"\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--"+defaultBoundary+"--", body)
+		require.Equal(t, "--"+defaultBoundary+"\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--"+defaultBoundary+"--\r\n", body)
 		require.Equal(t, "multipart/form-data; boundary="+defaultBoundary, contentType)
 	})
 

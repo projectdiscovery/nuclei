@@ -39,6 +39,32 @@ func ExtractSignatureAndContent(data []byte) (signature, content []byte) {
 	return signature, content
 }
 
+// TrailingSignature returns the signature when data ends with one: the last
+// non-empty line starts with the signature pattern and carries a hex digest with
+// an optional fragment. A template can quote the marker text in its own content,
+// so a marker anywhere else is not a signature and is reported as none.
+func TrailingSignature(data []byte) []byte {
+	trimmed := bytes.TrimSpace(data)
+	line := trimmed
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx != -1 {
+		line = bytes.TrimSpace(trimmed[idx+1:])
+	}
+	if !bytes.HasPrefix(line, []byte(SignaturePattern)) {
+		return nil
+	}
+	digest := bytes.TrimPrefix(line, []byte(SignaturePattern))
+	if idx := bytes.IndexByte(digest, ':'); idx != -1 {
+		digest = digest[:idx]
+	}
+	if len(digest) == 0 {
+		return nil
+	}
+	if _, err := hex.DecodeString(string(digest)); err != nil {
+		return nil
+	}
+	return line
+}
+
 // SignableTemplate is a template that can be signed
 type SignableTemplate interface {
 	// GetFileImports returns a list of files that are imported by the template
@@ -305,6 +331,13 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 	}
 
 	if err := handler.ParsePrivateKey(); err != nil {
+		return nil, err
+	}
+
+	// A signer whose key does not belong to its certificate signs with one key
+	// and is verified with the other, so every signature it writes fails to
+	// verify while the signing itself reports success.
+	if err := handler.ValidateKeyPair(); err != nil {
 		return nil, err
 	}
 

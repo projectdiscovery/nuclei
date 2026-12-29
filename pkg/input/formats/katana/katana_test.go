@@ -243,3 +243,22 @@ func TestKatanaFormatHeaderLineBreaksDropped(t *testing.T) {
 	_, ok = rr.Request.Headers.Get("X-Bad")
 	require.False(t, ok)
 }
+
+func TestKatanaFormatFramingDescribesTheStructuredBody(t *testing.T) {
+	// A crawler records the headers of the request it made, and the body it
+	// reports separately. When the two disagree the length cannot describe the
+	// body written here, which would cut it: a recorded length of 0 over the
+	// body "x=1" must not leave the request empty.
+	rr := parseSingle(t, `{"request":{"method":"POST","endpoint":"https://example.com/login","headers":{"Content-Length":"0","Transfer-Encoding":"chunked","Content-Type":"application/x-www-form-urlencoded"},"body":"x=1"}}`)
+	require.Equal(t, "x=1", rr.Request.Body)
+	length, ok := rr.Request.Headers.Get("Content-Length")
+	require.True(t, ok, "the synthesized request declares the length of its body")
+	require.Equal(t, "3", length)
+	_, chunked := rr.Request.Headers.Get("Transfer-Encoding")
+	require.False(t, chunked, "the synthesized request is not chunked")
+}
+
+func TestKatanaFormatStructuredBodyKeepsItsTrailingNewline(t *testing.T) {
+	rr := parseSingle(t, `{"request":{"method":"POST","endpoint":"https://example.com/f","headers":{"Content-Type":"text/plain"},"body":"A\n"}}`)
+	require.Equal(t, "A\n", rr.Request.Body)
+}

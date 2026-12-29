@@ -2,9 +2,12 @@ package expressions
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
@@ -34,7 +37,12 @@ func TestCompileExpressionDoesNotCacheFailures(t *testing.T) {
 	require.Error(t, err, "an unregistered helper should not compile")
 
 	dsl.HelperFunctions[name] = func(args ...interface{}) (interface{}, error) { return "ok", nil }
-	t.Cleanup(func() { delete(dsl.HelperFunctions, name) })
+	t.Cleanup(func() {
+		delete(dsl.HelperFunctions, name)
+		// The successful parse of this source must not outlive the helper, or a
+		// repeated run of the test finds it cached and the first parse succeeds.
+		compiledCache.entries.Delete(source)
+	})
 
 	compiled, err := compileExpression(source)
 	require.NoError(t, err, "a helper registered after a failed parse must compile")
@@ -49,6 +57,22 @@ func TestParsesWithoutFunctions(t *testing.T) {
 	require.True(t, parsesWithoutFunctions(`1 + 2`), "cached answer must match")
 	require.False(t, parsesWithoutFunctions(`to_upper('a')`))
 	require.False(t, parsesWithoutFunctions(`to_upper('a')`), "cached answer must match")
+}
+
+// TestClassifySkipsPlainParseForHelperCall covers a helper call: the compiled
+// expression already shows its function token, so classification does not parse
+// it a second time with the plain parser.
+func TestClassifySkipsPlainParseForHelperCall(t *testing.T) {
+	const source = `to_upper('classify-skip-plain-parse')`
+	plainParseCache.entries.Delete(source)
+	t.Cleanup(func() { plainParseCache.entries.Delete(source) })
+
+	isExpr, parsed := classifyExpression(source, nil)
+	require.True(t, isExpr)
+	require.True(t, parsed)
+
+	_, ok := plainParseCache.load(source)
+	require.False(t, ok, "a helper call must not be parsed a second time by the plain parser")
 }
 
 func TestEvaluateConcurrentWithSharedParse(t *testing.T) {
@@ -120,5 +144,67 @@ func BenchmarkEvaluateRepeatedRequestTemplate(b *testing.B) {
 		if err != nil || got == "" {
 			b.Fatalf("unexpected result %q: %v", got, err)
 		}
+	}
+}
+
+// TestCompileExpressionDoesNotRetainTheRequestBuffer guards the cache's
+// retention: a marker cut out of a request buffer shares that buffer's storage,
+// and the cache keeps the key and the parsed expression for the life of the
+// process, so caching the marker as it arrives would pin the whole request.
+func TestCompileExpressionDoesNotRetainTheRequestBuffer(t *testing.T) {
+	freed := make(chan struct{})
+
+	func() {
+		buf := make([]byte, 1<<16)
+		const expr = "abc + def"
+		copy(buf, expr)
+		marker := unsafe.String(&buf[0], len(expr))
+
+		_, err := compileExpression(marker)
+		require.NoError(t, err)
+
+		runtime.SetFinalizer(&buf[0], func(*byte) { close(freed) })
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-freed:
+			return
+		case <-deadline:
+			t.Fatal("the cached parse kept the request buffer alive")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestParsesWithoutFunctionsDoesNotRetainTheRequestBuffer covers the plain-parse
+// cache, which classifyExpression fills for a marker that carries no helper call.
+// Its key is held for the life of the process, so storing the caller's substring
+// would pin the request the marker came from.
+func TestParsesWithoutFunctionsDoesNotRetainTheRequestBuffer(t *testing.T) {
+	freed := make(chan struct{})
+
+	func() {
+		buf := make([]byte, 1<<16)
+		copy(buf, "abc + def")
+		marker := unsafe.String(&buf[0], len("abc + def"))
+
+		require.True(t, parsesWithoutFunctions(marker))
+
+		runtime.SetFinalizer(&buf[0], func(*byte) { close(freed) })
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-freed:
+			return
+		case <-deadline:
+			t.Fatal("the plain-parse cache kept the request buffer alive")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

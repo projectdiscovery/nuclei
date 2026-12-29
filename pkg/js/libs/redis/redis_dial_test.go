@@ -12,6 +12,8 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/gologger/writer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +31,7 @@ func TestGetServerInfoFailsFastOnAClosedPort(t *testing.T) {
 	require.NoError(t, listener.Close())
 
 	start := time.Now()
-	_, err = getServerInfo(context.Background(), "redis-closed-port", "127.0.0.1", addr.Port)
+	_, err = getServerInfo(context.Background(), dialTestExecution(t, "redis-closed-port"), "127.0.0.1", addr.Port)
 	require.Error(t, err)
 	require.Less(t, time.Since(start), time.Second)
 }
@@ -52,12 +54,21 @@ func TestGoRedisLogsAreGologgerWarnings(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, listener.Close())
 
-	_, err = getServerInfo(context.Background(), "redis-log-level", "127.0.0.1", addr.Port)
+	_, err = getServerInfo(context.Background(), dialTestExecution(t, "redis-log-level"), "127.0.0.1", addr.Port)
 	require.Error(t, err)
 
 	warnings := logs.at(levels.LevelWarning)
 	require.NotEmpty(t, warnings)
 	require.Contains(t, warnings[0], "failed to dial")
+}
+
+// dialTestExecution initializes the execution id, so the network policy check
+// lets getServerInfo reach the dial these tests measure.
+func dialTestExecution(t *testing.T, id string) string {
+	t.Helper()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: id}))
+	t.Cleanup(func() { protocolstate.Close(id) })
+	return id
 }
 
 type recordingWriter struct {

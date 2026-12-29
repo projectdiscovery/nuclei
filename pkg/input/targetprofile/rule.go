@@ -19,6 +19,8 @@ type rule struct {
 	filter *index.Filter
 	paths  []string
 	tech   map[string]struct{}
+	// versions maps a tech token to the version detected for it.
+	versions map[string]string
 }
 
 func compileRule(sel selector, templatesDir string) (*rule, error) {
@@ -65,6 +67,8 @@ func compileRule(sel selector, templatesDir string) (*rule, error) {
 			}
 		}
 	}
+
+	r.versions = techVersions(sel[keyTechVersion])
 
 	key, err := canonicalKey(sel)
 	if err != nil {
@@ -126,6 +130,33 @@ func techTokens(tech string) []string {
 		}
 	}
 	return tokens
+}
+
+// techVersions maps the normalized name of each name=version pair to its
+// version. Unlike techTokens it skips the single words of a name: a version
+// narrows the selection, and Apache Tomcat's version is not Apache's. A name
+// two pairs give different versions is dropped, as its version is unknown.
+func techVersions(pairs []string) map[string]string {
+	if len(pairs) == 0 {
+		return nil
+	}
+	versions := make(map[string]string)
+	conflicting := make(map[string]struct{})
+	for _, pair := range pairs {
+		name, version, ok := strings.Cut(pair, techVersionSeparator)
+		token := normalizeTech(strings.ReplaceAll(name, ":", " "))
+		if !ok || version == "" || token == "" {
+			continue
+		}
+		if known, seen := versions[token]; seen && known != version {
+			conflicting[token] = struct{}{}
+		}
+		versions[token] = version
+	}
+	for token := range conflicting {
+		delete(versions, token)
+	}
+	return versions
 }
 
 // normalizeTech maps a product or tag to its token form ("Apache_Tomcat" and

@@ -1,6 +1,7 @@
 package dnsclientpool
 
 import (
+	"container/list"
 	"strconv"
 	"strings"
 	"sync"
@@ -8,12 +9,11 @@ import (
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"
-	mapsutil "github.com/projectdiscovery/utils/maps"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
 var (
-	clientPool *mapsutil.SyncLockMap[string, *Client]
+	clientPool *clientCache
 
 	normalClient *Client
 	m            sync.Mutex
@@ -25,6 +25,83 @@ var defaultResolvers = []string{
 	"1.0.0.1:53", // Cloudflare
 	"8.8.8.8:53", // Google
 	"8.8.4.4:53", // Google
+}
+
+// maxPooledClients bounds the number of clients kept for distinct resolver
+// configurations. A template whose resolvers are template expressions asks for
+// one client per distinct value, so the cache needs a ceiling. Dropping a client
+// only drops the cache's reference: every compiled request keeps its own
+// *Client, and a retryabledns client holds no sockets unless connection pooling
+// is turned on, which nuclei does not do.
+const maxPooledClients = 64
+
+// clientCache holds the clients of the distinct resolver configurations, most
+// recently used first, and drops the least recently used one at the ceiling.
+type clientCache struct {
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	order   *list.List
+}
+
+type cacheEntry struct {
+	key    string
+	client *Client
+}
+
+func newClientCache() *clientCache {
+	return &clientCache{
+		entries: make(map[string]*list.Element),
+		order:   list.New(),
+	}
+}
+
+// get returns the client of the key and marks it as the most recently used one.
+func (c *clientCache) get(key string) (*Client, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	element, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(element)
+	entry, ok := element.Value.(*cacheEntry)
+	if !ok {
+		return nil, false
+	}
+	return entry.client, true
+}
+
+// set stores the client of the key, dropping the least recently used one once
+// the cache holds more than maxPooledClients of them.
+func (c *clientCache) set(key string, client *Client) {
+	c.mu.Lock()
+	if element, ok := c.entries[key]; ok {
+		if entry, ok := element.Value.(*cacheEntry); ok {
+			entry.client = client
+		}
+		c.order.MoveToFront(element)
+		c.mu.Unlock()
+		return
+	}
+	c.entries[key] = c.order.PushFront(&cacheEntry{key: key, client: client})
+	for c.order.Len() > maxPooledClients {
+		victim := c.order.Back()
+		if victim == nil {
+			break
+		}
+		c.order.Remove(victim)
+		if entry, ok := victim.Value.(*cacheEntry); ok {
+			delete(c.entries, entry.key)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// size returns the number of cached clients.
+func (c *clientCache) size() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.order.Len()
 }
 
 // startAtFirstResolver rotates the deduplicated resolver list right by one,
@@ -85,14 +162,20 @@ func appendProxyKey(key, proxy string) string {
 	return key + "\x00p=" + strconv.Itoa(len(proxy)) + ":" + proxy
 }
 
-func cachedClient(resolvers []string, proxy string) (*Client, error) {
+// cache returns the client cache of the process, creating it on first use.
+func cache() *clientCache {
 	m.Lock()
 	defer m.Unlock()
 	if clientPool == nil {
-		clientPool = mapsutil.NewSyncLockMap[string, *Client]()
+		clientPool = newClientCache()
 	}
+	return clientPool
+}
+
+func cachedClient(resolvers []string, proxy string) (*Client, error) {
+	pool := cache()
 	key := appendProxyKey(strings.Join(resolvers, ","), proxy)
-	if client, ok := clientPool.Get(key); ok {
+	if client, ok := pool.get(key); ok {
 		return client, nil
 	}
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
@@ -105,7 +188,7 @@ func cachedClient(resolvers []string, proxy string) (*Client, error) {
 		return nil, err
 	}
 	client := &Client{Client: dnsClient}
-	_ = clientPool.Set(key, client)
+	pool.set(key, client)
 	return client, nil
 }
 
@@ -150,7 +233,8 @@ func Get(options *types.Options, configuration *Configuration) (*Client, error) 
 	// The resolvers and proxy that apply depend on scan options, so both are
 	// part of the key: scans with different settings must not share a client.
 	hash := appendProxyKey(configuration.Hash()+"|"+strings.Join(resolvers, ","), proxy)
-	if client, ok := clientPool.Get(hash); ok {
+	pool := cache()
+	if client, ok := pool.get(hash); ok {
 		return client, nil
 	}
 
@@ -164,7 +248,7 @@ func Get(options *types.Options, configuration *Configuration) (*Client, error) 
 		return nil, errors.Wrap(err, "could not create dns client")
 	}
 	client := &Client{Client: dnsClient}
-	_ = clientPool.Set(hash, client)
+	pool.set(hash, client)
 
 	return client, nil
 }
