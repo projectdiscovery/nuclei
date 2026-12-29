@@ -160,7 +160,3 @@ func TestCacheKeepsTheHostHeaderNucleiSets(t *testing.T) {
 		t.Fatalf("the origin saw %d requests, want 1: the Host header must not disable the cache", got)
 	}
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
