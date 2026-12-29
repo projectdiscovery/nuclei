@@ -47,7 +47,6 @@ flow: javascript(1) && http(1)
 
 javascript:
   - code: |
-      // template
       function run() {
         return { success: true, response: "javascript-block" };
       }
@@ -130,9 +129,9 @@ func TestFlowJavascriptUnusedInteractshVariableReachesHTTP(t *testing.T) {
 	require.Equal(t, recorder.urls[0], seenOast)
 }
 
-const javascriptEscapedTemplateIndexTemplate = `id: flow-javascript-escaped-index
+const javascriptEscapedTemplateIdentifierTemplate = `id: flow-javascript-escaped-identifier
 info:
-  name: flow javascript escaped index
+  name: flow javascript escaped identifier
   author: test
   severity: info
 
@@ -144,7 +143,7 @@ flow: javascript(1)
 javascript:
   - code: |
       function run() {
-        return { success: template["oa\u0073t"] !== "", response: "javascript-block" };
+        return { success: \u0074emplate.oast !== "", response: "javascript-block" };
       }
       run();
     matchers:
@@ -153,7 +152,7 @@ javascript:
           - "success == true"
 `
 
-func TestFlowJavascriptEscapedTemplateIndexKeepsInteractshURL(t *testing.T) {
+func TestFlowJavascriptEscapedTemplateIdentifierKeepsInteractshURL(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
 	testutils.Init(options)
@@ -164,7 +163,7 @@ func TestFlowJavascriptEscapedTemplateIndexKeepsInteractshURL(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "flow-javascript-escaped-index"})
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "flow-javascript-escaped-identifier"})
 	executerOpts.Parser = templates.NewParser()
 
 	sourceSigner, err := signer.NewTemplateSignerFromFiles("../../templates/signer/testdata/ci.crt", "../../templates/signer/testdata/ci-private-key.pem")
@@ -173,7 +172,7 @@ func TestFlowJavascriptEscapedTemplateIndexKeepsInteractshURL(t *testing.T) {
 	signer.DefaultTemplateVerifiers = append([]*signer.TemplateSigner{sourceSigner}, originalVerifiers...)
 	t.Cleanup(func() { signer.DefaultTemplateVerifiers = originalVerifiers })
 
-	signature, err := sourceSigner.Sign([]byte(javascriptEscapedTemplateIndexTemplate), &templates.Template{})
+	signature, err := sourceSigner.Sign([]byte(javascriptEscapedTemplateIdentifierTemplate), &templates.Template{})
 	require.NoError(t, err)
 
 	serverURL, httpClient := testutils.NewInteractshServer(t)
@@ -191,7 +190,7 @@ func TestFlowJavascriptEscapedTemplateIndexKeepsInteractshURL(t *testing.T) {
 	recorder := &flowRecordingInteractsh{IClient: client}
 	executerOpts.Interactsh = recorder
 
-	signed := javascriptEscapedTemplateIndexTemplate + "\n" + signature
+	signed := javascriptEscapedTemplateIdentifierTemplate + "\n" + signature
 	tmpl, err := templates.ParseTemplateFromReader(strings.NewReader(signed), nil, executerOpts)
 	require.NoError(t, err)
 	require.NoError(t, tmpl.Executer.Compile())
@@ -203,6 +202,83 @@ func TestFlowJavascriptEscapedTemplateIndexKeepsInteractshURL(t *testing.T) {
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
 	require.Len(t, recorder.urls, 1, "the javascript block keeps the URL of the escaped oast variable it reads")
+}
+
+const javascriptCallbackArgTemplate = `id: flow-javascript-callback-arg
+info:
+  name: flow javascript callback arg
+  author: test
+  severity: info
+
+variables:
+  oast: "{{interactsh-url}}"
+
+flow: javascript(1)
+
+javascript:
+  - args:
+      cb: "{{oast}}"
+    code: |
+      function run(cb) {
+        return { success: cb !== "", response: "javascript-block" };
+      }
+      run(cb);
+    matchers:
+      - type: dsl
+        dsl:
+          - "success == true"
+`
+
+func TestFlowJavascriptCallbackArgKeepsInteractshURL(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	t.Cleanup(server.Close)
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "flow-javascript-callback-arg"})
+	executerOpts.Parser = templates.NewParser()
+
+	sourceSigner, err := signer.NewTemplateSignerFromFiles("../../templates/signer/testdata/ci.crt", "../../templates/signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+	originalVerifiers := signer.DefaultTemplateVerifiers
+	signer.DefaultTemplateVerifiers = append([]*signer.TemplateSigner{sourceSigner}, originalVerifiers...)
+	t.Cleanup(func() { signer.DefaultTemplateVerifiers = originalVerifiers })
+
+	signature, err := sourceSigner.Sign([]byte(javascriptCallbackArgTemplate), &templates.Template{})
+	require.NoError(t, err)
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	recorder := &flowRecordingInteractsh{IClient: client}
+	executerOpts.Interactsh = recorder
+
+	signed := javascriptCallbackArgTemplate + "\n" + signature
+	tmpl, err := templates.ParseTemplateFromReader(strings.NewReader(signed), nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	_, err = tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	require.Len(t, recorder.urls, 1, "the javascript block keeps the URL its callback argument reads")
 }
 
 const javascriptWholeTemplateObjectTemplate = `id: flow-javascript-template-object

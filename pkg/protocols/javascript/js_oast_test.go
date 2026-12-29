@@ -12,43 +12,59 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 )
 
-func TestJavascriptTemplateReferencesUnescapeBracketStrings(t *testing.T) {
+func TestJavascriptMayReadTemplate(t *testing.T) {
 	tests := []struct {
-		name   string
-		source string
-		want   []string
+		name         string
+		code         string
+		preCondition string
+		want         bool
 	}{
 		{
-			name:   "unicode escape double quotes",
-			source: `template["oa\u0073t"]`,
-			want:   []string{"oast"},
+			name: "plain script",
+			code: `module.exports = { success: true }`,
+			want: false,
 		},
 		{
-			name:   "unicode escape single quotes",
-			source: `template['oa\u0073t']`,
-			want:   []string{"oast"},
+			name: "template property",
+			code: `return { success: template.oast !== "" }`,
+			want: true,
 		},
 		{
-			name:   "unicode code point escape",
-			source: `template["oa\u{73}t"]`,
-			want:   []string{"oast"},
+			name: "whole template object",
+			code: `run(template)`,
+			want: true,
 		},
 		{
-			name:   "hex escape",
-			source: `template["oa\x73t"]`,
-			want:   []string{"oast"},
+			name: "template in comment",
+			code: "// template\nreturn { success: true }",
+			want: true,
 		},
 		{
-			name:   "escaped backslash is literal",
-			source: `template["oa\\u0073t"]`,
-			want:   []string{`oa\u0073t`},
+			name: "template in string",
+			code: `return { response: "template" }`,
+			want: true,
+		},
+		{
+			name:         "template in precondition",
+			code:         `module.exports = { success: true }`,
+			preCondition: `template.oast !== ""`,
+			want:         true,
+		},
+		{
+			name: "unicode escape",
+			code: `return { success: \u0074emplate["oa\u0073t"] !== "" }`,
+			want: true,
+		},
+		{
+			name: "hex escape",
+			code: `return { response: "\x74emplate" }`,
+			want: true,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.want, javascriptTemplateReferences(test.source))
-			require.False(t, javascriptTemplateUsedOtherwise(test.source))
+			require.Equal(t, test.want, javascriptMayReadTemplate(test.code, test.preCondition))
 		})
 	}
 }
