@@ -186,6 +186,12 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	// the window indexes this run's target list here too
 	resumeFromInfo = e.resumeWindowOrNone("host-spray", target.Count(), resumeFromInfo)
 
+	// A template that ended on every target in the scan this one resumes from is
+	// skipped, as template-spray does, and one that ends on every target here is
+	// saved as completed. Only the run that tracks progress does either.
+	ended := newHostSprayEnded(e, currentInfo)
+	templatesList, skipped := ended.pending(templatesList)
+
 	var index uint32
 
 	target.Iterate(func(value *contextargs.MetaInput) bool {
@@ -200,10 +206,13 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 
 		if resumeFromInfo.IsCompleted() || position < resumeFromInfo.GetSkipUnder() {
 			e.options.Logger.Debug().Msgf("Skipping %q: Resume - Target already processed", value.Input)
-			e.tasksDone(int64(getSelectedCount(templatesList, e.selectionFor(value))))
+			selection := e.selectionFor(value)
+			e.tasksDone(int64(getSelectedCount(templatesList, selection) + getSelectedCount(skipped, selection)))
+			ended.targetSkipped()
 
 			return true
 		}
+		ended.targetTaken()
 
 		currentInfo.Lock()
 		currentInfo.InFlight[position] = struct{}{}
@@ -215,7 +224,8 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 
 		go func(targetval *contextargs.MetaInput) {
 			defer wp.Done()
-			e.executeTemplatesOnTarget(ctx, templatesList, targetval, results)
+			e.tasksDone(int64(getSelectedCount(skipped, e.selectionFor(targetval))))
+			e.executeTemplatesOnTarget(ctx, templatesList, targetval, results, ended.templateEnded)
 
 			// A target that cancellation cut off didn't finish. It stays in flight,
 			// so the resumed scan runs it again.
@@ -227,6 +237,15 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 		}(value)
 		return true
 	})
+
+	// A cancelled loop stopped taking targets, so no template ended on them all.
+	// The targets still running don't hold this back: a template that ended on
+	// every one of them is saved as completed while they run, so an interrupt
+	// finds it.
+	if ctx.Err() == nil {
+		ended.allTaken()
+	}
+
 	wp.Wait()
 
 	// A cancelled loop never took the remaining targets, so the scan isn't
