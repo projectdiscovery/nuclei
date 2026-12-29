@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -156,4 +157,28 @@ func TestFuzzingPreConditionThatMatchesNothingIsReportedOnce(t *testing.T) {
 	require.Len(t, lines, 1, "the template says it once, not once per target")
 	require.Contains(t, lines[0].message, "the fuzz pre-condition did not match")
 	require.Contains(t, lines[0].message, "http://127.0.0.1:1/one?q=seed")
+}
+
+// A rule that could not run was logged only with -v, so a DAST template failing
+// on every target read as one that found nothing. The failure is reported once
+// per template, with the reason, through the execution's logger.
+func TestFuzzingFailureIsReportedOncePerTemplate(t *testing.T) {
+	recorder := &fuzzLogRecorder{}
+	request, _ := newUnmatchedFuzzRequest(t, recorder)
+	request.SetFuzzNoMatchReport(&FuzzNoMatchReport{})
+
+	for _, target := range []string{"http://127.0.0.1:1/one?q=seed", "http://127.0.0.1:1/two?q=seed"} {
+		request.reportFuzzFailure(target, errors.New("could not render the payload"))
+	}
+
+	var lines []fuzzLogRecord
+	for _, record := range recorder.records {
+		if strings.Contains(record.message, "the rules could not run for") {
+			lines = append(lines, record)
+		}
+	}
+	require.Len(t, lines, 1, "one line per template, not one per target")
+	require.Contains(t, lines[0].message, "http://127.0.0.1:1/one?q=seed")
+	require.Contains(t, lines[0].message, "could not render the payload")
+	require.Equal(t, levels.LevelInfo, lines[0].level)
 }

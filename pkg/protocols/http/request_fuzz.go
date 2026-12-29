@@ -80,7 +80,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 			if errors.Is(err, ErrMissingVars) || errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 				return err
 			}
-			gologger.Verbose().Msgf("[%s] fuzz: payload request execution failed: %s\n", request.options.TemplateID, err)
+			request.reportFuzzFailure(target, err)
 		}
 		return nil
 	}
@@ -118,7 +118,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		if errors.Is(err, ErrMissingVars) || errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			return err
 		}
-		gologger.Verbose().Msgf("[%s] fuzz: payload request execution failed: %s\n", request.options.TemplateID, err)
+		request.reportFuzzFailure(fuzzTargetLabel(inputx), err)
 	}
 	return nil
 }
@@ -398,4 +398,20 @@ func (request *Request) reportNoRequest(target, reason string) {
 		return
 	}
 	logger.Verbose().Msgf("[%s] fuzz: %s %s\n", request.options.TemplateID, reason, target)
+}
+
+// reportFuzzFailure says once per template that a rule could not run for a
+// target. The failure was logged only with -v, so a DAST template that fails on
+// every target looked like a template that found nothing.
+func (request *Request) reportFuzzFailure(target string, err error) {
+	report := request.fuzzNoMatch
+	if report == nil {
+		report = &FuzzNoMatchReport{}
+	}
+	logger := request.fuzzLogger()
+	if !report.reportedFailure.Swap(true) {
+		logger.Info().Msgf("[%s] fuzz: the rules could not run for %s: %s; further targets of this template report this only with -v\n", request.options.TemplateID, target, err)
+		return
+	}
+	logger.Verbose().Msgf("[%s] fuzz: the rules could not run for %s: %s\n", request.options.TemplateID, target, err)
 }

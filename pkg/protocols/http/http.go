@@ -48,7 +48,8 @@ import (
 // its fuzzing rules matched a target. It is shared by the HTTP blocks of one
 // template and by nothing else.
 type FuzzNoMatchReport struct {
-	reported atomic.Bool
+	reported        atomic.Bool
+	reportedFailure atomic.Bool
 }
 
 // SetFuzzNoMatchReport shares a report between the HTTP blocks of one template.
