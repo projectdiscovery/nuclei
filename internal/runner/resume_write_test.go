@@ -504,6 +504,10 @@ func TestSaveResumeConfigKeepsTheCheckpointWhenNoCopyCanBeSaved(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("HOME", cache)
 	t.Setenv("LocalAppData", cache)
+	// nor can the system temporary directory, where the copy goes without a cache
+	t.Setenv("TMPDIR", cache)
+	t.Setenv("TMP", cache)
+	t.Setenv("TEMP", cache)
 
 	// force the in-place fallback
 	original := renameResumeFile
@@ -593,6 +597,10 @@ func TestSaveResumeConfigKeepsTheSyncedTempWhenNoCopyCanBeSaved(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("HOME", cache)
 	t.Setenv("LocalAppData", cache)
+	// nor can the system temporary directory, where the copy goes without a cache
+	t.Setenv("TMPDIR", cache)
+	t.Setenv("TMP", cache)
+	t.Setenv("TEMP", cache)
 
 	original := renameResumeFile
 	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
@@ -677,4 +685,36 @@ func TestSaveResumeFileInPlaceDoesNotReportAFailedSyncAsAFailedSave(t *testing.T
 		require.NoError(t, err)
 		require.JSONEq(t, `{"resumeFrom":{"position":3}}`, string(content))
 	})
+}
+
+// A symlinked checkpoint is written in place after a recovery copy is saved, and
+// a run with no usable cache, such as a container user whose HOME is read-only,
+// still saves it: the copy goes to the system temporary directory, where the base
+// wrote the checkpoint through the link with no copy at all.
+func TestSaveResumeConfigSavesASymlinkedCheckpointWithoutACache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "actual.cfg")
+	require.NoError(t, os.WriteFile(target, []byte(`{"stale":true}`), 0o600))
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink(target, link))
+
+	cache := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(cache, []byte("x"), 0o600))
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(link))
+
+	written, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Contains(t, string(written), "resumeFrom", "the link's target was not written")
+	entries, err := os.ReadDir(temp)
+	require.NoError(t, err)
+	require.Empty(t, entries, "the recovery copy was not removed after the save")
 }
