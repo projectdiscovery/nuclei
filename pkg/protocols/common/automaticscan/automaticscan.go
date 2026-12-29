@@ -26,6 +26,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -199,7 +200,7 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 	}
 	gologger.Info().Msgf("Executing %d templates on %v", len(finalTemplates), input.Input)
 	eng := core.New(s.opts.Options)
-	execOptions := s.opts.Copy()
+	execOptions := s.targetOptions()
 	if s.opts.Progress != nil {
 		s.opts.Progress.AddToTotal(int64(getRequestCount(finalTemplates)))
 		execOptions.Progress = &sharedProgress{Progress: s.opts.Progress}
@@ -208,6 +209,21 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 
 	tmp := eng.ExecuteScanWithOpts(ctx, finalTemplates, provider.NewSimpleInputProviderWithUrls(s.opts.Options.ExecutionId, input.Input), true)
 	s.hasResults.Store(tmp.Load())
+}
+
+// targetOptions returns the executer options of the engine of one target. The
+// targets of a scan run concurrently, each on an engine of its own, and the
+// resume progress is kept by template and position among the targets of one
+// run. What one target completed says nothing about another, so a scan of more
+// than one target gives each engine empty progress of its own, which nothing
+// saves or skips from. A scan of one target keeps its resume.
+func (s *Service) targetOptions() *protocols.ExecutorOptions {
+	execOptions := s.opts.Copy()
+	if s.target.Count() > 1 {
+		execOptions.ResumeCfg = types.NewResumeCfg()
+	}
+
+	return execOptions
 }
 
 type sharedProgress struct {
