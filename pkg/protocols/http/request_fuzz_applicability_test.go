@@ -91,6 +91,11 @@ func TestFuzzingRuleThatMatchesNothingIsReportedOnce(t *testing.T) {
 	require.Len(t, lines, 1, "the template says it sent nothing once, not once per target")
 	require.Contains(t, lines[0].message, "http://127.0.0.1:1/one?q=seed", "the line names the target it could not fuzz")
 	require.Equal(t, levels.LevelInfo, lines[0].level, "the line shows at the default verbosity and drops under -silent")
+
+	for _, record := range recorder.records {
+		require.NotContains(t, record.message, "the rules could not run for",
+			"a rule set that matched nothing is not a failed execution")
+	}
 }
 
 // Every HTTP block of one template shares the report, so two blocks that both

@@ -71,6 +71,10 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		err = request.executeAllFuzzingRules(input, target, previous, baseRequest, callback)
 		if err != nil {
 			// in case of any error, return it
+			if errors.Is(err, errNoRuleApplicable) {
+				// the rule-level notice already said the template sent nothing
+				return nil
+			}
 			if fuzz.IsErrRuleNotApplicable(err) {
 				// log and fail silently
 				gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
@@ -109,6 +113,9 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 	err = request.executeAllFuzzingRules(inputx, fuzzTargetLabel(inputx), previous, baseRequest, callback)
 	if err != nil {
 		// in case of any error, return it
+		if errors.Is(err, errNoRuleApplicable) {
+			return nil
+		}
 		if fuzz.IsErrRuleNotApplicable(err) {
 			// log and fail silently
 			gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
@@ -128,6 +135,12 @@ func (request *Request) addHeadersToRequest(baseRequest *retryablehttp.Request) 
 		baseRequest.Header.Set(k, v)
 	}
 }
+
+// errNoRuleApplicable is returned when no rule of the request could apply to the
+// target. It is a separate error from a rule that failed, so the callers do not
+// report it as an execution failure after the rule-level notice already said the
+// template sent nothing.
+var errNoRuleApplicable = errors.New("no rule was applicable for this request")
 
 // executeAllFuzzingRules executes all fuzzing rules defined in template for a given base request
 func (request *Request) executeAllFuzzingRules(input *contextargs.Context, target string, values map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
@@ -196,7 +209,7 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, targe
 		// verbosity; the rest stay verbose so a scan of many targets stays
 		// readable.
 		request.reportNoRequest(target, "no fuzzing rule matched")
-		return fmt.Errorf("no rule was applicable for this request: %v", input.MetaInput.Input)
+		return fmt.Errorf("%w: %v", errNoRuleApplicable, input.MetaInput.Input)
 	}
 
 	return nil
