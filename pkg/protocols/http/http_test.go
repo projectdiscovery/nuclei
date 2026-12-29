@@ -18,7 +18,9 @@ import (
 )
 
 func TestHTTPCompile(t *testing.T) {
-	options := testutils.DefaultOptions
+	// A copy: the default options are shared with every other test in the
+	// package, and custom headers set on the shared value leak into them.
+	options := testutils.DefaultOptions.Copy()
 	options.CustomHeaders = []string{"User-Agent: test", "Hello: World"}
 
 	testutils.Init(options)
