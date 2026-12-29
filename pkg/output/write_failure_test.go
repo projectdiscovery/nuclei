@@ -3,6 +3,7 @@ package output
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -91,6 +92,20 @@ func TestAFailedErrorFileWriteIsReported(t *testing.T) {
 
 	require.EqualValues(t, 1, WriteFailureCount())
 	require.Contains(t, WriteFailureCause(), "could not write to the error file")
+}
+
+// A stored response that could not be opened or written is output the user
+// asked to keep and did not get.
+func TestAFailedStoreResponseWriteIsReported(t *testing.T) {
+	ResetWriteFailures()
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+	writer := &StandardWriter{storeResponse: true, storeResponseDir: blocker}
+
+	writer.WriteStoreDebugData("example.com", "template-id", "http", "response")
+
+	require.EqualValues(t, 1, WriteFailureCount())
+	require.Contains(t, WriteFailureCause(), "could not write stored response")
 }
 
 func TestResetWriteFailuresClearsTheReport(t *testing.T) {

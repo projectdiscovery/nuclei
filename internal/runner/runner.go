@@ -1097,12 +1097,7 @@ func (r *Runner) RunEnumeration() error {
 		r.Logger.Info().Msgf("Scan completed in %s. %d matches found.", shortDur(timeTaken), matchCount)
 	}
 
-	// A write the scan could not make is reported with the completion line, for
-	// the same reason: a run whose output file stopped taking data must not end
-	// as a clean run.
-	if count := output.WriteFailureCount(); count > 0 {
-		r.Logger.Error().Label("WRN").Msgf("%d write[s] could not be made, so the scan's own output is incomplete: %s", count, output.WriteFailureCause())
-	}
+	r.reportWriteFailures()
 
 	// check if a passive scan was requested but no target was provided
 	if r.options.OfflineHTTP && len(r.options.Targets) == 0 && r.options.TargetsFilePath == "" {
@@ -1110,6 +1105,22 @@ func (r *Runner) RunEnumeration() error {
 	}
 
 	return err
+}
+
+// reportWriteFailures logs the writes the scan could not make, once, next to
+// the completion line. Under -silent the logger drops error lines, so the
+// warning goes to stderr rather than the result stream.
+func (r *Runner) reportWriteFailures() {
+	count := output.WriteFailureCount()
+	if count == 0 {
+		return
+	}
+	cause := output.WriteFailureCause()
+	if r.options != nil && r.options.Silent {
+		_, _ = fmt.Fprintf(os.Stderr, "[WRN] %d write[s] could not be made, so the scan's own output is incomplete: %s\n", count, cause)
+		return
+	}
+	r.Logger.Error().Label("WRN").Msgf("%d write[s] could not be made, so the scan's own output is incomplete: %s", count, cause)
 }
 
 func (r *Runner) loadIgnoreFile() error {

@@ -930,10 +930,15 @@ func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string,
 		f, err := os.OpenFile(filename, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
 		if err != nil {
 			gologger.Error().Msgf("Could not open debug output file: %s", err)
+			NoteWriteFailure(errors.Wrap(err, "could not write stored response"))
 			return
 		}
-		_, _ = fmt.Fprintln(f, data)
-		_ = f.Close()
+		if _, err := fmt.Fprintln(f, data); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not write stored response"))
+		}
+		if err := f.Close(); err != nil {
+			NoteWriteFailure(errors.Wrap(err, "could not close stored response"))
+		}
 	}
 }
 
