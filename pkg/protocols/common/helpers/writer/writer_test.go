@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/multierr"
 )
@@ -92,5 +93,28 @@ func TestWriteResultReturnsTheWriteFailure(t *testing.T) {
 // result from a template that failed on the target.
 func TestWriteResultTypesTheWriteFailure(t *testing.T) {
 	_, _, writeErr := writeWith(t, errors.New("no space left on device"))
+	require.True(t, output.IsResultNotPersisted(writeErr))
+}
+
+// refusingIssues is a reporting client whose exporter refuses every result, as
+// a -jle file on a full disk does.
+type refusingIssues struct {
+	reporting.Client
+	err error
+}
+
+func (r *refusingIssues) CreateIssue(*output.ResultEvent) error { return r.err }
+
+// A result the report exporter refused is lost although the output took it, so
+// it is returned typed like an output failure.
+func TestWriteResultReturnsTheExporterFailure(t *testing.T) {
+	event := &output.InternalWrappedEvent{
+		OperatorsResult: &operators.Result{Matched: true},
+		Results:         []*output.ResultEvent{{TemplateID: "t"}},
+	}
+	matched, writeErr := writer.WriteResult(event, &failingWriter{}, &testutils.MockProgressClient{},
+		&refusingIssues{err: errors.New("no space left on device")})
+	require.True(t, matched)
+	require.ErrorContains(t, writeErr, "no space left on device")
 	require.True(t, output.IsResultNotPersisted(writeErr))
 }

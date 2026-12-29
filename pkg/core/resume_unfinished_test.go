@@ -10,8 +10,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -129,4 +133,67 @@ func TestReopenAfterCompletionResumesOnlyThatTarget(t *testing.T) {
 	counting := &inputRecorder{}
 	engine.ExecuteScanWithOpts(context.Background(), []*templates.Template{resumeTemplate(counting)}, targetsOf(inputs...), true)
 	require.Equal(t, []string{inputs[0]}, counting.ran, "the resume ran targets that were already done")
+}
+
+// acceptingWriter is an output that takes every record.
+type acceptingWriter struct{ output.Writer }
+
+func (acceptingWriter) Write(*output.ResultEvent) error { return nil }
+
+// refusingReport is a reporting client whose exporter refuses every result, as
+// a -jle file on a full disk does.
+type refusingReport struct {
+	reporting.Client
+
+	err error
+}
+
+func (r *refusingReport) CreateIssue(*output.ResultEvent) error { return r.err }
+
+// exportRefusingExecuter matches every input, and the report exporter refuses
+// the result of one of them while the output takes it.
+type exportRefusingExecuter struct {
+	refuseFor string
+}
+
+func (e *exportRefusingExecuter) Compile() error { return nil }
+func (e *exportRefusingExecuter) Requests() int  { return 1 }
+func (e *exportRefusingExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
+	if ctx.Input.MetaInput.Input != e.refuseFor {
+		return true, nil
+	}
+	event := &output.InternalWrappedEvent{
+		OperatorsResult: &operators.Result{Matched: true},
+		Results:         []*output.ResultEvent{{TemplateID: resumeTemplateID}},
+	}
+	return writer.WriteResult(event, acceptingWriter{}, &testutils.MockProgressClient{},
+		&refusingReport{err: errors.New("no space left on device")})
+}
+func (e *exportRefusingExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
+	return nil, nil
+}
+
+// A result the -jle exporter refused keeps its target for the resume like a
+// result the output refused, and the resume runs that target only.
+func TestResumeRepeatsATargetWhoseReportExportFailed(t *testing.T) {
+	inputs := []string{"one.test", "two.test", "three.test"}
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+		t.Run(strategy.String(), func(t *testing.T) {
+			first := types.NewResumeCfg()
+			engine, _ := newTaskEngine(strategy, nil, downSet(nil), first)
+			executer := &exportRefusingExecuter{refuseFor: inputs[1]}
+			engine.ExecuteScanWithOpts(context.Background(), []*templates.Template{resumeTemplate(executer)}, targetsOf(inputs...), true)
+
+			current := first.Current[resumeKeyFor(strategy)]
+			require.False(t, current.IsCompleted(), "an entry whose report export failed was marked complete")
+			require.Equal(t, []uint32{1}, slices.Sorted(maps.Keys(current.InFlight)),
+				"the target whose report export failed is not in flight")
+
+			resumed := resumeFromSaved(t, first)
+			engine, _ = newTaskEngine(strategy, nil, downSet(nil), resumed)
+			counting := &inputRecorder{}
+			engine.ExecuteScanWithOpts(context.Background(), []*templates.Template{resumeTemplate(counting)}, targetsOf(inputs...), true)
+			require.Equal(t, []string{inputs[1]}, counting.ran, "the resume did not run only the target whose report export failed")
+		})
+	}
 }

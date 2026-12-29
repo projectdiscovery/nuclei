@@ -51,6 +51,9 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 		if issuesClient != nil && !suppressed {
 			if err := issuesClient.CreateIssue(result); err != nil {
 				gologger.Warning().Msgf("Could not create issue on tracker: %s", err)
+				// a report exporter such as -jle that refused the result lost
+				// it as surely as the output did
+				writeErr = multierr.Append(writeErr, err)
 			}
 		}
 		if !matched {
