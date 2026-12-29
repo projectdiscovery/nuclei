@@ -14,6 +14,7 @@ func TestBuiltInAnalyzersRegistered(t *testing.T) {
 		"crlf",
 		"host_header_injection",
 		"lfi",
+		"nosqli",
 		"open_redirect",
 		"sqli_error",
 		"ssrf",
