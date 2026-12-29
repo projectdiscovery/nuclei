@@ -116,7 +116,17 @@ func unchangedOnDisk(path string, info os.FileInfo) bool {
 	if err != nil {
 		return false
 	}
-	return current.Size() == info.Size() && current.ModTime().Equal(info.ModTime())
+	if current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+		return false
+	}
+	// a rewrite that keeps the size and the modification time still moves the
+	// inode change time, where the platform exposes one
+	before, hasBefore := changeTimeOf(info)
+	after, hasAfter := changeTimeOf(current)
+	if hasBefore && hasAfter && !before.Equal(after) {
+		return false
+	}
+	return true
 }
 
 // readPayloadLines reads a payload file into lines. The returned slice is

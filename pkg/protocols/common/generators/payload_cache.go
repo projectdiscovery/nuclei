@@ -37,6 +37,12 @@ type payloadFileEntry struct {
 	bytes    int64
 	modTime  time.Time
 	fileSize int64
+	// changeTime is the inode change time the lines were read from, where the
+	// platform has one. A rewrite that keeps the size and the modification time
+	// still moves it, so a copy that preserves timestamps cannot pass the old
+	// lines off as the new file's.
+	changeTime    time.Time
+	hasChangeTime bool
 	elem     *list.Element
 }
 
@@ -104,7 +110,7 @@ func (c *payloadFileCache) lookup(key string, info os.FileInfo, count bool) ([]s
 		}
 		return nil, false
 	}
-	if entry.fileSize != info.Size() || !entry.modTime.Equal(info.ModTime()) {
+	if entry.fileSize != info.Size() || !entry.modTime.Equal(info.ModTime()) || !entry.matchesChangeTime(info) {
 		c.removeLocked(entry)
 		if count {
 			c.misses++
@@ -116,6 +122,21 @@ func (c *payloadFileCache) lookup(key string, info os.FileInfo, count bool) ([]s
 		c.hits++
 	}
 	return entry.lines, true
+}
+
+// matchesChangeTime reports whether the file still has the inode change time
+// the lines were read from. Where the platform exposes no change time, or the
+// entry predates it, there is nothing to compare and the size and modification
+// time stand alone.
+func (entry *payloadFileEntry) matchesChangeTime(info os.FileInfo) bool {
+	if !entry.hasChangeTime {
+		return true
+	}
+	current, ok := changeTimeOf(info)
+	if !ok {
+		return true
+	}
+	return current.Equal(entry.changeTime)
 }
 
 // put stores the lines of a file and evicts the least recently used entries
@@ -141,12 +162,15 @@ func (c *payloadFileCache) put(key string, info os.FileInfo, lines []string) {
 	if existing, ok := c.entries[key]; ok {
 		c.removeLocked(existing)
 	}
+	changeTime, hasChangeTime := changeTimeOf(info)
 	entry := &payloadFileEntry{
-		key:      key,
-		lines:    lines,
-		bytes:    size,
-		modTime:  info.ModTime(),
-		fileSize: info.Size(),
+		key:           key,
+		lines:         lines,
+		bytes:         size,
+		modTime:       info.ModTime(),
+		fileSize:      info.Size(),
+		changeTime:    changeTime,
+		hasChangeTime: hasChangeTime,
 	}
 	entry.elem = c.order.PushFront(entry)
 	c.entries[key] = entry
