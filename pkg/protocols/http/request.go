@@ -279,7 +279,11 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	}
 	previous["request"] = dumpedRequestString
 
-	// Pre-Generate requests
+	// Pre-Generate requests. The copies are the same request and are sent
+	// together, so they read one body between them: a copy that rendered the
+	// same bytes as the first reads the first's buffer instead of holding a
+	// second one for the length of the send.
+	var raceBody []byte
 	for i := 0; i < request.RaceNumberRequests; i++ {
 		generator := request.newGenerator(false)
 		inputData, payloads, ok := generator.nextValue()
@@ -294,6 +298,13 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 				return nil
 			}
 			return err
+		}
+		if body := generatedRequest.body(); len(body) > 0 {
+			if raceBody == nil {
+				raceBody = body
+			} else if len(body) == len(raceBody) && bytes.Equal(body, raceBody) {
+				httpbody.Set(generatedRequest.request, raceBody)
+			}
 		}
 		generatedRequests = append(generatedRequests, generatedRequest)
 	}
