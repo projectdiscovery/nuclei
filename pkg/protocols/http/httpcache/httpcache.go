@@ -141,17 +141,38 @@ func (t *transport) Unwrap() http.RoundTripper {
 	return t.next
 }
 
-// carriesIdentity reports whether req has a credential or browser-origin
-// field the cache key does not include. Header keys are compared
-// case-insensitively because a builder can store a non-canonical key.
-func carriesIdentity(req *http.Request) bool {
-	return headerHas(req.Header, "Authorization") || headerHas(req.Header, "Cookie") || headerHas(req.Header, "Origin")
+// credentialHeaderWords are the words a request header name uses when it
+// carries a credential. The cache key is the URL alone, so a response to a
+// request carrying one of these is not stored: the origin may answer that
+// header differently, and the stored response would then be served to a request
+// without it, in either direction. Authorization, Cookie and Origin were the
+// only names checked before, which left X-Api-Key, Private-Token, X-Auth-Token
+// and the rest of the family free to be cached and cross-served.
+var credentialHeaderWords = []string{
+	"auth",
+	"cookie",
+	"credential",
+	"key",
+	"origin",
+	"password",
+	"secret",
+	"session",
+	"token",
 }
 
-func headerHas(h http.Header, name string) bool {
-	for key, values := range h {
-		if len(values) > 0 && strings.EqualFold(key, name) {
-			return true
+// carriesIdentity reports whether req has a credential or browser-origin field
+// the cache key does not include. Header keys are compared case-insensitively
+// because a builder can store a non-canonical key.
+func carriesIdentity(req *http.Request) bool {
+	for key, values := range req.Header {
+		if len(values) == 0 {
+			continue
+		}
+		name := strings.ToLower(key)
+		for _, word := range credentialHeaderWords {
+			if strings.Contains(name, word) {
+				return true
+			}
 		}
 	}
 	return false
