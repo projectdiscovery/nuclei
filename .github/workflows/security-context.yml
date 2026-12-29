@@ -50,7 +50,9 @@ jobs:
               exit 1
             fi
             if [ "$status" = "ready" ] && [ "$(jq -r '.summary.head_sha // empty' <<<"$state")" = "$head" ]; then
-              sc -L "$base/r/$GITHUB_REPOSITORY.md" -o SECURITY_CONTEXT.md
+              # Download beside the committed file: the report replaces it only
+              # after the guard below accepts it.
+              sc -L "$base/r/$GITHUB_REPOSITORY.md" -o SECURITY_CONTEXT.new.md
               # A private report is access-gated on the web, so the pull request
               # links the rendered file on this branch instead.
               jq -r '"visibility=" + (.visibility // "public")' <<<"$state" >> "$GITHUB_OUTPUT"
@@ -60,6 +62,50 @@ jobs:
           done
           echo "Timed out waiting for analysis of $head" >&2
           exit 1
+
+      # The file is working context for agents and reviewers: it carries the
+      # fixed-issue fingerprints and the advisories already shipped, so a
+      # refresh that answers with another kind of report (a dependency and risk
+      # scan, for example) must not replace it. Keep the committed file and fail
+      # the run instead, so the change of report is visible rather than silent.
+      - name: Keep the fix history when the report is of another kind
+        run: |
+          if ! git cat-file -e HEAD:SECURITY_CONTEXT.md 2>/dev/null; then
+            mv SECURITY_CONTEXT.new.md SECURITY_CONTEXT.md
+            exit 0
+          fi
+
+          git show HEAD:SECURITY_CONTEXT.md > "$RUNNER_TEMP/security-context.prev.md"
+
+          ids() {
+            grep -oE 'CVE-[0-9]{4}-[0-9]{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}' "$1" | sort -u
+          }
+          # A fingerprint counts only where a fix entry carries it. The analyzed
+          # commit in the header has one of the same shape, and it moves with
+          # every refresh, so counting it would refuse every refresh at a new
+          # HEAD; a link definition alone must not stand in for a dropped entry.
+          fingerprints() {
+            grep -oE '^- \[[0-9a-f]{7,}\]\[c-[0-9a-f]{7,}\]' "$1" | grep -oE '\[c-[0-9a-f]{7,}\]' | sort -u
+          }
+
+          dropped="$(comm -23 <(ids "$RUNNER_TEMP/security-context.prev.md") <(ids SECURITY_CONTEXT.new.md))"
+          dropped_fixes="$(comm -23 <(fingerprints "$RUNNER_TEMP/security-context.prev.md") <(fingerprints SECURITY_CONTEXT.new.md))"
+
+          if [ -n "$dropped$dropped_fixes" ]; then
+            echo "::error::The refreshed report drops entries the committed SECURITY_CONTEXT.md carries, so it was not applied. To accept the drop, remove those entries from SECURITY_CONTEXT.md on the default branch and rerun."
+            if [ -n "$dropped" ]; then
+              echo "Advisories missing from the new report:" >&2
+              echo "$dropped" >&2
+            fi
+            if [ -n "$dropped_fixes" ]; then
+              echo "Fix fingerprints missing from the new report:" >&2
+              echo "$dropped_fixes" >&2
+            fi
+            rm -f SECURITY_CONTEXT.new.md
+            exit 1
+          fi
+
+          mv SECURITY_CONTEXT.new.md SECURITY_CONTEXT.md
 
       # A pull request should mean the analysis changed. When only the volatile
       # header moved (timestamps, analyzed commit, commit counts), restore the
