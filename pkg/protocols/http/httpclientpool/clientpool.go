@@ -870,10 +870,10 @@ func waitRedirectBackoff(req *http.Request, via []*http.Request) error {
 func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
 	policy := makeCheckRedirectPolicyFunc(redirectType, maxRedirects)
 	return func(req *http.Request, via []*http.Request) error {
-		stripRedirectSensitiveHeaders(req, via)
 		if err := policy(req, via); err != nil {
 			return err
 		}
+		stripRedirectSensitiveHeaders(req, via)
 		// The host's backoff comes first, in the order request.rateLimitTake
 		// uses: a slot taken while the hop still waits for its host's backoff
 		// would be spent before the hop is admitted, and another request could

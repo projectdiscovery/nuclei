@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/retryablehttp-go"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
@@ -65,4 +66,19 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	plainGenerated.ApplyAuth(testHeaderAuthProvider{})
 	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "x-probe")
 	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "X-Probe")
+}
+
+func TestSkipSecretFileDoesNotAttachRedirectProvider(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/start", nil)
+	require.NoError(t, err)
+	provider := testHeaderAuthProvider{}
+	generated := &generatedRequest{request: req, original: &Request{options: &protocols.ExecutorOptions{AuthProvider: provider}}}
+	generated.attachRedirectSensitiveHeaders()
+	require.NotNil(t, httpclientpool.RedirectAuthProvider(req))
+
+	skippedReq, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/start", nil)
+	require.NoError(t, err)
+	skipped := &generatedRequest{request: skippedReq, original: &Request{SkipSecretFile: true, options: &protocols.ExecutorOptions{AuthProvider: provider}}}
+	skipped.attachRedirectSensitiveHeaders()
+	require.Nil(t, httpclientpool.RedirectAuthProvider(skippedReq))
 }

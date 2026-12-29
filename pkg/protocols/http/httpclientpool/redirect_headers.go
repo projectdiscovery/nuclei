@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -44,62 +45,68 @@ func WithRedirectSensitiveHeaders(ctx context.Context, names map[string]struct{}
 	return context.WithValue(ctx, redirectSensitiveHeadersKey{}, normalized)
 }
 
-// stripRedirectSensitiveHeaders removes marked headers from req when the
-// redirect destination is not the initial host or one of its subdomains.
+// stripRedirectSensitiveHeaders keeps user-supplied headers on the original
+// host and its subdomains. Secrets-file credentials additionally have to be
+// authorized for each destination, including a same-host or subdomain hop.
 func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	if req == nil || req.URL == nil || len(via) == 0 || via[0] == nil || via[0].URL == nil {
 		return
 	}
 	marked, _ := req.Context().Value(redirectSensitiveHeadersKey{}).(map[string]struct{})
-	if len(marked) == 0 {
-		return
-	}
-	// The trusted origin is the host the request was actually sent to. A Host
-	// header a template sets is not it: a target can reflect that value into an
-	// absolute Location and would then be handed the -H and secrets-file headers.
 	initialHost := via[0].URL.Host
+	// A Host header a template sets is not a trusted origin: a target can
+	// reflect that value into an absolute Location and receive the credentials.
+	// A marked -H Host is an origin the user explicitly requested.
+	if _, ok := marked["host"]; ok && via[0].Host != "" {
+		initialHost = via[0].Host
+	}
 	initialHostname := initialHost
 	if host, _, err := net.SplitHostPort(initialHost); err == nil {
 		initialHostname = host
 	} else {
 		initialHostname = strings.TrimSuffix(strings.TrimPrefix(initialHostname, "["), "]")
 	}
-	if isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(initialHostname)) {
-		return
-	}
-	// A Host the user set with -H is an origin the user asked for, so a redirect
-	// that lands on it keeps the headers too. A relative Location never needs
-	// this: it keeps the URL host and returned above.
-	if _, ok := marked["host"]; ok && via[0].Host != "" {
-		overrideHostname := via[0].Host
-		if host, _, err := net.SplitHostPort(overrideHostname); err == nil {
-			overrideHostname = host
+	originalScope := isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(initialHostname))
+	if _, ok := marked["host"]; ok && req.Host != "" {
+		overrideHost := req.Host
+		if host, _, err := net.SplitHostPort(overrideHost); err == nil {
+			overrideHost = host
 		} else {
-			overrideHostname = strings.TrimSuffix(strings.TrimPrefix(overrideHostname, "["), "]")
+			overrideHost = strings.TrimSuffix(strings.TrimPrefix(overrideHost, "["), "]")
 		}
-		if isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(overrideHostname)) {
-			return
+		originalScope = originalScope || isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(overrideHost))
+	}
+
+	provider, hasProvider := req.Context().Value(redirectAuthProviderKey{}).(authprovider.AuthProvider)
+	var strategies []authx.AuthStrategy
+	authorized := map[string]struct{}{}
+	if hasProvider {
+		strategies = provider.LookupURL(req.URL)
+		// Inspect declarations before applying any strategy. A strategy may
+		// replace or remove inherited values, which must not hide a leak.
+		for _, strategy := range strategies {
+			for _, name := range authx.HeaderNames(strategy) {
+				authorized[strings.ToLower(name)] = struct{}{}
+			}
 		}
 	}
 	for name := range req.Header {
-		if _, ok := marked[strings.ToLower(name)]; ok {
+		lower := strings.ToLower(name)
+		_, isMarked := marked[lower]
+		_, isAuthorized := authorized[lower]
+		if isMarked && (!originalScope || hasProvider && !isAuthorized) {
 			delete(req.Header, name)
 		}
 	}
-	if _, ok := marked["host"]; ok {
+	if _, ok := marked["host"]; ok && !originalScope {
 		req.Host = ""
 	}
-	// The destination's own credential is applied after the marked names are
-	// removed: a secret's header is a marked name too, so applying it first
-	// deleted what it had just set.
-	if provider, ok := req.Context().Value(redirectAuthProviderKey{}).(authprovider.AuthProvider); ok {
-		applyRedirectAuth(req, provider)
-	}
-}
-
-func applyRedirectAuth(req *http.Request, provider authprovider.AuthProvider) {
-	for _, strategy := range provider.LookupURL(req.URL) {
-		strategy.Apply(req)
+	if hasProvider {
+		// The destination's credentials are applied after inherited marked
+		// values are removed, so its valid header is not deleted by this pass.
+		for _, strategy := range strategies {
+			strategy.Apply(req)
+		}
 	}
 }
 

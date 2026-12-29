@@ -49,7 +49,11 @@ func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) 
 	dest.Start()
 	t.Cleanup(dest.Close)
 
+	originSeen := http.Header{}
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		originSeen = r.Header.Clone()
+		mu.Unlock()
 		http.Redirect(w, r, "http://"+destAddr+"/landed", http.StatusFound)
 	}))
 	t.Cleanup(origin.Close)
@@ -88,6 +92,8 @@ func TestRedirectDoesNotForwardCustomOrSecretHeadersToAnotherHost(t *testing.T) 
 
 	mu.Lock()
 	defer mu.Unlock()
+	require.Equal(t, "from-cli", originSeen.Get("X-CLI-Key"), "origin did not receive the -H header")
+	require.Equal(t, "from-secret", originSeen.Get("X-Secret-Key"), "origin did not receive the secrets-file header")
 	require.Empty(t, seen.Get("X-CLI-Key"), "-H header reached the redirect target")
 	require.Empty(t, seen.Get("X-Secret-Key"), "secrets-file header reached the redirect target")
 	require.Equal(t, "custom-agent", seen.Get("User-Agent"), "a non-secret custom User-Agent must not be replaced by Go's default")
