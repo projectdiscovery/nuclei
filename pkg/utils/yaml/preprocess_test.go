@@ -515,6 +515,37 @@ func TestPreProcessRejectsDirectiveAfterAStructureMarker(t *testing.T) {
 	}
 }
 
+// TestHasIncludesMatchesDirectivesThatPreprocessingReports guards the check
+// callers use to decide whether signing is refused and whether a template that
+// is not a local file carries a directive: an inline directive that PreProcess
+// rejects has to count too, while directive text in a value or a non-template
+// name does not.
+func TestHasIncludesMatchesDirectivesThatPreprocessingReports(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "users.yaml")
+	for _, source := range []string{
+		fmt.Sprintf("user:\n  - # !include:%s\n", usersPath),
+		fmt.Sprintf("user: # !include:%s\n", usersPath),
+	} {
+		data := []byte(source)
+		require.True(t, HasIncludes(data), source)
+		_, err := PreProcess(data, filepath.Join(dir, "root.yaml"))
+		require.Error(t, err, source)
+	}
+
+	for _, source := range []string{
+		"user: # !include:notes.txt\n",
+		"info:\n  description: |\n    # !include:notes.yaml\n",
+		"info:\n  description: \"# !include:notes.yaml\"\n",
+		"info:\n  description: use # !include:notes.yaml\n",
+		"# !include:notes.txt\n",
+	} {
+		require.False(t, HasIncludes([]byte(source)), source)
+	}
+}
+
 // TestPreProcessLeavesDirectiveTextAfterAKeyAlone keeps the case that is text
 // rather than a directive: a comment after a value is not a marker followed by
 // a directive, and it stays where it is.

@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
 	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
+	"gopkg.in/yaml.v3"
 )
 
 // reImportsPattern matches the line of an include directive. The directive is
@@ -63,8 +65,12 @@ var TemplateBaseDirProvider func() string
 func HasIncludes(data []byte) bool {
 	// the same reader PreProcess expands with, so a directive that is not one to
 	// PreProcess (inside a value, or naming a file that is not a template) is not
-	// one here either
-	return bytes.Contains(data, includeMarker) && len(includeDirectives(data)) > 0
+	// one here either. An inline directive is one PreProcess rejects rather than
+	// expands, so it counts too.
+	if !bytes.Contains(data, includeMarker) {
+		return false
+	}
+	return len(includeDirectives(data)) > 0 || rejectInlineDirectives(data) != nil
 }
 
 // maxExpandedIncludeBytes bounds what one template can pull in through include
@@ -117,153 +123,32 @@ func PreProcess(data []byte, templatePath string) ([]byte, error) {
 // saying so is better than loading a template that silently has a null value
 // where the included content was meant to be.
 func rejectInlineDirectives(data []byte) error {
-	valueLines := blockScalarLines(data)
-	quoted := quotedScalarBytes(data, valueLines)
-	for _, match := range reInlineImportsPattern.FindAllSubmatchIndex(data, -1) {
+	matches := reInlineImportsPattern.FindAllSubmatchIndex(data, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	candidates := make([]directiveCandidate, 0, len(matches))
+	for _, match := range matches {
 		if len(match) < 4 || match[2] < 0 {
 			continue
 		}
-		if match[2] < len(quoted) && quoted[match[2]] {
-			// the text is part of a quoted value, not a directive
+		if _, start, ok := includeDirectiveName(data[match[2]:match[3]]); ok {
+			candidates = append(candidates, directiveCandidate{nameStart: match[2] + start})
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	text := directiveTextInScalars(data, candidates)
+	for index, candidate := range candidates {
+		if text[index] {
+			// the text is part of a scalar value, not a directive
 			continue
 		}
-		if _, ok := includePathFromDirective(data[match[2]:match[3]]); !ok {
-			continue
-		}
-		line := 1 + bytes.Count(data[:match[0]], []byte("\n"))
-		if valueLines[line] {
-			// the text is the value of a block scalar, not a directive
-			continue
-		}
+		line := 1 + bytes.Count(data[:candidate.nameStart], []byte("\n"))
 		return errkit.Newf("include directive on line %d must be on a line of its own, not after a list dash or a mapping key", line)
 	}
 	return nil
-}
-
-// blockScalarLines returns the line numbers whose text is the content of a block
-// scalar value, such as the body of a "description: |" key. A directive written
-// there is part of the value, so it is neither expanded nor rejected.
-func blockScalarLines(data []byte) map[int]bool {
-	lines := make(map[int]bool)
-	blockIndent := 0
-	inBlock := false
-	for index, line := range bytes.Split(data, []byte("\n")) {
-		indent := leadingIndent(line)
-		trimmed := strings.TrimSpace(string(line))
-		if inBlock {
-			if trimmed == "" || indent > blockIndent {
-				lines[index+1] = true
-				continue
-			}
-			inBlock = false
-		}
-		if parent, ok := blockScalarParent(line); ok {
-			inBlock = true
-			blockIndent = parent
-		}
-	}
-	return lines
-}
-
-// leadingIndent is the width of the spaces and tabs that start a line.
-func leadingIndent(line []byte) int {
-	indent := 0
-	for _, b := range line {
-		if b != ' ' && b != '\t' {
-			break
-		}
-		indent++
-	}
-	return indent
-}
-
-// blockScalarParent reports whether the line opens a block scalar and, if it
-// does, the column that owns it: the column of the mapping key, or of the last
-// list dash when the item is the value itself, as in "- |". A line indented
-// deeper than that column is the scalar's content, and a line at the column ends
-// it. The column of the dash itself cannot own a "key: |" value: a sibling key of
-// the same list item is indented to the key's column, not past the dash.
-func blockScalarParent(line []byte) (int, bool) {
-	trimmed := strings.TrimSpace(string(line))
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return 0, false
-	}
-	if index := strings.Index(trimmed, " #"); index >= 0 {
-		trimmed = strings.TrimSpace(trimmed[:index])
-	}
-	if trimmed == "" {
-		return 0, false
-	}
-	// strip the chomping indicator and the indentation indicator, in either order
-	for range 2 {
-		last := trimmed[len(trimmed)-1]
-		if last == '+' || last == '-' || (last >= '0' && last <= '9') {
-			trimmed = trimmed[:len(trimmed)-1]
-			if trimmed == "" {
-				return 0, false
-			}
-			continue
-		}
-		break
-	}
-	if !strings.HasSuffix(trimmed, "|") && !strings.HasSuffix(trimmed, ">") {
-		return 0, false
-	}
-	head := trimmed[:len(trimmed)-1]
-	if !strings.Contains(head, ":") {
-		// "- |" and "- - |": the value is the item itself, and the item's dash
-		// owns it. Text after the dash that is not another dash would be a key.
-		if column, ok := lastListDashColumn(line); ok {
-			return column, true
-		}
-		return 0, false
-	}
-	// "key: |" and "- key: |": the key's column owns the value
-	return firstKeyColumn(line), true
-}
-
-// firstKeyColumn is the column of the first character after any leading spaces
-// and list dashes, which is where the mapping key starts.
-func firstKeyColumn(line []byte) int {
-	column := 0
-	for column < len(line) {
-		switch {
-		case line[column] == ' ' || line[column] == '\t':
-			column++
-		case line[column] == '-' && isListItemDash(line, column):
-			column++
-		default:
-			return column
-		}
-	}
-	return column
-}
-
-// lastListDashColumn is the column of the last list dash that starts the line.
-func lastListDashColumn(line []byte) (int, bool) {
-	last, found := 0, false
-	column := 0
-	for column < len(line) {
-		switch {
-		case line[column] == ' ' || line[column] == '\t':
-			column++
-		case line[column] == '-' && isListItemDash(line, column):
-			last, found = column, true
-			column++
-		default:
-			return last, found
-		}
-	}
-	return last, found
-}
-
-// isListItemDash reports whether the dash at column starts a list item: it is the
-// last character of the line or is followed by a space or a tab.
-func isListItemDash(line []byte, column int) bool {
-	if column+1 >= len(line) {
-		return true
-	}
-	return line[column+1] == ' ' || line[column+1] == '\t'
 }
 
 // includeDirective is one include directive of a template: where its line starts
@@ -274,169 +159,71 @@ type includeDirective struct {
 	path       string
 }
 
-// quotedScalarBytes marks the bytes that are inside a quoted scalar value, single
-// or double quoted, including a quoted value that runs over several lines. A
-// directive written there is part of a string and not a directive: expanding it
-// would rewrite the value, and refusing it would stop a template that only
-// mentions the directive from loading. A quote on a line of a block scalar or in
-// a comment starts no value, so an unmatched quote there does not hide the
-// directives that follow.
-func quotedScalarBytes(data []byte, valueLines map[int]bool) []bool {
-	inside := make([]bool, len(data))
-	var quote byte
-	openIndex := -1
-	line := 1
-	inComment := false
-	flowDepth := 0
-	for index := 0; index < len(data); index++ {
-		char := data[index]
-		if char == '\n' {
-			line++
-			inComment = false
+// directiveCandidate is where a directive's name starts in the template data.
+type directiveCandidate struct {
+	nameStart int
+}
+
+// directiveTextInScalars reports, for each candidate, whether its name is text
+// inside a scalar value rather than a comment. A unique marker is inserted in
+// front of each candidate name in a copy of the data, every YAML document of the
+// copy is decoded into yaml.v3 nodes, and a candidate is text when its marker
+// appears in the value of any scalar node, keys included. The comment fields of
+// the nodes are ignored. When the copy does not parse, every candidate is a
+// directive, as on a template the YAML parser rejects later.
+func directiveTextInScalars(data []byte, candidates []directiveCandidate) []bool {
+	text := make([]bool, len(candidates))
+	if len(candidates) == 0 {
+		return text
+	}
+
+	base := "NucleiIncludeDirectiveMarker"
+	for suffix := 0; bytes.Contains(data, []byte(base)); suffix++ {
+		base = "NucleiIncludeDirectiveMarker" + fmt.Sprintf("%d", suffix)
+	}
+	markerPattern := regexp.MustCompile(regexp.QuoteMeta(base) + `(\d+)Z`)
+	var copyData bytes.Buffer
+	last := 0
+	for index, candidate := range candidates {
+		copyData.Write(data[last:candidate.nameStart])
+		copyData.WriteString(base + strconv.Itoa(index) + "Z")
+		last = candidate.nameStart
+	}
+	copyData.Write(data[last:])
+
+	decoder := yaml.NewDecoder(bytes.NewReader(copyData.Bytes()))
+	var markScalars func(*yaml.Node)
+	markScalars = func(node *yaml.Node) {
+		if node == nil {
+			return
 		}
-		if quote == 0 {
-			if inComment {
-				continue
-			}
-			if char == '#' && startsComment(data, index) {
-				inComment = true
-				continue
-			}
-			switch char {
-			case '[', '{':
-				flowDepth++
-			case ']', '}':
-				if flowDepth > 0 {
-					flowDepth--
+		if node.Kind == yaml.ScalarNode {
+			for _, match := range markerPattern.FindAllStringSubmatchIndex(node.Value, -1) {
+				index, err := strconv.Atoi(node.Value[match[2]:match[3]])
+				if err == nil && index >= 0 && index < len(text) {
+					text[index] = true
 				}
 			}
-			if (char == '\'' || char == '"') && !valueLines[line] && opensQuotedScalar(data, index, flowDepth > 0) {
-				quote = char
-				openIndex = index
-				inside[index] = true
-			}
-			continue
+			return
 		}
-		inside[index] = true
-		if quote == '"' && char == '\\' && index+1 < len(data) {
-			index++
-			inside[index] = true
-			if data[index] == '\n' {
-				line++
-			}
-			continue
-		}
-		if char != quote {
-			continue
-		}
-		if quote == '\'' && index+1 < len(data) && data[index+1] == '\'' {
-			// a doubled quote is an escaped one, and the value continues
-			index++
-			inside[index] = true
-			continue
-		}
-		quote = 0
-		openIndex = -1
-	}
-	if quote != 0 && openIndex >= 0 {
-		// a quote that never closes is text, not the start of a value: a plain
-		// scalar can carry one, and reading the rest of the file as quoted would
-		// leave every directive after it unexpanded without a word
-		for index := openIndex; index < len(data); index++ {
-			inside[index] = false
+		for _, child := range node.Content {
+			markScalars(child)
 		}
 	}
-	return inside
-}
-
-// startsComment reports whether the '#' at index begins a comment: it is at the
-// start of a line or follows a space or a tab.
-func startsComment(data []byte, index int) bool {
-	if index == 0 {
-		return true
-	}
-	switch data[index-1] {
-	case ' ', '\t', '\n', '\r':
-		return true
-	}
-	return false
-}
-
-// opensQuotedScalar reports whether the quote at index starts a value: it follows
-// a mapping key, a list dash, a flow bracket or the start of a line. A quote
-// anywhere else, such as the one in "don't" inside a comment, is text.
-func opensQuotedScalar(data []byte, index int, inFlow bool) bool {
-	previous := index - 1
-	for previous >= 0 && (data[previous] == ' ' || data[previous] == '\t') {
-		previous--
-	}
-	if previous < 0 {
-		return true
-	}
-	if bytes.HasSuffix(data[:previous+1], []byte("!include:")) {
-		// the quotes around an include name belong to the directive, which reads
-		// them itself, and they do not open a value
-		return false
-	}
-	switch data[previous] {
-	case '-':
-		// a dash in the middle of a plain scalar, as in "a - 'b", is text; only
-		// a list dash at the start of the line opens a value
-		return isListDashAt(data, previous)
-	case ':':
-		return true
-	case '\n':
-		// a value written on the line after its key or list dash opens here; a
-		// quote on a continuation line of a plain scalar is text
-		return previousLineOpensValue(data, previous)
-	case '[', '{', ',':
-		// a flow opener, or a separator inside one. A comma or a bracket in a
-		// plain scalar is text, as in "SQLi, ' OR 1=1"
-		return inFlow
-	}
-	return false
-}
-
-// previousLineOpensValue reports whether the line before the newline at newline
-// ends with a mapping key or a list dash, which is where a value can start on
-// the following line.
-func previousLineOpensValue(data []byte, newline int) bool {
-	previous := newline - 1
-	for previous >= 0 && (data[previous] == ' ' || data[previous] == '\t' || data[previous] == '\r') {
-		previous--
-	}
-	if previous < 0 {
-		return true
-	}
-	switch data[previous] {
-	case ':':
-		return true
-	case '-':
-		return isListDashAt(data, previous)
-	}
-	return false
-}
-
-// isListDashAt reports whether the dash at dash starts a list item: it is
-// followed by a space or tab, and only indentation and earlier list dashes come
-// before it on the line.
-func isListDashAt(data []byte, dash int) bool {
-	if dash+1 >= len(data) || (data[dash+1] != ' ' && data[dash+1] != '\t') {
-		return false
-	}
-	lineStart := bytes.LastIndexByte(data[:dash], '\n') + 1
-	for index := lineStart; index < dash; index++ {
-		switch data[index] {
-		case ' ', '\t':
-		case '-':
-			if index+1 >= len(data) || (data[index+1] != ' ' && data[index+1] != '\t') {
-				return false
-			}
-		default:
-			return false
+	for {
+		var node yaml.Node
+		err := decoder.Decode(&node)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return make([]bool, len(candidates))
+		}
+		for _, child := range node.Content {
+			markScalars(child)
 		}
 	}
-	return true
+	return text
 }
 
 // includeDirectives returns the directives of data that name a template file. A
@@ -445,30 +232,42 @@ func isListDashAt(data []byte, dash int) bool {
 // mentions one in a comment still loads.
 func includeDirectives(data []byte) []includeDirective {
 	matches := reImportsPattern.FindAllSubmatchIndex(data, -1)
-	valueLines := blockScalarLines(data)
-	quoted := quotedScalarBytes(data, valueLines)
-	directives := make([]includeDirective, 0, len(matches))
+	if len(matches) == 0 {
+		return nil
+	}
+	type pendingDirective struct {
+		match []int
+		path  string
+	}
+	pendings := make([]pendingDirective, 0, len(matches))
+	candidates := make([]directiveCandidate, 0, len(matches))
 	for _, match := range matches {
 		if len(match) < 6 || match[4] < 0 {
 			continue
 		}
-		if match[4] < len(quoted) && quoted[match[4]] {
-			// the text is part of a quoted value, not a directive
-			continue
-		}
-		if valueLines[1+bytes.Count(data[:match[0]], []byte("\n"))] {
-			// the text is the value of a block scalar, not a directive
-			continue
-		}
-		path, ok := includePathFromDirective(data[match[4]:match[5]])
+		path, start, ok := includeDirectiveName(data[match[4]:match[5]])
 		if !ok {
 			continue
 		}
+		pendings = append(pendings, pendingDirective{match: match, path: path})
+		candidates = append(candidates, directiveCandidate{nameStart: match[4] + start})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	text := directiveTextInScalars(data, candidates)
+	directives := make([]includeDirective, 0, len(pendings))
+	for index, pending := range pendings {
+		if text[index] {
+			// the text is part of a scalar value, not a directive
+			continue
+		}
+		match := pending.match
 		directives = append(directives, includeDirective{
 			start:  match[0],
 			end:    match[1],
 			indent: data[match[2]:match[3]],
-			path:   path,
+			path:   pending.path,
 		})
 	}
 	return directives
@@ -486,15 +285,24 @@ func hasTemplateExtension(name string) bool {
 	return false
 }
 
-// includePathFromDirective returns the file a directive names. The name is
-// everything up to its template extension, so a path with spaces in it stays
-// whole and a comment written after the name is not part of it.
-func includePathFromDirective(rest []byte) (string, bool) {
+// includeDirectiveName returns the file a directive names and where the name
+// starts inside rest. The name is everything up to its template extension, so
+// a path with spaces in it stays whole and a comment written after the name is
+// not part of it.
+func includeDirectiveName(rest []byte) (string, int, bool) {
 	// the space or tab after the colon separates the directive from the name, so
 	// it is not part of the name; the spaces inside a path are. Only ASCII
 	// spaces and tabs are taken off the front: a name that begins with another
 	// kind of space begins with that character.
-	line := strings.TrimLeft(strings.TrimRight(string(rest), " \t\r"), " \t")
+	right := len(rest)
+	for right > 0 && (rest[right-1] == ' ' || rest[right-1] == '\t' || rest[right-1] == '\r') {
+		right--
+	}
+	left := 0
+	for left < right && (rest[left] == ' ' || rest[left] == '\t') {
+		left++
+	}
+	line := string(rest[left:right])
 
 	// a comment written after the name is not part of the name, and neither is
 	// whatever it says: a comment that mentions a template file does not make
@@ -510,12 +318,15 @@ func includePathFromDirective(rest []byte) (string, bool) {
 	if len(line) > 1 {
 		if first, last := line[0], line[len(line)-1]; (first == '"' && last == '"') || (first == '\'' && last == '\'') {
 			if name, ok := templateNameEndingAt(line[1 : len(line)-1]); ok {
-				return name, true
+				return name, left + 1, true
 			}
 		}
 	}
 
-	return templateNameEndingAt(line)
+	if name, ok := templateNameEndingAt(line); ok {
+		return name, left, true
+	}
+	return "", 0, false
 }
 
 // trailingCommentIndex returns the index of a comment written after the name of
