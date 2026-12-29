@@ -1550,29 +1550,28 @@ var writeFileInPlace = func(path string, data []byte, perm fs.FileMode) error {
 // returns the path, so a checkpoint that cannot be written where it lives is not
 // lost.
 func saveResumeCopy(path string, data []byte) (string, error) {
+	// a fixed short pattern, not one built from the checkpoint's own name: a name
+	// near the filesystem's limit has no room for a suffix
+	var file *os.File
 	dir, err := os.UserCacheDir()
 	if err == nil {
 		dir = filepath.Join(dir, "nuclei", "resume")
-		err = os.MkdirAll(dir, 0o700)
+		if err = os.MkdirAll(dir, 0o700); err == nil {
+			file, err = os.CreateTemp(dir, "resume-*.cfg")
+		}
 	}
-	// a fixed short pattern, not one built from the checkpoint's own name: a name
-	// near the filesystem's limit has no room for a suffix
-	pattern := "resume-*.cfg"
 	// A run with no usable cache, such as a container user whose HOME is unset or
 	// read-only, puts the copy in the system temporary directory instead: a
 	// symlinked or bind-mounted checkpoint was written there without any copy
-	// before, so a missing cache must not stop the save.
-	var cacheErr error
+	// before, so a missing cache must not stop the save. A cache directory that
+	// exists but refuses the file is as unusable as one that cannot be created.
 	if err != nil {
-		cacheErr = err
-		dir, pattern = os.TempDir(), "nuclei-resume-*.cfg"
-	}
-	file, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		if cacheErr != nil {
+		cacheErr := err
+		dir = os.TempDir()
+		file, err = os.CreateTemp(dir, "nuclei-resume-*.cfg")
+		if err != nil {
 			return "", fmt.Errorf("%w (and no cache: %v)", err, cacheErr)
 		}
-		return "", err
 	}
 	copyPath := file.Name()
 	// a copy that did not finish is not a copy: it is removed rather than left in

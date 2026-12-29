@@ -718,3 +718,38 @@ func TestSaveResumeConfigSavesASymlinkedCheckpointWithoutACache(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries, "the recovery copy was not removed after the save")
 }
+
+// A cache directory that already exists but refuses new files, as one baked into
+// a read-only image does, is as unusable as one that cannot be created: MkdirAll
+// succeeds on it, so the copy has to fall back when the file cannot be created
+// there.
+func TestSaveResumeConfigSavesASymlinkedCheckpointWithAReadOnlyCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "actual.cfg")
+	require.NoError(t, os.WriteFile(target, []byte(`{"stale":true}`), 0o600))
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink(target, link))
+
+	cacheDir := useTemporaryCache(t)
+	require.NoError(t, os.MkdirAll(cacheDir, 0o700))
+	require.NoError(t, os.Chmod(cacheDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(cacheDir, 0o700) })
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(link))
+
+	written, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Contains(t, string(written), "resumeFrom", "the link's target was not written")
+	entries, err := os.ReadDir(temp)
+	require.NoError(t, err)
+	require.Empty(t, entries, "the recovery copy was not removed after the save")
+}
