@@ -273,9 +273,16 @@ func (c *Configuration) Clone() *Configuration {
 			DisableKeepAlive: c.Connection.DisableKeepAlive,
 			CustomMaxTimeout: c.Connection.CustomMaxTimeout,
 		}
-		if c.Connection.GetCookieJar() != nil {
-			cookiejar := *c.Connection.GetCookieJar()
-			cloneConnection.SetCookieJar(&cookiejar)
+		// The jar is shared, not copied. A copy of a cookie jar is a second jar
+		// over the same entries map with a mutex of its own, so the original and
+		// the clone write that map without excluding each other. Clones are made
+		// per request (see the active jar, @timeout and @tls-sni paths in
+		// pkg/protocols/http), though those callers attach the jar to the clone
+		// after cloning it, so no scan clones a jar-bearing configuration today.
+		// Sharing the jar keeps the next caller that does from getting two
+		// mutexes over one map.
+		if jar := c.Connection.GetCookieJar(); jar != nil {
+			cloneConnection.SetCookieJar(jar)
 		}
 		if c.Connection.jarOverride != nil {
 			cloneConnection.SetIsolatedCookieJar(c.Connection.jarOverride)
