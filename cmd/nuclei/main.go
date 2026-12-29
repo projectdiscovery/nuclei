@@ -332,7 +332,18 @@ func main() {
 		os.Exit(1)
 	}()
 
-	if err := nucleiRunner.RunEnumeration(); err != nil {
+	// A signal handler closes the runner itself, so a flush after the close
+	// reports the sink as closed: that is the interrupt, not a failed output.
+	if err := nucleiRunner.RunEnumeration(); err != nil && !interrupted.Load() {
+		// Close before the process ends. fatalf exits without running deferred
+		// calls, and Close is what drains the cloud upload writer and writes the
+		// output file's last records: a scan that failed on its output must not
+		// also lose the results it did upload. It goes through the same lock and
+		// flag as every other close, so a signal handler that closes the runner
+		// at the same moment cannot close it twice.
+		shutdownMu.Lock()
+		closeRunner()
+		shutdownMu.Unlock()
 		if options.Validate {
 			fatalf("Could not validate templates: %s\n", err)
 		} else {
@@ -348,6 +359,13 @@ func main() {
 	}
 	closeRunner()
 	shutdownMu.Unlock()
+	// A sink that failed to close still left a file behind, but not all of it.
+	// Report it instead of exiting 0 over an output the run did not finish. An
+	// interrupted scan never reaches this: it waits above for the handler, which
+	// ends the process.
+	if err := nucleiRunner.OutputError(); err != nil {
+		fatalf("Could not write output: %s\n", err)
+	}
 	// Returning now exits with status 0, possibly before the handler has written
 	// the resume file, and deleting the file would drop the progress it saved.
 	// The handler ends the process with status 1.

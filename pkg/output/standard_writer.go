@@ -100,6 +100,7 @@ func WithStoreResponse(storeResponse bool, respDir string) WriterOptions {
 func NewWriter(opts ...WriterOptions) (*StandardWriter, error) {
 	s := &StandardWriter{
 		mutex:                 &sync.Mutex{},
+		stdout:                os.Stdout,
 		DisableStdout:         true,
 		AddNewLinesOutputFile: true,
 	}

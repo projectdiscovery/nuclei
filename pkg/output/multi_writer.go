@@ -59,14 +59,51 @@ func (mw *MultiWriter) RequestStatsLog(statusCode, response string) {
 	}
 }
 
+// ResultCount returns the number of results that reached a sink.
+//
+// Every writer is given the same records, so their counts differ only where a
+// writer skipped a record on purpose or failed to persist one. The largest
+// count is the number that was written somewhere; a writer that counts nothing,
+// such as the stats writer, does not lower it. The previous version returned
+// the first positive count, which was the count of whichever writer happened to
+// be first and zero for a stats writer placed before the real one.
 func (mw *MultiWriter) ResultCount() int {
 	count := 0
 	for _, writer := range mw.writers {
-		if count := writer.ResultCount(); count > 0 {
-			return count
+		if writerCount := writer.ResultCount(); writerCount > count {
+			count = writerCount
 		}
 	}
 	return count
+}
+
+// Flush flushes every writer that buffers records. It is what makes the last
+// records of a scan reach the file before the scan reports its result.
+func (mw *MultiWriter) Flush() error {
+	var errs []error
+	for _, writer := range mw.writers {
+		if buffer, ok := writer.(flusher); ok {
+			if err := buffer.Flush(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return multierr.Combine(errs...)
+}
+
+// WriteError returns the first error the writers recorded while persisting a
+// result, so a scan can end with the truth about its output instead of a clean
+// exit over a truncated file.
+func (mw *MultiWriter) WriteError() error {
+	var errs []error
+	for _, writer := range mw.writers {
+		if reporter, ok := writer.(errorReporter); ok {
+			if err := reporter.WriteError(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return multierr.Combine(errs...)
 }
 
 // each runs fn on every writer. A writer that fails does not stop the writers

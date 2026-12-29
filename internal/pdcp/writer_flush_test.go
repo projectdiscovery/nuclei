@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/stretchr/testify/require"
@@ -186,6 +188,97 @@ func TestAutoCommitDoesNotGrowChunkAfterFailedUpload(t *testing.T) {
 	for _, size := range sizes {
 		require.LessOrEqual(t, size, MaxChunkSize, "a chunk must never exceed MaxChunkSize")
 	}
+}
+
+// TestSummaryCountsOnlyAcceptedUploads covers the end of an upload whose last
+// chunk the server refused. The summary used to report every record the writer
+// had read from the pipe, so a refused last chunk still read as a complete
+// upload. Only the records of an accepted chunk count, and a failed final flush
+// is reported as a failure.
+func TestSummaryCountsOnlyAcceptedUploads(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		reqSeen  int
+		accepted int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqSeen++
+		first := reqSeen == 1
+		if first {
+			accepted += bytes.Count(body, []byte("\n"))
+		}
+		mu.Unlock()
+		if first {
+			_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
+			return
+		}
+		// the last chunk is refused; a 4xx is not retried by the client
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(srv.Close)
+
+	logs := &recordingLogWriter{}
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(logs)
+	logger.SetMaxLevel(levels.LevelInfo)
+
+	parsed, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	u := &UploadWriter{
+		creds:     &pdcpauth.PDCPCredentials{APIKey: "k", Server: srv.URL},
+		uploadURL: parsed,
+		client:    newUploadClient(),
+		done:      make(chan struct{}, 1),
+		TeamID:    NoneTeamID,
+		Logger:    logger,
+	}
+	u.scanID = "abcdefghij0123456789"
+	reader, w := io.Pipe()
+	go u.autoCommit(context.Background(), reader)
+
+	// Two 1.5 MB records fill a chunk; the third waits for the next one, which
+	// the server refuses at close.
+	line := strings.Repeat("a", 1500*1024) + "\n"
+	for i := 0; i < 3; i++ {
+		_, err := w.Write([]byte(line))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	<-u.done
+
+	mu.Lock()
+	got := accepted
+	mu.Unlock()
+	require.Equal(t, 2, got, "the first chunk carries two records")
+	require.Equal(t, int32(got), u.counter.Load(),
+		"the counter counts the records the server accepted, not the ones read")
+
+	out := logs.String()
+	require.Contains(t, out, "Failed to upload the last chunk of scan results to cloud")
+	require.Contains(t, out, "2 records were uploaded")
+	require.NotContains(t, out, "Scan results uploaded to cloud, you can view scan results at",
+		"a refused final chunk must not be reported as a complete upload")
+}
+
+// recordingLogWriter keeps the log lines a test logger writes.
+type recordingLogWriter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (w *recordingLogWriter) Write(p []byte, _ levels.Level) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, _ = w.buf.Write(p)
+}
+
+func (w *recordingLogWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
 
 // TestCloseUploadsResultsWrittenBeforeClose runs the real writer: results

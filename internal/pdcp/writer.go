@@ -33,9 +33,22 @@ const (
 	appendEndpoint = "/v1/scans/%s/import"
 	flushTimer     = time.Minute
 	MaxChunkSize   = 4 * unitutils.Mega // 4 MB
-	xidRe          = `^[a-z0-9]{20}$`
-	teamIDHeader   = "X-Team-Id"
-	NoneTeamID     = "none"
+	// maxQueuedRecords bounds the records waiting for an upload. The uploader
+	// reads the results pipe and uploads from one goroutine, so without a queue
+	// the pipe fills while an upload is in flight and every executor writing a
+	// result waits for the network. A full queue waits for the uploader rather
+	// than dropping: the scan slows down, it does not lose results.
+	maxQueuedRecords = 4096
+	// maxQueuedBytes bounds the queued records by size as well. A record can
+	// carry a raw response of about a megabyte, so a count alone would let a
+	// stalled upload hold gigabytes. This bound waits too.
+	maxQueuedBytes = 64 * unitutils.Mega
+	// queueRoomPoll is how often a waiting reader looks at the byte bound
+	// again. The uploader drains the queue, so the wait ends on its progress.
+	queueRoomPoll = 5 * time.Millisecond
+	xidRe         = `^[a-z0-9]{20}$`
+	teamIDHeader  = "X-Team-Id"
+	NoneTeamID    = "none"
 )
 
 var (
@@ -58,8 +71,11 @@ type UploadWriter struct {
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
-	TeamID    string
-	Logger    *gologger.Logger
+	// queuedBytes is the size of the records waiting in the upload queue. It is
+	// approximate under concurrency, which is enough to bound memory.
+	queuedBytes atomic.Int64
+	TeamID      string
+	Logger      *gologger.Logger
 }
 
 // NewUploadWriter creates a new upload writer
@@ -157,7 +173,7 @@ func (u *UploadWriter) SetTeamID(id string) {
 
 func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	reader := bufio.NewReader(r)
-	ch := make(chan string, 4)
+	ch := make(chan string, maxQueuedRecords)
 
 	// continuously read from the reader and send to channel
 	go func() {
@@ -170,9 +186,22 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 			if err != nil {
 				return
 			}
-			u.counter.Add(1)
+			// Both bounds wait for the uploader instead of dropping the
+			// record: a scan that outruns the cloud slows down, which is what
+			// a -cloud-upload user expects, and nothing is lost. A record
+			// larger than the byte bound goes through once the queue is empty,
+			// so one huge record cannot wait forever.
+			for u.queuedBytes.Load() > 0 && u.queuedBytes.Load()+int64(len(data)) > maxQueuedBytes {
+				select {
+				case <-ctx.Done():
+					_, _ = io.Copy(io.Discard, reader)
+					return
+				case <-time.After(queueRoomPoll):
+				}
+			}
 			select {
 			case ch <- data:
+				u.queuedBytes.Add(int64(len(data)))
 			case <-ctx.Done():
 				// the uploader is gone. Keep reading so writers of the
 				// pipe never block on a reader that stopped, and drop
@@ -183,16 +212,32 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		}
 	}()
 
-	// done is signalled once, after the final flush
+	// pending counts the records in buff. A record counts as uploaded when the
+	// server accepts the chunk it went out in, not when the reader queued it.
+	pending := 0
+	// finalFlushFailed says the last chunk was refused, so the summary cannot
+	// claim the scan reached the cloud.
+	finalFlushFailed := false
+
+	// done is signalled once, after the final flush and after the summary line
+	// that says how much of the scan reached the cloud. Close waits on it, so
+	// that line, and any error the final flush logged, is written before the
+	// process is allowed to exit: a scan that ends right after Close would
+	// otherwise cut them off.
 	defer func() {
-		u.done <- struct{}{}
-		close(u.done)
+		// counter counts the records the server accepted; records read after a
+		// cancelled scan stops reading never reach it.
+		uploaded := int64(u.counter.Load())
 		// if no scanid is generated no results were uploaded
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
+		} else if finalFlushFailed {
+			u.Logger.Error().Msgf("Failed to upload the last chunk of scan results to cloud: %v records were uploaded, the rest were not; you can view the uploaded results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		} else {
-			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.getTeamID()))
+			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		}
+		u.done <- struct{}{}
+		close(u.done)
 	}()
 	// temporary buffer to store the results
 	buff := &bytes.Buffer{}
@@ -205,6 +250,8 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 			u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
 			return false
 		}
+		u.counter.Add(int32(pending))
+		pending = 0
 		return true
 	}
 	ticker := time.NewTicker(flushTimer)
@@ -213,16 +260,21 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		select {
 		case <-ctx.Done():
 			// flush before exit
-			flush()
+			if !flush() {
+				finalFlushFailed = true
+			}
 			return
 		case <-ticker.C:
 			// flush the buffer
 			flush()
 		case line, ok := <-ch:
 			if !ok {
-				flush()
+				if !flush() {
+					finalFlushFailed = true
+				}
 				return
 			}
+			u.queuedBytes.Add(-int64(len(line)))
 			if buff.Len() > 0 && buff.Len()+len(line) > MaxChunkSize {
 				// flush existing buffer, the line goes into the next chunk. The
 				// upload client has already retried, so a chunk that still fails
@@ -231,9 +283,11 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				if !flush() {
 					u.Logger.Error().Msgf("Dropping %d bytes of scan results that could not be uploaded", buff.Len())
 					buff.Reset()
+					pending = 0
 				}
 			}
 			buff.WriteString(line)
+			pending++
 		}
 	}
 }
