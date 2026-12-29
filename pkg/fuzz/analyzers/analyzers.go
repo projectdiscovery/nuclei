@@ -56,6 +56,14 @@ var (
 	analyzers map[string]Analyzer
 )
 
+// SameHost reports whether two host names name the same host. A host name is
+// case insensitive, and a name written as an absolute one carries a trailing
+// dot: "example.com." and "EXAMPLE.com" are the same name, so a target that
+// points at either one points at the host the probe named.
+func SameHost(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
+}
+
 // RegisterAnalyzer registers a new analyzer
 func RegisterAnalyzer(name string, analyzer Analyzer) {
 	analyzers[name] = analyzer
