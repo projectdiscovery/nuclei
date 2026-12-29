@@ -12,6 +12,47 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 )
 
+func TestJavascriptTemplateReferencesUnescapeBracketStrings(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		want   []string
+	}{
+		{
+			name:   "unicode escape double quotes",
+			source: `template["oa\u0073t"]`,
+			want:   []string{"oast"},
+		},
+		{
+			name:   "unicode escape single quotes",
+			source: `template['oa\u0073t']`,
+			want:   []string{"oast"},
+		},
+		{
+			name:   "unicode code point escape",
+			source: `template["oa\u{73}t"]`,
+			want:   []string{"oast"},
+		},
+		{
+			name:   "hex escape",
+			source: `template["oa\x73t"]`,
+			want:   []string{"oast"},
+		},
+		{
+			name:   "escaped backslash is literal",
+			source: `template["oa\\u0073t"]`,
+			want:   []string{`oa\u0073t`},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, javascriptTemplateReferences(test.source))
+			require.False(t, javascriptTemplateUsedOtherwise(test.source))
+		})
+	}
+}
+
 func TestGeneratorPayloadInteractshMarkerRendersBeforeArgs(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.InteractionsCoolDownPeriod = 0

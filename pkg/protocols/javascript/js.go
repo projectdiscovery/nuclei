@@ -8,6 +8,7 @@ import (
 	"net"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1104,6 +1105,83 @@ func javascriptWithoutCommentLines(source string) string {
 	return strings.Join(lines, "\n")
 }
 
+// javascriptStringValue unescapes a JavaScript string literal body captured
+// from a bracket property, such as template["oa\u0073t"].
+func javascriptStringValue(raw string) string {
+	if !strings.Contains(raw, `\`) {
+		return raw
+	}
+	var value strings.Builder
+	for i := 0; i < len(raw); i++ {
+		char := raw[i]
+		if char != '\\' || i+1 >= len(raw) {
+			value.WriteByte(char)
+			continue
+		}
+		i++
+		switch raw[i] {
+		case 'n':
+			value.WriteByte('\n')
+		case 'r':
+			value.WriteByte('\r')
+		case 't':
+			value.WriteByte('\t')
+		case 'b':
+			value.WriteByte('\b')
+		case 'f':
+			value.WriteByte('\f')
+		case 'v':
+			value.WriteByte('\v')
+		case '0':
+			value.WriteByte(0)
+		case '\n':
+		case '\r':
+			if i+1 < len(raw) && raw[i+1] == '\n' {
+				i++
+			}
+		case 'x':
+			if i+2 < len(raw) {
+				if code, err := strconv.ParseUint(raw[i+1:i+3], 16, 8); err == nil {
+					value.WriteByte(byte(code))
+					i += 2
+					continue
+				}
+			}
+			value.WriteByte('x')
+		case 'u':
+			if i+1 < len(raw) && raw[i+1] == '{' {
+				if end := strings.IndexByte(raw[i+2:], '}'); end >= 0 {
+					if code, err := strconv.ParseUint(raw[i+2:i+2+end], 16, 32); err == nil && code <= 0x10FFFF {
+						value.WriteRune(rune(code))
+						i += end + 2
+						continue
+					}
+				}
+				value.WriteByte('u')
+				continue
+			}
+			if i+4 < len(raw) {
+				if code, err := strconv.ParseUint(raw[i+1:i+5], 16, 16); err == nil {
+					character := rune(code)
+					if character >= 0xD800 && character <= 0xDBFF && i+10 < len(raw) && raw[i+5] == '\\' && raw[i+6] == 'u' {
+						if low, err := strconv.ParseUint(raw[i+7:i+11], 16, 16); err == nil && low >= 0xDC00 && low <= 0xDFFF {
+							character = 0x10000 + (character-0xD800)<<10 + (rune(low) - 0xDC00)
+							i += 6
+						}
+					}
+					value.WriteRune(character)
+					i += 4
+					continue
+				}
+			}
+			value.WriteByte('u')
+		default:
+			value.WriteByte(raw[i])
+		}
+	}
+	return value.String()
+}
+
 // javascriptTemplateUsedOtherwise reports whether the sources use the template
 // object in any way other than template.name or template['name'], such as
 // passing it to a function or destructuring it.
@@ -1139,6 +1217,7 @@ func javascriptTemplateReferences(sources ...string) []string {
 			if name == "" {
 				name = match[2]
 			}
+			name = javascriptStringValue(name)
 			if _, ok := seen[name]; !ok {
 				seen[name] = struct{}{}
 				names = append(names, name)
