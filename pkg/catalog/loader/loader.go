@@ -806,6 +806,18 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 			}
 		}
 
+		// A scan keeps a template out when the flag its capability needs is not
+		// set, so validation says so too: a CI gate that validates and then
+		// scans would otherwise pass a template the scan never runs. It warns
+		// rather than fails, as the unsigned code and javascript cases do: a
+		// flag the caller did not pass is not a defect in the template.
+		if !template.HasWorkflows() {
+			caps := templates.CapabilitiesFromOptions(store.config.ExecutorOptions.Options)
+			for _, capability := range template.MissingLoadCapabilities(caps) {
+				store.logger.Warning().Msgf("Template %s (%s) would be skipped by the scan: %s\n", templatePath, template.ID, capability.MissingFlagMessage(templatePath))
+			}
+		}
+
 		// A workflow is validated through the templates it names, whichever
 		// flag handed it over: a workflow step runs the same way whether the
 		// file came from -w or from a directory given to -t.
