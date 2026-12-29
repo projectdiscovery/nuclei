@@ -182,11 +182,6 @@ var keylessHeaders = map[string]struct{}{
 // list above. Header keys are compared case-insensitively because a builder
 // can store a non-canonical key.
 func carriesIdentity(req *http.Request) bool {
-	// A Host header that names another host than the URL does changes which
-	// site answers, so it is not keyless: vhost scanning sends one on purpose.
-	if host, ok := req.Header["Host"]; ok && len(host) > 0 && req.URL != nil && !strings.EqualFold(host[0], req.URL.Host) {
-		return true
-	}
 	for key, values := range req.Header {
 		if len(values) == 0 {
 			continue
