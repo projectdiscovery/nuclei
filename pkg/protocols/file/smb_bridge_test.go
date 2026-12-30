@@ -114,3 +114,46 @@ func TestSMBPortOverride(t *testing.T) {
 	require.Equal(t, 445, req.smbPort(&SMBTarget{}))
 	require.Equal(t, 139, req.smbPort(&SMBTarget{Port: 139}))
 }
+
+func TestReadTargetKeepsURLPortAndCreds(t *testing.T) {
+	req := &Request{SMBUser: "template-user", SMBPassword: "template-pass"}
+	input := `smb://CORP;auditor@fs01:1445/backup/a.txt`
+	root, err := ParseSMBTarget(input)
+	require.NoError(t, err)
+	// The password is set on a plain struct, as a URL without one cannot carry it.
+	root.Password = "root-pass"
+
+	var paths []string
+	require.NoError(t, req.getInputPaths(context.Background(), input, func(path string) error {
+		paths = append(paths, path)
+		return nil
+	}))
+	require.Equal(t, []string{`\\fs01\backup\a.txt`}, paths)
+
+	target, err := ParseSMBTarget(paths[0])
+	require.NoError(t, err)
+	inheritSMBConnection(target, root)
+	require.Equal(t, 1445, req.smbPort(target))
+	creds := req.resolveSMBCreds(target)
+	require.Equal(t, "auditor", creds.User)
+	require.Equal(t, "root-pass", creds.Password)
+	require.Equal(t, "CORP", creds.Domain)
+
+	// A path on another host keeps its own settings.
+	other, err := ParseSMBTarget(`\\fs02\backup\a.txt`)
+	require.NoError(t, err)
+	inheritSMBConnection(other, root)
+	require.Equal(t, 445, req.smbPort(other))
+	require.Equal(t, "template-user", req.resolveSMBCreds(other).User)
+
+	// A UNC root names no port or credentials, so the template ones apply.
+	uncRoot, err := ParseSMBTarget(`\\fs01\backup\`)
+	require.NoError(t, err)
+	plain, err := ParseSMBTarget(`\\fs01\backup\a.txt`)
+	require.NoError(t, err)
+	inheritSMBConnection(plain, uncRoot)
+	require.Equal(t, 445, req.smbPort(plain))
+	require.Equal(t, "template-user", req.resolveSMBCreds(plain).User)
+	inheritSMBConnection(plain, nil)
+	require.Equal(t, 445, req.smbPort(plain))
+}

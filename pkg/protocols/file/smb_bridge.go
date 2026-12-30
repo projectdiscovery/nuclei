@@ -119,10 +119,35 @@ func (request *Request) enumerateSMBInputs(ctx context.Context, input string, ca
 }
 
 func (request *Request) readSMBFile(ctx context.Context, displayPath string) (string, error) {
+	return request.readSMBFileFrom(ctx, displayPath, nil)
+}
+
+// inheritSMBConnection copies the port and credentials of the scanned root
+// target onto a file target parsed from its display path, which never holds them.
+func inheritSMBConnection(target, root *SMBTarget) {
+	if root == nil || !strings.EqualFold(target.Host, root.Host) || !strings.EqualFold(target.Share, root.Share) {
+		return
+	}
+	target.Port = root.Port
+	if target.User == "" {
+		target.User = root.User
+	}
+	if target.Password == "" {
+		target.Password = root.Password
+	}
+	if target.Domain == "" {
+		target.Domain = root.Domain
+	}
+}
+
+// readSMBFileFrom reads a file path that enumeration of root produced, using
+// the port and credentials of root (such as smb://user:pass@host:1445/share/).
+func (request *Request) readSMBFileFrom(ctx context.Context, displayPath string, root *SMBTarget) (string, error) {
 	target, err := ParseSMBTarget(displayPath)
 	if err != nil {
 		return "", err
 	}
+	inheritSMBConnection(target, root)
 	if target.Path == "." || isDirectorySMBTarget(displayPath) {
 		return "", fmt.Errorf("smb path is a directory, not a file: %s", displayPath)
 	}
