@@ -1,6 +1,9 @@
 package loader
 
 import (
+	"bytes"
+	"errors"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -567,5 +570,39 @@ http:
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("expected disabled template cache to fetch remote bytes again, got %d request(s)", got)
+	}
+}
+
+func TestReadTemplateFromURIRejectsNonSuccessStatusAndOversizedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/missing.yaml":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("not found"))
+		case "/huge.yaml":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(bytes.Repeat([]byte("a"), int(boundedread.MaxSpecFileSize)+1))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("id: ok\n"))
+		}
+	}))
+	defer srv.Close()
+
+	baseStore, _ := newWorkflowValidateStore(t, "display-status-base", nil)
+	options := baseStore.config.ExecutorOptions.Options.Copy()
+	options.RemoteTemplateDomainList = []string{serverHost(t, srv.URL)}
+	cfg := NewConfig(options, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+	cfg.StoreId = "display-status-store"
+	store, err := New(cfg)
+	if err != nil {
+		t.Fatalf("unexpected New error: %v", err)
+	}
+
+	if _, err := store.ReadTemplateFromURI(srv.URL+"/missing.yaml", true); err == nil {
+		t.Fatalf("expected HTTP 404 response to return an error")
+	}
+	if _, err := store.ReadTemplateFromURI(srv.URL+"/huge.yaml", true); err == nil || !errors.Is(err, boundedread.ErrTooLarge) {
+		t.Fatalf("expected oversized response to fail with boundedread.ErrTooLarge, got %v", err)
 	}
 }
