@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -343,7 +344,29 @@ func fetchTemplateArchive(ref string) (*bytes.Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve nuclei-templates %q archive: %w", ref, err)
 	}
-	if archiveURL.Scheme != "https" {
+	// the archive is public, so it is downloaded without the token the github
+	// client sends to every host
+	httpClient := &http.Client{
+		Timeout:       updateutils.DownloadUpdateTimeout,
+		CheckRedirect: checkTemplateArchiveRedirect,
+	}
+	return downloadTemplateArchive(ctx, ref, archiveURL, httpClient)
+}
+
+var maxTemplateArchiveSize int64 = 512 << 20 // 512 MiB
+
+func checkTemplateArchiveRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing non-https archive redirect to %q", req.URL.Scheme)
+	}
+	return nil
+}
+
+func downloadTemplateArchive(ctx context.Context, ref string, archiveURL *url.URL, httpClient *http.Client) (*bytes.Reader, error) {
+	if archiveURL == nil || !strings.EqualFold(archiveURL.Scheme, "https") {
 		return nil, fmt.Errorf("resolve nuclei-templates %q archive: unexpected archive url %q", ref, archiveURL)
 	}
 
@@ -352,9 +375,6 @@ func fetchTemplateArchive(ref string) (*bytes.Reader, error) {
 		return nil, fmt.Errorf("create nuclei-templates %q archive request: %w", ref, err)
 	}
 
-	// the archive is public, so it is downloaded without the token the github
-	// client sends to every host
-	httpClient := &http.Client{Timeout: updateutils.DownloadUpdateTimeout}
 	response, err := httpClient.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("download nuclei-templates %q: %w", ref, err)
@@ -366,9 +386,12 @@ func fetchTemplateArchive(ref string) (*bytes.Reader, error) {
 		return nil, fmt.Errorf("download nuclei-templates %q: unexpected HTTP status %s", ref, response.Status)
 	}
 
-	contents, err := io.ReadAll(response.Body)
+	contents, err := io.ReadAll(io.LimitReader(response.Body, maxTemplateArchiveSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read nuclei-templates %q archive: %w", ref, err)
+	}
+	if int64(len(contents)) > maxTemplateArchiveSize {
+		return nil, fmt.Errorf("download nuclei-templates %q: archive exceeded maximum size of %d bytes", ref, maxTemplateArchiveSize)
 	}
 
 	return bytes.NewReader(contents), nil
