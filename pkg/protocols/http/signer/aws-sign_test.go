@@ -240,3 +240,20 @@ func TestNewSignerUsesAmbientAWSCredentialsWhenStaticCredentialsAreAbsent(t *tes
 	require.NoError(t, err)
 	require.NotNil(t, got)
 }
+
+func TestNewSignerPrefersCompleteStaticAWSCredentials(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-test-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-test-secret-key")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	got, err := NewSigner(&AWSOptions{
+		AwsID:          "static-test-access-key",
+		AwsSecretToken: "static-test-secret-key",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	awsSigner, ok := got.(*AWSSigner)
+	require.True(t, ok)
+	require.Equal(t, "static-test-access-key", awsSigner.creds.AccessKeyID)
+}
