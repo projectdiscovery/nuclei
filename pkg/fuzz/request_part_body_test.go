@@ -3,6 +3,7 @@ package fuzz
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,7 +13,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -53,9 +53,9 @@ func fuzzRequestPart(t *testing.T, limit int) {
 	}))
 
 	const target = "http://127.0.0.1/items/7?q=1"
-	req, err := retryablehttp.NewRequest("POST", target, nil)
+	// Built as RequestResponse.BuildRequest does, for requests read from the input.
+	req, err := retryablehttp.NewRequest("POST", target, strings.NewReader(body))
 	require.NoError(t, err)
-	httpbody.SetString(req, body)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Cookie", "a=b")
 	req.Header.Set("X-Token", "t")
