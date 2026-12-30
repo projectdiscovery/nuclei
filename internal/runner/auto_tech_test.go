@@ -226,6 +226,34 @@ func TestVersionSkipsCountsOriginScopedOncePerOriginAndIP(t *testing.T) {
 	require.Equal(t, 6, requests)
 }
 
+func TestVersionSkipsKeepsCountWithUnskippedOriginScopedTemplate(t *testing.T) {
+	originTemplate := func(id, path string, requests int, constraint string) *templates.Template {
+		return &templates.Template{
+			ID: id, Path: path, TotalRequests: requests,
+			RequestsHTTP: []*httpprotocol.Request{{Path: []string{"{{RootURL}}/health"}}},
+			Info: model.Info{
+				Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{constraint}},
+			},
+		}
+	}
+	skipped := originTemplate("tomcat-origin", "/templates/http/cves/tomcat-origin.yaml", 2, "< 9.0.31")
+	allowed := originTemplate("tomcat-origin-allowed", "/templates/http/cves/tomcat-origin-allowed.yaml", 5, ">= 9.0.0")
+	require.True(t, skipped.IsOriginScoped())
+	require.True(t, allowed.IsOriginScoped())
+
+	profiles := targetprofile.NewRegistry("/templates")
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example/app"), []string{"tomcat"}, map[string][]string{"tomcat": {"10.1.0"}}))
+	require.NoError(t, profiles.BindTech(metaInput("https://b.example/"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.30"}}))
+	profiles.Prepare([]*templates.Template{skipped, allowed})
+
+	source := provider.NewSimpleInputProvider()
+	source.Inputs = []*contextargs.MetaInput{metaInput("https://a.example/app"), metaInput("https://b.example/")}
+	r := &Runner{inputProvider: source}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{skipped, allowed})
+	require.Equal(t, 1, runs, "the allowed origin template adds no skip")
+	require.Equal(t, 2, requests)
+}
+
 func TestDetectedTechKeepsAnAmbiguousVersionUnknown(t *testing.T) {
 	cve := &templates.Template{ID: "php-cve", Path: "/templates/http/cves/php-cve.yaml", Info: model.Info{
 		Metadata: map[string]any{"product": "php", "affected-versions": []any{">= 8.2.0, < 8.2.5"}},

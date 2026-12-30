@@ -113,22 +113,10 @@ func (r *Runner) versionSkips(profiles *targetprofile.Registry, tpls []*template
 			regular = append(regular, template)
 		}
 	}
-	type originTarget struct {
-		input     contextargs.MetaInput
-		selection *targetprofile.Selection
-	}
 	targets := make(map[*targetprofile.Selection]int)
-	var originTargets []originTarget
 	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
-		selection, _ := profiles.For(input).(*targetprofile.Selection)
-		if selection != nil {
+		if selection, ok := profiles.For(input).(*targetprofile.Selection); ok {
 			targets[selection]++
-		}
-		if len(originScoped) > 0 {
-			originTargets = append(originTargets, originTarget{
-				input:     contextargs.MetaInput{Input: input.Input, CustomIP: input.CustomIP},
-				selection: selection,
-			})
 		}
 		return true
 	})
@@ -140,7 +128,32 @@ func (r *Runner) versionSkips(profiles *targetprofile.Registry, tpls []*template
 			}
 		}
 	}
+	var skippedOrigin []*templates.Template
 	for _, template := range originScoped {
+		for selection := range targets {
+			if selection.SkipsForVersion(template.Path) {
+				skippedOrigin = append(skippedOrigin, template)
+				break
+			}
+		}
+	}
+	if len(skippedOrigin) == 0 {
+		return runs, requests
+	}
+	type originTarget struct {
+		input     contextargs.MetaInput
+		selection *targetprofile.Selection
+	}
+	var originTargets []originTarget
+	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
+		selection, _ := profiles.For(input).(*targetprofile.Selection)
+		originTargets = append(originTargets, originTarget{
+			input:     contextargs.MetaInput{Input: input.Input, CustomIP: input.CustomIP},
+			selection: selection,
+		})
+		return true
+	})
+	for _, template := range skippedOrigin {
 		type originState struct {
 			runs    bool
 			skipped bool
