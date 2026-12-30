@@ -410,3 +410,52 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
 	}
 }
+
+// sink is an output file whose writes or close can fail.
+type sink struct{ writeErr, closeErr error }
+
+func (s *sink) Write(p []byte) (int, error) {
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
+	return len(p), nil
+}
+
+func (s *sink) Close() error { return s.closeErr }
+
+// A result that never reached the output file must stay visible after the
+// scan, so that the run does not exit 0 over a truncated file.
+func TestStandardWriterOutputError(t *testing.T) {
+	event := func() *ResultEvent { return &ResultEvent{TemplateID: "id", MatcherStatus: true} }
+	diskFull := errors.New("no space left on device")
+
+	t.Run("failed write is kept", func(t *testing.T) {
+		file := &sink{writeErr: diskFull}
+		w, err := NewWriter(WithWriter(file), WithJson(true, false))
+		require.NoError(t, err)
+		require.ErrorIs(t, w.Write(event()), diskFull)
+
+		// later successful writes and the close do not clear it
+		file.writeErr = nil
+		require.NoError(t, w.Write(event()))
+		w.Close()
+		require.ErrorIs(t, w.OutputError(), diskFull)
+	})
+
+	t.Run("failed close is kept", func(t *testing.T) {
+		w, err := NewWriter(WithWriter(&sink{closeErr: diskFull}), WithJson(true, false))
+		require.NoError(t, err)
+		require.NoError(t, w.Write(event()))
+		require.NoError(t, w.OutputError())
+		w.Close()
+		require.ErrorIs(t, w.OutputError(), diskFull)
+	})
+
+	t.Run("no failure", func(t *testing.T) {
+		w, err := NewWriter(WithWriter(&sink{}), WithJson(true, false))
+		require.NoError(t, err)
+		require.NoError(t, w.Write(event()))
+		w.Close()
+		require.NoError(t, w.OutputError())
+	})
+}

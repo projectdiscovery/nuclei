@@ -96,7 +96,9 @@ var (
 
 // Runner is a client for running the enumeration process.
 type Runner struct {
-	output             output.Writer
+	output output.Writer
+	// standardWriter is the writer behind -o, kept for OutputError.
+	standardWriter     *output.StandardWriter
 	interactsh         interactsh.IClient
 	options            *types.Options
 	projectFile        *projectfile.ProjectFile
@@ -374,6 +376,7 @@ func New(options *types.Options) (*Runner, error) {
 		runner.honeypotDetector = hpDetector
 	}
 
+	runner.standardWriter = outputWriter
 	// setup a proxy writer to automatically upload results to PDCP
 	runner.output = runner.setupPDCPUpload(outputWriter)
 	if options.HTTPStats {
@@ -555,6 +558,15 @@ func (r *Runner) setInputWithExclusions(executionId, value string) {
 	if r.inputProvider != nil {
 		_ = r.inputProvider.SetWithExclusions(executionId, value)
 	}
+}
+
+// OutputError returns the first error from writing or closing the output file.
+// Call it after Close.
+func (r *Runner) OutputError() error {
+	if r.standardWriter == nil {
+		return nil
+	}
+	return r.standardWriter.OutputError()
 }
 
 // Close releases all the resources and cleans up

@@ -354,6 +354,11 @@ func main() {
 	if interrupted.Load() {
 		select {}
 	}
+	// Checked after Close so that the upload and exporters have been flushed.
+	// A scan whose results are not all in the output file must not exit 0.
+	if err := nucleiRunner.OutputError(); err != nil {
+		fatalf("Could not write all results to the output file: %s\n", err)
+	}
 	// on successful execution remove the resume file in case it exists
 	if fileutil.FileExists(resumeFileName) {
 		_ = os.Remove(resumeFileName)
