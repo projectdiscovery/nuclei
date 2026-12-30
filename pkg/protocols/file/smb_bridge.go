@@ -3,6 +3,7 @@ package file
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/smbsession"
@@ -92,9 +93,7 @@ func (request *Request) enumerateSMBInputs(ctx context.Context, input string, ca
 			if e.IsDir {
 				continue
 			}
-			child := *target
-			child.Path = e.Name
-			if err := callInputPath(ctx, callback, child.Display()); err != nil {
+			if err := callInputPath(ctx, callback, smbListedChildDisplay(target, e.Name)); err != nil {
 				return err
 			}
 		}
@@ -140,6 +139,17 @@ func (request *Request) readSMBFile(ctx context.Context, displayPath string) (st
 		maxBytes = smbsession.DefaultMaxReadBytes
 	}
 	return sess.ReadFile(target.Share, target.Path, maxBytes)
+}
+
+// smbListedChildDisplay builds the display path of an entry that ListDir
+// returned by its base name, keeping the listed directory in the path.
+func smbListedChildDisplay(dir *SMBTarget, name string) string {
+	child := *dir
+	child.Path = name
+	if dir.Path != "" && dir.Path != "." {
+		child.Path = path.Join(dir.Path, name)
+	}
+	return child.Display()
 }
 
 // isDirectorySMBTarget reports whether the path refers to a share root / dir listing.

@@ -231,6 +231,10 @@ func (request *Request) validateSMBPath(basePath, displayPath string) bool {
 		gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", displayPath, displayPath)
 		return false
 	}
+	if rule, denied := request.isInSMBDenyList(displayPath); denied {
+		gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", displayPath, rule)
+		return false
+	}
 	itemPath := displayPath
 	if p, ok := smbValidationPath(displayPath); ok {
 		itemPath = p
@@ -247,6 +251,32 @@ func (request *Request) validateSMBPath(basePath, displayPath string) bool {
 		return true
 	}
 	return request.validatePath(basePath, itemPath, true)
+}
+
+// isInSMBDenyList matches denylist entries written as SMB paths (\\host\share\p,
+// //host/share/p or smb://host/share/p) against an SMB display path, as the
+// exact file or as a parent directory on the same host and share.
+func (request *Request) isInSMBDenyList(displayPath string) (string, bool) {
+	target, err := ParseSMBTarget(displayPath)
+	if err != nil {
+		return "", false
+	}
+	for rule := range request.denyList {
+		if !IsSMBPath(rule) {
+			continue
+		}
+		ruleTarget, err := ParseSMBTarget(rule)
+		if err != nil {
+			continue
+		}
+		if !strings.EqualFold(ruleTarget.Host, target.Host) || !strings.EqualFold(ruleTarget.Share, target.Share) {
+			continue
+		}
+		if ruleTarget.Path == "." || ruleTarget.Path == target.Path || strings.HasPrefix(target.Path, ruleTarget.Path+"/") {
+			return rule, true
+		}
+	}
+	return "", false
 }
 
 func smbValidationBasePath(target string) string {

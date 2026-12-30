@@ -265,6 +265,26 @@ func TestGetInputPathsSMBValidatesPath(t *testing.T) {
 		require.Equal(t, []string{`\\fs01\share\other.txt`}, collect(t, req, "//fs01/share/other.txt"))
 	})
 
+	t.Run("SMB-form file and directory denylist entries are enforced", func(t *testing.T) {
+		for _, rule := range []string{
+			`\\fs01\share\private`, `//fs01/share/private`, `smb://fs01/share/private`, `//fs01/share/private/`,
+			`//fs01/share/private/secret.txt`, `smb://fs01/share/private/secret.txt`, `\\FS01\share\private\secret.txt`,
+		} {
+			req := compile([]string{"all"}, []string{rule}, false)
+			require.Empty(t, collect(t, req, `\\fs01\share\private\secret.txt`), rule)
+			require.Empty(t, collect(t, req, "smb://fs01/share/private/secret.txt"), rule)
+			require.Equal(t, []string{`\\fs01\share\privateer\a.txt`}, collect(t, req, "//fs01/share/privateer/a.txt"), rule)
+			require.Equal(t, []string{`\\fs02\share\private\secret.txt`}, collect(t, req, "//fs02/share/private/secret.txt"), rule)
+			require.Equal(t, []string{`\\fs01\other\private\secret.txt`}, collect(t, req, "//fs01/other/private/secret.txt"), rule)
+		}
+	})
+
+	t.Run("smb URL targets are validated", func(t *testing.T) {
+		require.Empty(t, collect(t, compile([]string{".txt"}, nil, false), "smb://fs01/share/a.log"))
+		require.Empty(t, collect(t, compile([]string{"all"}, nil, false), "smb://fs01/share/a.png"))
+		require.Equal(t, []string{`\\fs01\share\a.txt`}, collect(t, compile([]string{".txt"}, nil, false), "smb://fs01/share/a.txt"))
+	})
+
 	t.Run("mime-type allowlist does not drop SMB files while still enforcing path denylist", func(t *testing.T) {
 		req := compile([]string{"image/png"}, []string{"private", "blocked.png"}, true)
 		require.Equal(t, []string{`\\fs01\share\logo.png`}, collect(t, req, "//fs01/share/logo.png"))
@@ -290,6 +310,16 @@ func TestGetInputPathsSMBValidatesPath(t *testing.T) {
 		got := collect(t, req, remoteTarget)
 		require.Len(t, got, 1)
 	})
+}
+
+func TestSMBListedChildDisplayKeepsDirectory(t *testing.T) {
+	dir, err := ParseSMBTarget("//fs01/share/docs/sub/")
+	require.NoError(t, err)
+	require.Equal(t, `\\fs01\share\docs\sub\a.txt`, smbListedChildDisplay(dir, "a.txt"))
+
+	root, err := ParseSMBTarget("//fs01/share/")
+	require.NoError(t, err)
+	require.Equal(t, `\\fs01\share\a.txt`, smbListedChildDisplay(root, "a.txt"))
 }
 
 func TestExecuteWithResultsSMBRespectsFiltersWithoutDialing(t *testing.T) {
