@@ -28,7 +28,7 @@ func (rule *Rule) checkRuleApplicableOnComponent(component component.Component) 
 	}
 	foundAny := false
 	_ = component.Iterate(func(key string, value interface{}) error {
-		if rule.matchComponentKeyOrValue(component, key, types.ToString(value)) {
+		if rule.matchComponentKeyOrValue(component, key, componentValueString(component, value)) {
 			foundAny = true
 			return io.EOF
 		}
@@ -79,7 +79,7 @@ func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrK
 func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadStr, originalPayload string, ruleComponent component.Component) error {
 	var fuzzedKeys []string
 	finalErr := ruleComponent.Iterate(func(key string, value interface{}) error {
-		valueStr := types.ToString(value)
+		valueStr := componentValueString(ruleComponent, value)
 		if !rule.matchComponentKeyOrValue(ruleComponent, key, valueStr) {
 			// ignore non-matching keys
 			return nil
@@ -187,7 +187,7 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 
 			// after building change back to original value to avoid repeating it in further requests
 			if origKey != "" {
-				err = ruleComponent.SetValue(origKey, restoreComponentValue(ruleComponent, origValue, types.ToString(origValue))) // change back to previous value for temp
+				err = ruleComponent.SetValue(origKey, restoreComponentValue(ruleComponent, origValue, componentValueString(ruleComponent, origValue))) // change back to previous value for temp
 				if err != nil {
 					return err
 				}
@@ -289,20 +289,47 @@ func escapePayload(ruleComponent component.Component, key, value string) string 
 	return value
 }
 
+// xmlTextNodeValue extracts the leaf text string from a MapSeq repeated-element
+// or mixed-content #text slice without exposing #seq map metadata.
+func xmlTextNodeValue(value interface{}) (string, bool) {
+	list, ok := value.([]interface{})
+	if !ok || len(list) == 0 {
+		return "", false
+	}
+	last, ok := list[len(list)-1].(map[string]interface{})
+	if !ok {
+		return "", false
+	}
+	text, ok := last["#text"]
+	if !ok {
+		return "", false
+	}
+	if nested, ok := xmlTextNodeValue(text); ok {
+		return nested, true
+	}
+	return types.ToString(text), true
+}
+
+func componentValueString(ruleComponent component.Component, value interface{}) string {
+	if _, ok := ruleComponent.(component.ValueEscaper); ok {
+		if text, ok := xmlTextNodeValue(value); ok {
+			return text
+		}
+	}
+	return types.ToString(value)
+}
+
 // restoreComponentValue returns the value to set to restore a component value.
-// Components that escape decoded values keep repeated elements as a slice whose
-// last element is the one SetValue changes, so restore that element instead of
-// the string form of the whole slice.
+// Components that escape decoded values keep repeated elements and mixed-content
+// text nodes as slices whose last text leaf is the one SetValue changes, so
+// restore that text leaf instead of the string form of the whole slice.
 func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
 	if _, ok := ruleComponent.(component.ValueEscaper); ok {
+		if text, ok := xmlTextNodeValue(value); ok {
+			return text
+		}
 		if list, ok := value.([]interface{}); ok && len(list) > 0 {
-			last := list[len(list)-1]
-			if m, ok := last.(map[string]interface{}); ok {
-				if text, ok := m["#text"]; ok {
-					return types.ToString(text)
-				}
-			}
-			return types.ToString(last)
+			return types.ToString(list[len(list)-1])
 		}
 	}
 	return fallback

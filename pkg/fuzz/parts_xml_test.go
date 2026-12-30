@@ -251,3 +251,87 @@ func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) 
 	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a~#text", Value: "a & b"}, bodyComponent))
 	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
 }
+
+func TestExecuteXMLBodyMixedContentKeepsStringValue(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a><b>x</b>after</a></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rule := &Rule{
+		Part:        component.RequestBodyComponent,
+		Type:        "postfix",
+		Mode:        "single",
+		Keys:        []string{"r~a~#text"},
+		ValuesRegex: []string{"^after$"},
+		Fuzz:        SliceOrMapSlice{Value: []string{"P"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	require.NoError(t, rule.executePartComponentOnValues(input, "P", "P", bodyComponent))
+	require.Equal(t, []string{`<r><a><b>x</b>afterP</a></r>`}, got)
+}
+
+func TestExecuteXMLBodyRestoresRepeatedMixedContentElement(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a><b>x</b>one</a><a><b>y</b>two</a><c>1</c></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"r~a", "r~c~#text"},
+		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
+		Body: bodyComponent,
+		keys: []string{"r~a", "r~c~#text"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		`<r><a><b>x</b>one</a><a><b>y</b>'</a><c>1</c></r>`,
+		`<r><a><b>x</b>one</a><a><b>y</b>two</a><c>'</c></r>`,
+	}, got)
+}
