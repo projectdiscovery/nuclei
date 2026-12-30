@@ -54,7 +54,7 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 				Part:         component.RequestBodyComponent,
 				Type:         item.ruleType,
 				Mode:         "single",
-				Keys:         []string{"r~a"},
+				Keys:         []string{"r~a~#text"},
 				ReplaceRegex: item.replaceRegex,
 				Fuzz:         SliceOrMapSlice{Value: []string{item.payload}},
 			}
@@ -123,7 +123,7 @@ func TestExecuteXMLBodyRestoresRepeatedElement(t *testing.T) {
 		Part: component.RequestBodyComponent,
 		Type: "replace",
 		Mode: "single",
-		Keys: []string{"r~a", "r~c"},
+		Keys: []string{"r~a", "r~c~#text"},
 		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
 	}
 	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
@@ -153,7 +153,7 @@ func TestExecuteXMLBodyRestoresRepeatedElement(t *testing.T) {
 	}
 	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
 		Body: bodyComponent,
-		keys: []string{"r~a", "r~c"},
+		keys: []string{"r~a", "r~c~#text"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{
@@ -199,10 +199,10 @@ func TestExecuteXMLBodyRestoresRepeatedElementOnKV(t *testing.T) {
 	}
 	ordered := &orderedBodyComponent{
 		Body: bodyComponent,
-		keys: []string{"r~a", "r~c"},
+		keys: []string{"r~a", "r~c~#text"},
 	}
 	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "'"}, ordered))
-	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~c", Value: `"`}, ordered))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~c~#text", Value: `"`}, ordered))
 	require.Equal(t, []string{
 		`<r><a>x &amp; y</a><a>'</a><c>1</c></r>`,
 		`<r><a>x &amp; y</a><a>z</a><c>"</c></r>`,
@@ -244,10 +244,10 @@ func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) 
 			return true
 		},
 	}
-	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: `<b/><z/>`}, bodyComponent))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a~#text", Value: `<b/><z/>`}, bodyComponent))
 	require.Equal(t, []string{`<r><a><b/><z/></a><b>1</b></r>`}, got)
 
 	got = nil
-	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "a & b"}, bodyComponent))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a~#text", Value: "a & b"}, bodyComponent))
 	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
 }

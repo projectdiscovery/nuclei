@@ -118,8 +118,16 @@ func (v *Value) Escape(key, value string) string {
 	if v.dataFormat != dataformat.XMLDataFormat {
 		return value
 	}
-	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
-	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+	return dataformat.EscapeXML(value, isXMLAttrKey(key))
+}
+
+func isXMLAttrKey(key string) bool {
+	delim := flatOpts.Delimiter
+	if strings.Contains(key, delim+"#attr"+delim) || strings.HasPrefix(key, "#attr"+delim) {
+		return true
+	}
+	name := key[strings.LastIndex(key, delim)+1:]
+	return strings.HasPrefix(name, "-")
 }
 
 // EscapePayload escapes a payload joined with decoded values unless the payload
@@ -173,7 +181,17 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 		// clone of this value and with the request it was parsed from
 		v = slices.Clone(v)
 		if len(v) > 0 {
-			v[len(v)-1] = stored
+			if last, ok := v[len(v)-1].(map[string]interface{}); ok {
+				if _, hasText := last["#text"]; hasText {
+					copied := maps.Clone(last)
+					copied["#text"] = stored
+					v[len(v)-1] = copied
+				} else {
+					v[len(v)-1] = stored
+				}
+			} else {
+				v[len(v)-1] = stored
+			}
 		}
 		origValue = v
 	case string, dataformat.RawXML:

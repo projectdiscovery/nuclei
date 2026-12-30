@@ -144,6 +144,9 @@ func (b *Body) Iterate(callback func(key string, value interface{}) error) (errx
 		if strings.HasPrefix(key, "#_") {
 			return true
 		}
+		if b.value.dataFormat == dataformat.XMLDataFormat && !xmlFuzzable(key, value) {
+			return true
+		}
 		if err := callback(key, value); err != nil {
 			errx = err
 			return false
@@ -151,6 +154,29 @@ func (b *Body) Iterate(callback func(key string, value interface{}) error) (errx
 		return true
 	})
 	return
+}
+
+// xmlFuzzable reports whether a flattened MapSeq XML key points to element
+// text, a repeated element list containing text nodes, or a non-namespace
+// attribute value rather than MapSeq bookkeeping (#seq, #comment, #procinst,
+// #directive) or xmlns declarations.
+func xmlFuzzable(key string, value any) bool {
+	parts := strings.Split(key, flatOpts.Delimiter)
+	for _, p := range parts {
+		if p == "xmlns" || strings.HasPrefix(p, "xmlns:") || p == "#comment" || p == "#procinst" || p == "#directive" {
+			return false
+		}
+	}
+	if parts[len(parts)-1] == "#text" {
+		return true
+	}
+	if list, ok := value.([]interface{}); ok && len(list) > 0 {
+		if m, ok := list[len(list)-1].(map[string]interface{}); ok {
+			_, hasText := m["#text"]
+			return hasText
+		}
+	}
+	return false
 }
 
 // SetValue sets a value in the component

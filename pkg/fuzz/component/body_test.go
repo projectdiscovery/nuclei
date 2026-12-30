@@ -71,7 +71,7 @@ func TestBodyXMLComponent(t *testing.T) {
 	}
 	require.True(t, parsed, "could not parse body")
 
-	_ = bodyComponent.SetValue("stockCheck~productId", "2'6842")
+	_ = bodyComponent.SetValue("stockCheck~productId~#text", "2'6842")
 	rebuilt, err := bodyComponent.Rebuild()
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +82,37 @@ func TestBodyXMLComponent(t *testing.T) {
 		t.Fatal(err)
 	}
 	require.Equal(t, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><stockCheck><productId>2'6842</productId><storeId>1</storeId></stockCheck>", string(newBody), "unexpected body")
+}
+
+func TestBodyXMLSOAPPreservesPrefixesOrderAndSkipsXmlns(t *testing.T) {
+	soap := `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:api="http://tempuri.org/"><soap:Header><api:Token>abc</api:Token></soap:Header><soap:Body><api:GetItem><api:id>1</api:id><api:name>abc</api:name></api:GetItem></soap:Body></soap:Envelope>`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/Svc.svc", strings.NewReader(soap))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := New(RequestBodyComponent)
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	var keys []string
+	require.NoError(t, bodyComponent.Iterate(func(key string, _ interface{}) error {
+		keys = append(keys, key)
+		return nil
+	}))
+	require.ElementsMatch(t, []string{
+		"soap:Envelope~soap:Header~api:Token~#text",
+		"soap:Envelope~soap:Body~api:GetItem~api:id~#text",
+		"soap:Envelope~soap:Body~api:GetItem~api:name~#text",
+	}, keys)
+
+	require.NoError(t, bodyComponent.SetValue("soap:Envelope~soap:Body~api:GetItem~api:name~#text", "abc<![CDATA[FUZZMARK']]>"))
+	rebuilt, err := bodyComponent.Rebuild()
+	require.NoError(t, err)
+	got, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	want := `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:api="http://tempuri.org/"><soap:Header><api:Token>abc</api:Token></soap:Header><soap:Body><api:GetItem><api:id>1</api:id><api:name>abc<![CDATA[FUZZMARK']]></api:name></api:GetItem></soap:Body></soap:Envelope>`
+	require.Equal(t, want, string(got))
 }
 
 func TestBodyXMLComponentKeepsPayloadMarkup(t *testing.T) {
@@ -104,32 +135,32 @@ func TestBodyXMLComponentKeepsPayloadMarkup(t *testing.T) {
 	}
 
 	xinclude := `<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`
-	require.NoError(t, bodyComponent.SetValue("r~a", xinclude))
+	require.NoError(t, bodyComponent.SetValue("r~a~#text", xinclude))
 	require.Equal(t, `<r id="a&amp;b"><a>`+xinclude+`</a><b>x &amp; y</b></r>`, rebuild())
 
-	require.NoError(t, bodyComponent.SetValue("r~a", "1"))
-	require.NoError(t, bodyComponent.SetValue("r~b", "x & y"))
+	require.NoError(t, bodyComponent.SetValue("r~a~#text", "1"))
+	require.NoError(t, bodyComponent.SetValue("r~b~#text", "x & y"))
 	require.Equal(t, `<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`, rebuild())
 
-	require.NoError(t, bodyComponent.SetValue("r~a", `"><x>&`))
+	require.NoError(t, bodyComponent.SetValue("r~a~#text", `"><x>&`))
 	require.Equal(t, `<r id="a&amp;b"><a>"&gt;&lt;x&gt;&amp;</a><b>x &amp; y</b></r>`, rebuild())
 
-	require.NoError(t, bodyComponent.SetValue("r~a", "a & b"))
+	require.NoError(t, bodyComponent.SetValue("r~a~#text", "a & b"))
 	require.Equal(t, `<r id="a&amp;b"><a>a &amp; b</a><b>x &amp; y</b></r>`, rebuild())
 
-	require.NoError(t, bodyComponent.SetValue("r~-id", `a"&b`))
+	require.NoError(t, bodyComponent.SetValue("r~#attr~id~#text", `a"&b`))
 	require.Equal(t, `<r id="a&quot;&amp;b"><a>a &amp; b</a><b>x &amp; y</b></r>`, rebuild())
 
-	require.NoError(t, bodyComponent.SetValue("r~a", `<b/><z/>`))
+	require.NoError(t, bodyComponent.SetValue("r~a~#text", `<b/><z/>`))
 	require.Equal(t, `<r id="a&quot;&amp;b"><a><b/><z/></a><b>x &amp; y</b></r>`, rebuild())
 
-	require.NoError(t, bodyComponent.SetValue("r~a", `<b/>'`))
+	require.NoError(t, bodyComponent.SetValue("r~a~#text", `<b/>'`))
 	require.Equal(t, `<r id="a&quot;&amp;b"><a><b/>'</a><b>x &amp; y</b></r>`, rebuild())
 
 	escaper, ok := bodyComponent.(ValueEscaper)
 	require.True(t, ok)
-	require.Equal(t, "x &amp; y", escaper.EscapeValue("r~b", "x & y"))
-	require.Equal(t, `a&amp;&quot;b`, escaper.EscapeValue("r~-id", `a&"b`))
+	require.Equal(t, "x &amp; y", escaper.EscapeValue("r~b~#text", "x & y"))
+	require.Equal(t, `a&amp;&quot;b`, escaper.EscapeValue("r~#attr~id~#text", `a&"b`))
 }
 
 func TestBodyFormComponent(t *testing.T) {

@@ -36,9 +36,9 @@ func (x *XML) Encode(data KV) (string, error) {
 		if key == "#_xml_header" {
 			continue
 		}
-		body[key] = escapeXMLValues(value, strings.HasPrefix(key, "-"))
+		body[key] = escapeXMLValues(value, key == "#attr" || strings.HasPrefix(key, "-"))
 	}
-	marshalled, err := mxj.Map(body).Xml()
+	marshalled, err := mxj.MapSeq(body).Xml()
 	if err != nil {
 		return "", err
 	}
@@ -222,7 +222,7 @@ func escapeXMLValues(value interface{}, attribute bool) interface{} {
 	case map[string]interface{}:
 		escaped := make(map[string]interface{}, len(v))
 		for key, item := range v {
-			escaped[key] = escapeXMLValues(item, strings.HasPrefix(key, "-"))
+			escaped[key] = escapeXMLValues(item, attribute || key == "#attr" || strings.HasPrefix(key, "-"))
 		}
 		return escaped
 	case []interface{}:
@@ -236,22 +236,24 @@ func escapeXMLValues(value interface{}, attribute bool) interface{} {
 	}
 }
 
-var xmlHeader = regexp.MustCompile(`\<\?(.*)\?\>`)
+var xmlHeader = regexp.MustCompile(`^\s*<\?(xml.*?)\?>`)
 
 // Decode decodes the data from XML format
 func (x *XML) Decode(data string) (KV, error) {
 	var prefixStr string
-	prefix := xmlHeader.FindAllStringSubmatch(data, -1)
-	if len(prefix) > 0 {
-		prefixStr = prefix[0][1]
+	if m := xmlHeader.FindStringSubmatch(data); m != nil {
+		prefixStr = m[1]
+		// Remove the XML declaration before NewMapXmlSeq; otherwise MapSeq.Xml()
+		// emits only the processing instruction and drops the root element.
+		data = data[len(m[0]):]
 	}
 
-	decoded, err := mxj.NewMapXml([]byte(data))
+	decoded, err := mxj.NewMapXmlSeq([]byte(data))
 	if err != nil {
 		return KV{}, err
 	}
 	decoded["#_xml_header"] = prefixStr
-	return KVMap(decoded), nil
+	return KVMap(map[string]interface{}(decoded)), nil
 }
 
 // Name returns the name of the encoder

@@ -55,14 +55,18 @@ func TestXMLEncodeEscapesValues(t *testing.T) {
 	require.Equal(t, `<root id="a&amp;b"><a>x &amp; y</a><b>1 &lt; 2</b></root>`, got)
 
 	payload := `'"><x>&`
-	kv.Set("root", map[string]interface{}{"-id": payload, "a": payload})
+	root := kv.Get("root").(map[string]interface{})
+	root["#attr"].(map[string]interface{})["id"].(map[string]interface{})["#text"] = payload
+	root["a"].(map[string]interface{})["#text"] = payload
 	got, err = x.Encode(kv)
 	require.NoError(t, err)
-	require.Equal(t, `<root id="'&quot;&gt;&lt;x&gt;&amp;"><a>'"&gt;&lt;x&gt;&amp;</a></root>`, got)
+	require.Equal(t, `<root id="'&quot;&gt;&lt;x&gt;&amp;"><a>'"&gt;&lt;x&gt;&amp;</a><b>1 &lt; 2</b></root>`, got)
 
 	decoded, err := x.Decode(got)
 	require.NoError(t, err)
-	require.Equal(t, map[string]interface{}{"-id": payload, "a": payload}, decoded.Get("root"))
+	decodedRoot := decoded.Get("root").(map[string]interface{})
+	require.Equal(t, payload, decodedRoot["#attr"].(map[string]interface{})["id"].(map[string]interface{})["#text"])
+	require.Equal(t, payload, decodedRoot["a"].(map[string]interface{})["#text"])
 }
 
 func TestXMLEncodeKeepsRawValues(t *testing.T) {
@@ -71,10 +75,23 @@ func TestXMLEncodeKeepsRawValues(t *testing.T) {
 	require.NoError(t, err)
 
 	payload := `<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`
-	kv.Set("root", map[string]interface{}{"a": RawXML(payload), "b": "x & y"})
+	root := kv.Get("root").(map[string]interface{})
+	root["a"].(map[string]interface{})["#text"] = RawXML(payload)
+	root["b"].(map[string]interface{})["#text"] = "x & y"
 	got, err := x.Encode(kv)
 	require.NoError(t, err)
 	require.Equal(t, `<root><a>`+payload+`</a><b>x &amp; y</b></root>`, got)
+}
+
+func TestXMLPreservesNamespacesAndElementOrder(t *testing.T) {
+	x := NewXML()
+	input := `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:api="http://tempuri.org/"><soap:Header><api:Token>abc</api:Token></soap:Header><soap:Body><api:GetItem><api:id>1</api:id><api:name>abc</api:name></api:GetItem></soap:Body></soap:Envelope>`
+	kv, err := x.Decode(input)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, input, got)
 }
 
 func TestIsXMLMarkup(t *testing.T) {

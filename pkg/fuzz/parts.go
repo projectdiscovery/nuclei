@@ -296,7 +296,13 @@ func escapePayload(ruleComponent component.Component, key, value string) string 
 func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
 	if _, ok := ruleComponent.(component.ValueEscaper); ok {
 		if list, ok := value.([]interface{}); ok && len(list) > 0 {
-			return types.ToString(list[len(list)-1])
+			last := list[len(list)-1]
+			if m, ok := last.(map[string]interface{}); ok {
+				if text, ok := m["#text"]; ok {
+					return types.ToString(text)
+				}
+			}
+			return types.ToString(last)
 		}
 	}
 	return fallback
