@@ -1,6 +1,7 @@
 package component
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -48,6 +49,19 @@ type Component interface {
 	Rebuild() (*retryablehttp.Request, error)
 	// Clones current state of this component
 	Clone() Component
+}
+
+// cloneWithBody clones req and gives the clone its own reader over the body. A
+// plain clone shares the reader of req, so a request whose body was not read to
+// the end, as when the server answers early, would cut the next one short.
+func cloneWithBody(req *retryablehttp.Request) *retryablehttp.Request {
+	cloned := req.Clone(context.Background())
+	if req.GetBody != nil {
+		if body, err := req.GetBody(); err == nil {
+			cloned.Body = body
+		}
+	}
+	return cloned
 }
 
 // ValueEscaper is implemented by components whose encoder escapes the values

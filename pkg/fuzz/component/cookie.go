@@ -102,7 +102,7 @@ func (c *Cookie) Delete(key string) error {
 // component rebuilt
 func (c *Cookie) Rebuild() (*retryablehttp.Request, error) {
 	// TODO: Fix cookie duplication with auth-file
-	cloned := c.req.Clone(context.Background())
+	cloned := cloneWithBody(c.req)
 
 	cloned.Header.Del("Cookie")
 	var fields []string

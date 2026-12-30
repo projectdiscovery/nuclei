@@ -1,7 +1,6 @@
 package component
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"strconv"
@@ -51,7 +50,8 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 	if err != nil {
 		return false, errors.Wrap(err, "could not read body")
 	}
-	req.Body = io.NopCloser(bytes.NewReader(data))
+	// The other components clone this request and need its body too.
+	httpbody.Set(req, data)
 	dataStr := string(data)
 
 	if dataStr == "" {

@@ -83,7 +83,7 @@ func (q *Query) Rebuild() (*retryablehttp.Request, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "could not encode query")
 	}
-	cloned := q.req.Clone(context.Background())
+	cloned := cloneWithBody(q.req)
 	cloned.RawQuery = encoded
 
 	// Clear the query parameters and re-add them

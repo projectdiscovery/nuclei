@@ -83,7 +83,7 @@ func (q *Header) Delete(key string) error {
 // Rebuild returns a new request with the
 // component rebuilt
 func (q *Header) Rebuild() (*retryablehttp.Request, error) {
-	cloned := q.req.Clone(context.Background())
+	cloned := cloneWithBody(q.req)
 	q.value.parsed.Iterate(func(key string, value any) bool {
 		if strings.TrimSpace(key) == "" {
 			return true

@@ -198,7 +198,7 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	// Clone the request and update the path directly on url.URL without
 	// re-parsing as a relative URL, so encoded delimiters (%3F, %23, %2F)
 	// stay in the path and existing query parameters and fragments are preserved.
-	cloned := q.req.Clone(context.Background())
+	cloned := cloneWithBody(q.req)
 	if decoded, err := url.PathUnescape(rebuiltPath); err == nil {
 		cloned.Path = decoded
 		// Keep RawPath even when EscapedPath would match it, since the URL
