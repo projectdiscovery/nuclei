@@ -27,6 +27,28 @@ func (g *generatedRequest) markRedirectSensitiveHeader(name string) {
 	g.redirectSensitiveHeaders[name] = struct{}{}
 }
 
+func (g *generatedRequest) markRedirectSecretHeader(name string) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if g == nil || name == "" {
+		return
+	}
+	if g.redirectSecretHeaders == nil {
+		g.redirectSecretHeaders = make(map[string]struct{})
+	}
+	g.redirectSecretHeaders[name] = struct{}{}
+}
+
+func (g *generatedRequest) markRedirectSecretCookie(name string) {
+	name = strings.TrimSpace(name)
+	if g == nil || name == "" {
+		return
+	}
+	if g.redirectSecretCookies == nil {
+		g.redirectSecretCookies = make(map[string]struct{})
+	}
+	g.redirectSecretCookies[name] = struct{}{}
+}
+
 func (g *generatedRequest) attachRedirectSensitiveHeaders() {
 	if g == nil || g.request == nil {
 		return
@@ -34,6 +56,9 @@ func (g *generatedRequest) attachRedirectSensitiveHeaders() {
 	ctx := g.request.Context()
 	if len(g.redirectSensitiveHeaders) > 0 {
 		ctx = httpclientpool.WithRedirectSensitiveHeaders(ctx, g.redirectSensitiveHeaders)
+	}
+	if len(g.redirectSecretHeaders) > 0 || len(g.redirectSecretCookies) > 0 {
+		ctx = httpclientpool.WithRedirectSecretProvenance(ctx, g.redirectSecretHeaders, g.redirectSecretCookies)
 	}
 	// A template that opts out of the secret file keeps that opt-out on a
 	// redirect: the destination host gets no secret from the provider, even when

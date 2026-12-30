@@ -110,23 +110,108 @@ func TestStripRedirectSensitiveHeadersTrustsOnlyTheURLHost(t *testing.T) {
 	require.Equal(t, "secret", destReq.Header.Get("X-API-Key"), "a marked -H Host is the origin the user asked for")
 }
 
-func TestStripRedirectSensitiveHeadersRelativeRedirectUnderHostOverride(t *testing.T) {
-	// A relative Location keeps the URL host, so a Host override must not turn
-	// the redirect into a cross-host one.
-	initialReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/start", nil)
+func newHostOverrideClientRequest(t *testing.T, target string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
 	require.NoError(t, err)
-	initialReq.Host = "app.example"
-	destReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/next", nil)
-	require.NoError(t, err)
-	destReq = destReq.WithContext(WithRedirectSensitiveHeaders(context.Background(), map[string]struct{}{
+	req.Host = "app.example"
+	ctx := WithRedirectSensitiveHeaders(req.Context(), map[string]struct{}{
 		"x-api-key": {},
 		"host":      {},
+	})
+	req = req.WithContext(ctx)
+	req.Header.Set("X-API-Key", "secret")
+	return req
+}
+
+func TestRelativeRedirectUnderHostOverrideKeepsCredentialsAndHost(t *testing.T) {
+	var seenHost, seenKey string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/next", http.StatusFound)
+			return
+		}
+		seenHost = r.Host
+		seenKey = r.Header.Get("X-API-Key")
+		_, _ = io.WriteString(w, "ok")
 	}))
-	destReq.Header.Set("X-API-Key", "secret")
+	defer server.Close()
+
+	req := newHostOverrideClientRequest(t, server.URL+"/start")
+	client := &http.Client{CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "app.example", seenHost, "a relative redirect preserves the marked Host override")
+	require.Equal(t, "secret", seenKey, "a relative redirect stays in the original URL origin")
+}
+
+func TestAbsoluteRedirectToInitialURLOriginKeepsCredential(t *testing.T) {
+	var seenKey string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, server.URL+"/next", http.StatusFound)
+			return
+		}
+		seenKey = r.Header.Get("X-API-Key")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	req := newHostOverrideClientRequest(t, server.URL+"/start")
+	client := &http.Client{CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "secret", seenKey, "an absolute redirect to the original URL origin keeps marked credentials")
+}
+
+func TestRedirectKeepsCLIHeaderWithUnrelatedProvider(t *testing.T) {
+	initialReq, err := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	require.NoError(t, err)
+	destReq, err := http.NewRequest(http.MethodGet, "https://example.com/next", nil)
+	require.NoError(t, err)
+	ctx := WithRedirectSensitiveHeaders(context.Background(), map[string]struct{}{"x-cli-key": {}})
+	ctx = WithRedirectAuthProvider(ctx, testRedirectAuthProvider{})
+	destReq = destReq.WithContext(ctx)
+	destReq.Header.Set("X-CLI-Key", "from-cli")
 
 	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
 
-	require.Equal(t, "secret", destReq.Header.Get("X-API-Key"), "a relative redirect stays on the same host")
+	require.Equal(t, "from-cli", destReq.Header.Get("X-CLI-Key"),
+		"an attached provider must not strip a CLI header whose name no destination secret declares")
+}
+
+func TestRedirectStripsOutOfScopeSecretCookiesByName(t *testing.T) {
+	initialReq, err := http.NewRequest(http.MethodGet, "https://example.com:8080/start", nil)
+	require.NoError(t, err)
+	destReq, err := http.NewRequest(http.MethodGet, "https://example.com:8443/next", nil)
+	require.NoError(t, err)
+	provider := testRedirectAuthProvider{lookup: func(u *url.URL) []authx.AuthStrategy {
+		if u != nil && u.Host == "example.com:8443" {
+			return []authx.AuthStrategy{authx.NewCookiesAuthStrategy(&authx.Secret{
+				Cookies: []authx.Cookie{{Key: "dest", Value: "allowed"}},
+			})}
+		}
+		return nil
+	}}
+	ctx := WithRedirectSecretProvenance(context.Background(), map[string]struct{}{"cookie": {}}, map[string]struct{}{"sid": {}})
+	ctx = WithRedirectAuthProvider(ctx, provider)
+	destReq = destReq.WithContext(ctx)
+	destReq.Header.Set("Cookie", "sid=origin-only; theme=dark")
+
+	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
+
+	cookies := map[string]string{}
+	for _, cookie := range destReq.Cookies() {
+		cookies[cookie.Name] = cookie.Value
+	}
+	require.NotContains(t, cookies, "sid", "origin-only secret cookie leaked to an unauthorized port")
+	require.Equal(t, "dark", cookies["theme"], "template cookie must survive secret cookie filtering")
+	require.Equal(t, "allowed", cookies["dest"], "destination-authorized cookie must be applied")
 }
 
 func TestRedirectKeepsCredentialsForAnAuthorizedHost(t *testing.T) {
@@ -168,7 +253,7 @@ func TestRedirectKeepsCredentialsForAnAuthorizedHost(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodGet, "http://origin.test/start", nil)
 	require.NoError(t, err)
-	ctx := WithRedirectSensitiveHeaders(context.Background(), map[string]struct{}{"x-secret-key": {}})
+	ctx := WithRedirectSecretProvenance(context.Background(), map[string]struct{}{"x-secret-key": {}}, nil)
 	req = req.WithContext(WithRedirectAuthProvider(ctx, provider))
 	req.Header.Set("X-Secret-Key", "from-secret")
 	client := &http.Client{Transport: transport, CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
@@ -188,7 +273,7 @@ func TestRedirectSecretsAreScopedOnEveryHop(t *testing.T) {
 		wantSecret string
 	}{
 		{name: "same host and port authorized", domain: "example.com:8443", initial: "https://example.com:8443/start", dest: "https://example.com:8443/next", wantSecret: "authorized"},
-		{name: "same host different port rejected", domain: "example.com:8080", initial: "https://example.com:8443/start", dest: "https://example.com:8443/next"},
+		{name: "same host different port rejected", domain: "example.com:8080", initial: "https://example.com:8080/start", dest: "https://example.com:8443/next"},
 		{name: "subdomain rejected", domain: "example.com:8443", initial: "https://example.com:8443/start", dest: "https://sub.example.com:8443/next"},
 		{name: "cross host with no marked headers", domain: "target.test", initial: "https://origin.test/start", dest: "https://target.test/next", wantSecret: "authorized"},
 	} {
@@ -202,10 +287,13 @@ func TestRedirectSecretsAreScopedOnEveryHop(t *testing.T) {
 			require.NoError(t, err)
 			destReq, err := http.NewRequest(http.MethodGet, tt.dest, nil)
 			require.NoError(t, err)
-			destReq = destReq.WithContext(WithRedirectAuthProvider(context.Background(), provider))
+			ctx := WithRedirectAuthProvider(context.Background(), provider)
 			if tt.name != "cross host with no marked headers" {
-				destReq = destReq.WithContext(WithRedirectSensitiveHeaders(destReq.Context(), map[string]struct{}{"x-secret-key": {}}))
+				ctx = WithRedirectSecretProvenance(ctx, map[string]struct{}{"x-secret-key": {}}, nil)
+				destReq = destReq.WithContext(ctx)
 				destReq.Header.Set("X-Secret-Key", "inherited")
+			} else {
+				destReq = destReq.WithContext(ctx)
 			}
 
 			stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
@@ -244,10 +332,14 @@ func (s *recordingAuthStrategy) ApplyOnRR(*retryablehttp.Request) {
 
 type testRedirectAuthProvider struct {
 	strategies []authx.AuthStrategy
+	lookup     func(*url.URL) []authx.AuthStrategy
 }
 
 func (p testRedirectAuthProvider) LookupAddr(string) []authx.AuthStrategy { return p.strategies }
-func (p testRedirectAuthProvider) LookupURL(*url.URL) []authx.AuthStrategy {
+func (p testRedirectAuthProvider) LookupURL(u *url.URL) []authx.AuthStrategy {
+	if p.lookup != nil {
+		return p.lookup(u)
+	}
 	return p.strategies
 }
 func (p testRedirectAuthProvider) LookupURLX(*urlutil.URL) []authx.AuthStrategy {

@@ -146,6 +146,7 @@ func SetValueAndRebuild(gr fuzz.GeneratedRequest, value string) (*retryablehttp.
 		}
 		ctx := rebuilt.Context()
 		ctx = httpclientpool.WithRedirectSensitiveHeaders(ctx, httpclientpool.RedirectSensitiveHeaderNames(gr.Request))
+		ctx = httpclientpool.WithRedirectSecretProvenance(ctx, httpclientpool.RedirectSecretHeaderNames(gr.Request), httpclientpool.RedirectSecretCookieNames(gr.Request))
 		ctx = httpclientpool.WithRedirectAuthProvider(ctx, httpclientpool.RedirectAuthProvider(gr.Request))
 		rebuilt = rebuilt.WithContext(ctx)
 	}

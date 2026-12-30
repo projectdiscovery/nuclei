@@ -29,6 +29,7 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	req.Header.Set("X-Template", "keep")
 	req.Header.Set("X-API-Key", "old-template-value")
 	req.Header.Set("X-Secret-Dup", "same-value")
+	req.Header.Set("Cookie", "template=keep")
 	req.Header["x-probe"] = []string{"one"}
 	req.Header["X-Probe"] = []string{"two"}
 
@@ -44,13 +45,19 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 			{Key: "X-Other-Secret", Value: "secret"},
 			{Key: "X-Secret-Dup", Value: "same-value"},
 		}}),
+		authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "session", Value: "from-secret"}}}),
 	}})
 	generated.attachRedirectSensitiveHeaders()
 
 	require.Contains(t, generated.redirectSensitiveHeaders, "x-cli-header")
-	require.Contains(t, generated.redirectSensitiveHeaders, "x-api-key")
-	require.Contains(t, generated.redirectSensitiveHeaders, "x-other-secret")
-	require.Contains(t, generated.redirectSensitiveHeaders, "x-secret-dup", "a secrets header is marked even when its value matches the template")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "x-api-key", "secret headers must use separate provenance")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "cookie", "secret cookies must use cookie-name provenance")
+	require.Contains(t, generated.redirectSecretHeaders, "x-api-key")
+	require.Contains(t, generated.redirectSecretHeaders, "x-other-secret")
+	require.Contains(t, generated.redirectSecretHeaders, "x-secret-dup", "a secrets header is tracked even when its value matches the template")
+	require.Contains(t, generated.redirectSecretHeaders, "cookie")
+	require.Contains(t, generated.redirectSecretCookies, "session")
+	require.NotContains(t, generated.redirectSecretCookies, "template", "template cookies are not secret credentials")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-template")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-probe", "template-only headers must stay unmarked")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "user-agent", "non-secret presentation headers are not credentials")

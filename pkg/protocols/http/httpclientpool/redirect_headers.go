@@ -7,12 +7,18 @@ import (
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
-	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
 type redirectSensitiveHeadersKey struct{}
+type redirectSecretProvenanceKey struct{}
 type redirectAuthProviderKey struct{}
+
+type redirectSecretProvenance struct {
+	headers map[string]struct{}
+	cookies map[string]struct{}
+}
 
 // WithRedirectAuthProvider attaches the provider that scoped the initial
 // request. Redirect destinations get the same host-scoped auth lookup instead
@@ -24,13 +30,35 @@ func WithRedirectAuthProvider(ctx context.Context, provider authprovider.AuthPro
 	return context.WithValue(ctx, redirectAuthProviderKey{}, provider)
 }
 
-// WithRedirectSensitiveHeaders marks header names on ctx as coming from a
-// user-supplied source such as -H or a secrets file. CheckRedirect removes
-// these headers when a redirect leaves the original host and its subdomains;
-// template-defined headers are not marked and stay untouched.
+// WithRedirectSensitiveHeaders marks CLI-supplied header names on ctx. Rule
+// scope is the original URL host and its subdomains (plus a marked -H Host
+// override); template-defined headers are not marked and stay untouched.
 func WithRedirectSensitiveHeaders(ctx context.Context, names map[string]struct{}) context.Context {
-	if len(names) == 0 {
+	normalized := normalizeHeaderNames(names)
+	if len(normalized) == 0 {
 		return ctx
+	}
+	return context.WithValue(ctx, redirectSensitiveHeadersKey{}, normalized)
+}
+
+// WithRedirectSecretProvenance marks header and cookie names supplied by a
+// secrets file. These credentials must be authorized for the destination on
+// every redirect, even when the hostname itself stayed in scope.
+func WithRedirectSecretProvenance(ctx context.Context, headers, cookies map[string]struct{}) context.Context {
+	normalizedHeaders := normalizeHeaderNames(headers)
+	normalizedCookies := normalizeCookieNames(cookies)
+	if len(normalizedHeaders) == 0 && len(normalizedCookies) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectSecretProvenanceKey{}, redirectSecretProvenance{
+		headers: normalizedHeaders,
+		cookies: normalizedCookies,
+	})
+}
+
+func normalizeHeaderNames(names map[string]struct{}) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
 	}
 	normalized := make(map[string]struct{}, len(names))
 	for name := range names {
@@ -39,85 +67,172 @@ func WithRedirectSensitiveHeaders(ctx context.Context, names map[string]struct{}
 			normalized[name] = struct{}{}
 		}
 	}
-	if len(normalized) == 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, redirectSensitiveHeadersKey{}, normalized)
+	return normalized
 }
 
-// stripRedirectSensitiveHeaders keeps user-supplied headers on the original
-// host and its subdomains. Secrets-file credentials additionally have to be
-// authorized for each destination, including a same-host or subdomain hop.
+func normalizeCookieNames(names map[string]struct{}) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	normalized := make(map[string]struct{}, len(names))
+	for name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			normalized[name] = struct{}{}
+		}
+	}
+	return normalized
+}
+
+func secretProvenance(ctx context.Context) redirectSecretProvenance {
+	provenance, _ := ctx.Value(redirectSecretProvenanceKey{}).(redirectSecretProvenance)
+	return provenance
+}
+
+// stripRedirectSensitiveHeaders removes CLI headers outside the trusted origin
+// scope and strips every inherited secrets-file credential before applying the
+// destination's own scoped strategies. Secret cookies are filtered by cookie
+// name so template and CLI cookies sharing the header remain intact.
 func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	if req == nil || req.URL == nil || len(via) == 0 || via[0] == nil || via[0].URL == nil {
 		return
 	}
-	marked, _ := req.Context().Value(redirectSensitiveHeadersKey{}).(map[string]struct{})
-	initialHost := via[0].URL.Host
-	// A Host header a template sets is not a trusted origin: a target can
-	// reflect that value into an absolute Location and receive the credentials.
-	// A marked -H Host is an origin the user explicitly requested.
-	if _, ok := marked["host"]; ok && via[0].Host != "" {
-		initialHost = via[0].Host
-	}
-	initialHostname := initialHost
-	if host, _, err := net.SplitHostPort(initialHost); err == nil {
-		initialHostname = host
-	} else {
-		initialHostname = strings.TrimSuffix(strings.TrimPrefix(initialHostname, "["), "]")
-	}
-	originalScope := isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(initialHostname))
-	if _, ok := marked["host"]; ok && req.Host != "" {
-		overrideHost := req.Host
-		if host, _, err := net.SplitHostPort(overrideHost); err == nil {
-			overrideHost = host
-		} else {
-			overrideHost = strings.TrimSuffix(strings.TrimPrefix(overrideHost, "["), "]")
-		}
-		originalScope = originalScope || isSameOrSubdomain(normalizeHostName(req.URL.Hostname()), normalizeHostName(overrideHost))
+	ctx := req.Context()
+	cliMarked, _ := ctx.Value(redirectSensitiveHeadersKey{}).(map[string]struct{})
+	provenance := secretProvenance(ctx)
+	provider, hasProvider := ctx.Value(redirectAuthProviderKey{}).(authprovider.AuthProvider)
+	if len(cliMarked) == 0 && len(provenance.headers) == 0 && len(provenance.cookies) == 0 && !hasProvider {
+		return
 	}
 
-	provider, hasProvider := req.Context().Value(redirectAuthProviderKey{}).(authprovider.AuthProvider)
-	var strategies []authx.AuthStrategy
-	authorized := map[string]struct{}{}
-	if hasProvider {
-		strategies = provider.LookupURL(req.URL)
-		// Inspect declarations before applying any strategy. A strategy may
-		// replace or remove inherited values, which must not hide a leak.
-		for _, strategy := range strategies {
-			for _, name := range authx.HeaderNames(strategy) {
-				authorized[strings.ToLower(name)] = struct{}{}
+	_, hostOverrideMarked := cliMarked["host"]
+	inOriginScope := redirectOriginInScope(req.URL.Hostname(), via[0], hostOverrideMarked)
+
+	if !inOriginScope {
+		for name := range req.Header {
+			if _, ok := cliMarked[strings.ToLower(name)]; ok {
+				delete(req.Header, name)
 			}
 		}
+		if hostOverrideMarked {
+			req.Host = ""
+		}
 	}
+
 	for name := range req.Header {
 		lower := strings.ToLower(name)
-		_, isMarked := marked[lower]
-		_, isAuthorized := authorized[lower]
-		if isMarked && (!originalScope || hasProvider && !isAuthorized) {
+		if lower == "cookie" {
+			continue
+		}
+		if _, ok := provenance.headers[lower]; ok {
 			delete(req.Header, name)
 		}
 	}
-	if _, ok := marked["host"]; ok && !originalScope {
-		req.Host = ""
+	_, secretCookieHeaderMarked := provenance.headers["cookie"]
+	if len(provenance.cookies) > 0 {
+		stripSecretCookiePairs(req, provenance.cookies)
+	} else if secretCookieHeaderMarked {
+		deleteCookieHeaders(req)
 	}
+
 	if hasProvider {
-		// The destination's credentials are applied after inherited marked
-		// values are removed, so its valid header is not deleted by this pass.
-		for _, strategy := range strategies {
+		// The destination's credentials are applied after inherited secret
+		// values are removed, so its valid header or cookie is not deleted by
+		// this pass and no unauthorized inherited credential survives.
+		for _, strategy := range provider.LookupURL(req.URL) {
 			strategy.Apply(req)
 		}
 	}
 }
 
-// RedirectSensitiveHeaderNames returns the marked names carried by a request,
-// for analyzers rebuilding probes. An unmarked request returns nil.
+func redirectOriginInScope(destination string, initial *http.Request, hostOverrideMarked bool) bool {
+	destination = normalizeHostName(destination)
+	if isSameOrSubdomain(destination, normalizeHostName(initial.URL.Hostname())) {
+		return true
+	}
+	if hostOverrideMarked && initial.Host != "" {
+		return isSameOrSubdomain(destination, normalizeHostName(hostnameOnly(initial.Host)))
+	}
+	return false
+}
+
+func hostnameOnly(hostport string) string {
+	hostport = strings.TrimSpace(hostport)
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		return host
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]")
+}
+
+func stripSecretCookiePairs(req *http.Request, secretCookies map[string]struct{}) {
+	cookieKeys := cookieHeaderKeys(req)
+	if len(cookieKeys) == 0 {
+		return
+	}
+	var values []string
+	for _, key := range cookieKeys {
+		values = append(values, req.Header[key]...)
+		delete(req.Header, key)
+	}
+	var kept []string
+	for _, value := range values {
+		for _, part := range httputil.SplitCookieHeader(value) {
+			if part = strings.TrimSpace(part); part == "" {
+				continue
+			}
+			name, _, _ := strings.Cut(part, "=")
+			if _, secret := secretCookies[strings.TrimSpace(name)]; secret {
+				continue
+			}
+			kept = append(kept, part)
+		}
+	}
+	if len(kept) > 0 {
+		req.Header.Set("Cookie", strings.Join(kept, "; "))
+	}
+}
+
+func deleteCookieHeaders(req *http.Request) {
+	for _, key := range cookieHeaderKeys(req) {
+		delete(req.Header, key)
+	}
+}
+
+func cookieHeaderKeys(req *http.Request) []string {
+	keys := make([]string, 0, 1)
+	for key := range req.Header {
+		if strings.EqualFold(key, "Cookie") {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// RedirectSensitiveHeaderNames returns the CLI-marked names carried by a
+// request, for analyzers rebuilding probes. An unmarked request returns nil.
 func RedirectSensitiveHeaderNames(req *retryablehttp.Request) map[string]struct{} {
 	if req == nil {
 		return nil
 	}
 	marked, _ := req.Context().Value(redirectSensitiveHeadersKey{}).(map[string]struct{})
 	return marked
+}
+
+// RedirectSecretHeaderNames returns secrets-file header names carried by a
+// request, for analyzers rebuilding probes.
+func RedirectSecretHeaderNames(req *retryablehttp.Request) map[string]struct{} {
+	if req == nil {
+		return nil
+	}
+	return secretProvenance(req.Context()).headers
+}
+
+// RedirectSecretCookieNames returns secrets-file cookie names carried by a
+// request, for analyzers rebuilding probes.
+func RedirectSecretCookieNames(req *retryablehttp.Request) map[string]struct{} {
+	if req == nil {
+		return nil
+	}
+	return secretProvenance(req.Context()).cookies
 }
 
 // RedirectAuthProvider returns the provider that scoped the initial request,

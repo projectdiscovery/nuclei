@@ -108,9 +108,14 @@ type generatedRequest struct {
 	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
-	// redirectSensitiveHeaders are header names supplied by -H or a secrets
-	// file. They must not follow a redirect to another host.
+	// redirectSensitiveHeaders are CLI header names supplied by -H. They may
+	// follow a redirect only within the trusted origin scope.
 	redirectSensitiveHeaders map[string]struct{}
+	// redirectSecretHeaders and redirectSecretCookies track secrets-file
+	// credentials separately so destination authorization applies to them on
+	// every hop without stripping unrelated CLI or template values.
+	redirectSecretHeaders map[string]struct{}
+	redirectSecretCookies map[string]struct{}
 }
 
 // authoredRawBody returns the body the template wrote for this raw request. The
@@ -165,7 +170,10 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 		authStrategies := provider.LookupURLX(g.request.URL)
 		for _, strategy := range authStrategies {
 			for _, name := range authx.HeaderNames(strategy) {
-				g.markRedirectSensitiveHeader(name)
+				g.markRedirectSecretHeader(name)
+			}
+			for _, name := range authx.CookieNames(strategy) {
+				g.markRedirectSecretCookie(name)
 			}
 			strategy.ApplyOnRR(g.request)
 		}
@@ -181,7 +189,10 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 		// rawhttp request format ( which we probably should have )
 		for _, strategy := range authStrategies {
 			for _, name := range authx.HeaderNames(strategy) {
-				g.markRedirectSensitiveHeader(name)
+				g.markRedirectSecretHeader(name)
+			}
+			for _, name := range authx.CookieNames(strategy) {
+				g.markRedirectSecretCookie(name)
 			}
 			g.rawRequest.ApplyAuthStrategy(strategy)
 		}
