@@ -94,15 +94,20 @@ func TestXMLPreservesNamespacesAndElementOrder(t *testing.T) {
 	require.Equal(t, input, got)
 }
 
-func TestXMLMixedContentDoesNotPanic(t *testing.T) {
+func TestXMLMixedContentPreservesOrder(t *testing.T) {
 	x := NewXML()
-	kv, err := x.Decode(`<r><a>before<b>x</b>after</a></r>`)
-	require.NoError(t, err)
+	for _, input := range []string{
+		`<r><a>before<b>x</b>after</a></r>`,
+		`<r><a>before<b>x</b></a><z>1</z></r>`,
+		`<r xmlns:ns="urn:x"><ns:a>before<ns:b>x</ns:b>after</ns:a></r>`,
+	} {
+		kv, err := x.Decode(input)
+		require.NoError(t, err, "decode %q", input)
 
-	got, err := x.Encode(kv)
-	require.NoError(t, err)
-	require.Contains(t, got, `<b>x</b>`)
-	require.Contains(t, got, `after`)
+		got, err := x.Encode(kv)
+		require.NoError(t, err, "encode %q", input)
+		require.Equal(t, input, got, "round-trip %q", input)
+	}
 }
 
 func TestXMLInsertedScalarBesideMapSeq(t *testing.T) {
@@ -130,9 +135,12 @@ func TestXMLPreservesCommentsAndPIsVerbatim(t *testing.T) {
 func TestXMLPreservesFullProlog(t *testing.T) {
 	x := NewXML()
 	for _, input := range []string{
+		"\uFEFF<?xml version=\"1.0\"?><r><z>1</z></r>",
+		"\uFEFF<r><z>1</z></r>",
 		`<!--hello--><r><a>1</a></r>`,
 		`<!DOCTYPE r><r><a>1</a></r>`,
 		`<!DOCTYPE r [<!ENTITY x "a>b">]><r><a>1</a></r>`,
+		`<!DOCTYPE r [<!-- don't break [depth] --><!ENTITY x "a>b">]><r><a>1</a></r>`,
 		`<?xml-stylesheet type="text/xsl" href="a.xsl"?><r><a>1</a></r>`,
 		"<?xml\nversion=\"1.0\"?>\n<!--c--><!DOCTYPE r>\n<r><a>1</a></r>",
 	} {

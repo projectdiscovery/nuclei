@@ -315,6 +315,11 @@ func encodeXMLSeq(buf *strings.Builder, key string, value interface{}) {
 			}
 			buf.WriteString("?>")
 			return
+		case "#text":
+			if text, ok := v["#text"]; ok && text != nil {
+				writeXMLScalar(buf, text)
+			}
+			return
 		}
 
 		buf.WriteByte('<')
@@ -350,9 +355,14 @@ func encodeXMLSeq(buf *strings.Builder, key string, value interface{}) {
 				continue
 			}
 			if ck == "#text" {
-				textVal = cv
-				hasText = true
-				continue
+				switch cv.(type) {
+				case map[string]interface{}, []interface{}:
+					// Sequenced mixed-content text segments are sorted alongside children.
+				default:
+					textVal = cv
+					hasText = true
+					continue
+				}
 			}
 			if list, ok := cv.([]interface{}); ok {
 				for _, item := range list {
@@ -412,6 +422,9 @@ func encodeXMLSeq(buf *strings.Builder, key string, value interface{}) {
 func splitXMLProlog(data string) (string, string) {
 	i := 0
 	n := len(data)
+	if strings.HasPrefix(data, "\xef\xbb\xbf") {
+		i = 3
+	}
 	for i < n {
 		start := i
 		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
@@ -453,6 +466,14 @@ func findXMLDirectiveEnd(data string, start int) int {
 	bracketDepth := 0
 	var quote byte
 	for i := start; i < len(data); i++ {
+		if quote == 0 && strings.HasPrefix(data[i:], "<!--") {
+			end := strings.Index(data[i+4:], "-->")
+			if end < 0 {
+				return -1
+			}
+			i += 4 + end + 2
+			continue
+		}
 		c := data[i]
 		if quote != 0 {
 			if c == quote {
@@ -478,6 +499,147 @@ func findXMLDirectiveEnd(data string, start int) int {
 	return -1
 }
 
+type xmlMixedFrame struct {
+	name      string
+	node      map[string]interface{}
+	childIdx  map[string]int
+	nextSeq   int
+	hasChild  bool
+	textNodes []interface{}
+}
+
+func xmlChildName(name xml.Name) string {
+	if name.Space != "" {
+		return name.Space + ":" + name.Local
+	}
+	return name.Local
+}
+
+// preserveMixedContent walks rest with encoding/xml and, for any element that
+// contains both child nodes and non-empty character data, re-sequences its
+// children and stores each text segment with its exact token position so
+// encodeXMLSeq reproduces mixed content in original order.
+func preserveMixedContent(rest string, root map[string]interface{}) {
+	dec := xml.NewDecoder(strings.NewReader(rest))
+	var stack []*xmlMixedFrame
+
+	getChildMap := func(parent map[string]interface{}, key string, idxs map[string]int) map[string]interface{} {
+		val, ok := parent[key]
+		if !ok {
+			return nil
+		}
+		switch c := val.(type) {
+		case map[string]interface{}:
+			return c
+		case []interface{}:
+			idx := idxs[key]
+			if idx < len(c) {
+				idxs[key] = idx + 1
+				if m, ok := c[idx].(map[string]interface{}); ok {
+					return m
+				}
+			}
+		}
+		return nil
+	}
+
+	for {
+		tok, err := dec.RawToken()
+		if err != nil {
+			return
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			name := xmlChildName(t.Name)
+			var node map[string]interface{}
+			if len(stack) == 0 {
+				if m, ok := root[name].(map[string]interface{}); ok {
+					node = m
+				}
+			} else {
+				parent := stack[len(stack)-1]
+				seq := parent.nextSeq
+				parent.nextSeq++
+				parent.hasChild = true
+				if parent.node != nil {
+					node = getChildMap(parent.node, name, parent.childIdx)
+					if node != nil {
+						node["#seq"] = seq
+					}
+				}
+			}
+			stack = append(stack, &xmlMixedFrame{
+				name:     name,
+				node:     node,
+				childIdx: make(map[string]int),
+			})
+		case xml.EndElement:
+			if len(stack) == 0 {
+				return
+			}
+			frame := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if frame.node != nil && frame.hasChild && len(frame.textNodes) > 0 {
+				frame.node["#text"] = frame.textNodes
+			}
+		case xml.CharData:
+			if len(stack) == 0 {
+				continue
+			}
+			text := string(t)
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.textNodes = append(parent.textNodes, map[string]interface{}{
+				"#seq":  seq,
+				"#text": text,
+			})
+		case xml.Comment:
+			if len(stack) == 0 {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.hasChild = true
+			if parent.node != nil {
+				if m := getChildMap(parent.node, "#comment", parent.childIdx); m != nil {
+					m["#seq"] = seq
+				}
+			}
+		case xml.ProcInst:
+			if len(stack) == 0 {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.hasChild = true
+			if parent.node != nil {
+				if m := getChildMap(parent.node, "#procinst", parent.childIdx); m != nil {
+					m["#seq"] = seq
+				}
+			}
+		case xml.Directive:
+			if len(stack) == 0 {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.hasChild = true
+			if parent.node != nil {
+				if m := getChildMap(parent.node, "#directive", parent.childIdx); m != nil {
+					m["#seq"] = seq
+				}
+			}
+		}
+	}
+}
+
 // Decode decodes the data from XML format
 func (x *XML) Decode(data string) (KV, error) {
 	// Remove the full prolog before NewMapXmlSeq; otherwise declarations,
@@ -489,6 +651,7 @@ func (x *XML) Decode(data string) (KV, error) {
 	if err != nil {
 		return KV{}, err
 	}
+	preserveMixedContent(rest, map[string]interface{}(decoded))
 	decoded["#_xml_header"] = prolog
 	return KVMap(map[string]interface{}(decoded)), nil
 }
