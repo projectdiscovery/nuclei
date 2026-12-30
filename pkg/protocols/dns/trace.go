@@ -59,6 +59,11 @@ func referralNameServers(msg *dns.Msg) []string {
 	return names
 }
 
+// traceNameKey normalizes DNS names for case-insensitive map lookups (RFC 4343).
+func traceNameKey(name string) string {
+	return strings.ToLower(dns.CanonicalName(name))
+}
+
 // referralGlue returns the addresses of the name servers of a referral from its
 // additional section, keyed by name server name. A referral usually carries
 // them, so the trace does not have to resolve every name server of the next zone
@@ -70,7 +75,8 @@ func referralGlue(msg *dns.Msg) map[string][]string {
 	glue := make(map[string][]string)
 	for _, record := range msg.Extra {
 		if a, ok := record.(*dns.A); ok {
-			glue[dns.CanonicalName(a.Hdr.Name)] = append(glue[dns.CanonicalName(a.Hdr.Name)], a.A.String())
+			key := traceNameKey(a.Hdr.Name)
+			glue[key] = append(glue[key], a.A.String())
 		}
 	}
 	return glue
@@ -324,7 +330,7 @@ func trace(ctx context.Context, executionID string, options *types.Options, clie
 			if err := traceContextErr(ctx); err != nil {
 				return nil, err
 			}
-			key := dns.CanonicalName(ns)
+			key := traceNameKey(ns)
 			addresses := glue[key]
 			if len(addresses) == 0 {
 				if cached, ok := resolvedNS[key]; ok {
@@ -368,11 +374,12 @@ func trace(ctx context.Context, executionID string, options *types.Options, clie
 		servers = []string{server}
 
 		if nextCname != "" {
-			seenCName[nextCname]++
-			if seenCName[nextCname] > retryabledns.DefaultMaxPerCNAMEFollows {
+			cnameKey := traceNameKey(nextCname)
+			seenCName[cnameKey]++
+			if seenCName[cnameKey] > retryabledns.DefaultMaxPerCNAMEFollows {
 				break
 			}
-			host = nextCname
+			host = dns.CanonicalName(nextCname)
 		}
 	}
 	if err := traceContextErr(ctx); err != nil {
