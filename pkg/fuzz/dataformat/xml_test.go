@@ -94,6 +94,56 @@ func TestXMLPreservesNamespacesAndElementOrder(t *testing.T) {
 	require.Equal(t, input, got)
 }
 
+func TestXMLMixedContentDoesNotPanic(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a>before<b>x</b>after</a></r>`)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Contains(t, got, `<b>x</b>`)
+	require.Contains(t, got, `after`)
+}
+
+func TestXMLInsertedScalarBesideMapSeq(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a>1</a></r>`)
+	require.NoError(t, err)
+
+	kv.Get("r").(map[string]interface{})["new"] = "PAYLOAD"
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>1</a><new>PAYLOAD</new></r>`, got)
+}
+
+func TestXMLPreservesCommentsAndPIsVerbatim(t *testing.T) {
+	x := NewXML()
+	input := `<r><!--a & b < c--><?pi a & b?><a>1</a></r>`
+	kv, err := x.Decode(input)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, input, got)
+}
+
+func TestXMLPreservesFullProlog(t *testing.T) {
+	x := NewXML()
+	for _, input := range []string{
+		`<!--hello--><r><a>1</a></r>`,
+		`<!DOCTYPE r><r><a>1</a></r>`,
+		`<!DOCTYPE r [<!ENTITY x "a>b">]><r><a>1</a></r>`,
+		`<?xml-stylesheet type="text/xsl" href="a.xsl"?><r><a>1</a></r>`,
+		"<?xml\nversion=\"1.0\"?>\n<!--c--><!DOCTYPE r>\n<r><a>1</a></r>",
+	} {
+		kv, err := x.Decode(input)
+		require.NoError(t, err, "decode %q", input)
+		got, err := x.Encode(kv)
+		require.NoError(t, err, "encode %q", input)
+		require.Equal(t, input, got, "round-trip %q", input)
+	}
+}
+
 func TestIsXMLMarkup(t *testing.T) {
 	for _, value := range []string{
 		`<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`,
