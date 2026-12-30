@@ -2,7 +2,7 @@
 
 javascript protocol is implemented using `goja`(pure go javascript VM) and overall logic/design of its usage is split into multiple packages/directories
 
-## [api_reference](./api_reference/)
+## api_reference
 
 api_reference contains a static site generated using `jsdoc` . It contains documentation for all the exposed functions and types in javascript protocol.
 
@@ -22,9 +22,9 @@ generated contains two types of generated code
 
 generated/go contains actual bindings for native go packages using `goja` this involves exposing libraries,functions and types written in go to javascript.
 
-### [- generated/js](./generated/js/)
+### [- generated/ts](./generated/ts/)
 
-generated/js contains a visual representation of all exposed functions and types in javascript minus the actual implementation . it is meant to be used as a reference for developers and generating api reference.
+generated/ts contains a visual representation of all exposed functions and types in typescript minus the actual implementation . it is meant to be used as a reference for developers and generating api reference.
 
 ## [global](./global/)
 

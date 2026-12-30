@@ -9,7 +9,7 @@ The Very First before making any type of contribution to javascript runtime in n
 
 ## Documentation/Typo Contribution
 
-Most of JavaScript API Reference documentation is auto-generated with help of code-generation and [jsdocgen](./devtools/jsdocgen/README.md) and hence any type of documentation contribution are always welcome and can be done by editing [JavaScript jsdoc](./generated/js/) files
+Most of JavaScript API Reference documentation is auto-generated with help of code-generation and [tsgen](./devtools/tsgen/README.md) and hence any type of documentation contribution are always welcome and can be done by editing the Go doc comments in [libs](./libs/) and running `make jsupdate-all`
 
 
 ## Improving Existing Libraries(aka node_modules)
@@ -18,7 +18,7 @@ Improving existing libraries includes adding new functions, types, fixing bugs e
 
 1. Do suggested changes in targeted package in [libs](./libs/) directory
 2. Refer [devtools](./devtools/README.md) to autogenerate bindings and documentation
-3. Check for errors / improve documentation in generated documentation in [generated/js/*](./generated/js/*) directory
+3. Check for errors / improve documentation in generated documentation in [generated/ts](./generated/ts/) directory
 
 ## Adding New Libraries(aka node_modules)
 
@@ -27,7 +27,7 @@ Libraries/node_modules represent adding new protocol or something similar and sh
 1. Refer any existing library in [libs](./libs/) directory to understand style and structure of node_modules
 2. Create new package in [libs](./libs/) directory with suggested protocol / library 
 3. Refer [devtools](./devtools/README.md) to autogenerate bindings and documentation
-4. Check for errors / improve documentation in generated documentation in [generated/js/*](./generated/js/*) directory
+4. Check for errors / improve documentation in generated documentation in [generated/ts](./generated/ts/) directory
 5. Import newly created library with '_' import in [compiler](./compiler/compiler.go)
 
 
