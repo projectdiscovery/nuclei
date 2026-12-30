@@ -146,7 +146,9 @@ func templateProduct(tpl *templates.Template) string {
 }
 
 // templateAffectedVersions reads info.metadata.affected-versions, written as
-// one constraint or a list of them.
+// one constraint or a list of them. A malformed entry disables pruning, since
+// keeping only the valid entries could exclude a version the dropped entry
+// matched.
 func templateAffectedVersions(tpl *templates.Template) []string {
 	var values []any
 	switch value := tpl.Info.Metadata["affected-versions"].(type) {
@@ -158,12 +160,20 @@ func templateAffectedVersions(tpl *templates.Template) []string {
 		for _, constraint := range value {
 			values = append(values, constraint)
 		}
+	default:
+		return nil
 	}
 	var constraints []string
 	for _, value := range values {
-		if constraint, ok := value.(string); ok && strings.TrimSpace(constraint) != "" {
-			constraints = append(constraints, strings.TrimSpace(constraint))
+		constraint, ok := value.(string)
+		if !ok {
+			return nil
 		}
+		constraint = strings.TrimSpace(constraint)
+		if constraint == "" {
+			return nil
+		}
+		constraints = append(constraints, constraint)
 	}
 	return constraints
 }

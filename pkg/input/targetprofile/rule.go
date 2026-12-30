@@ -133,7 +133,9 @@ func (r *rule) outsideAffectedVersions(m *index.Metadata) bool {
 	for _, affected := range m.AffectedVersions {
 		// the version library spells equality "=", template authors also write "=="
 		constraints, err := version.NewConstraint(strings.ReplaceAll(affected, "==", "="))
-		if err != nil || constraints.Check(parsed) {
+		// a letter-suffixed bound such as 1.0.1g is read as a pre-release that
+		// sorts below 1.0.1, which would skip 1.0.1 for "< 1.0.1g"; keep it
+		if err != nil || slices.ContainsFunc(constraints, func(c *version.Constraint) bool { return c.Prerelease() }) || constraints.Check(parsed) {
 			return false
 		}
 	}

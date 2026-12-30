@@ -359,6 +359,19 @@ func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	require.False(t, patched.SkipsForVersion(thinkphpRCE.Path), "unknown to Prepare")
 }
 
+func TestBindTechFailsOpenOnPrereleaseConstraintBoundAndMalformedRanges(t *testing.T) {
+	letterBound := withAffectedVersions(newTemplate("http/cves/openssl-letter.yaml", "openssl-letter", severity.High, "openssl", "cve", "openssl"), "< 1.0.1g")
+	badList := withAffectedVersions(newTemplate("http/cves/tomcat-list.yaml", "tomcat-list", severity.High, "tomcat", "cve", "tomcat"), "< 1.0", 2.0)
+
+	r := NewRegistry(templatesDir)
+	require.NoError(t, r.BindTech(input("https://openssl.example"), []string{"openssl"}, map[string][]string{"openssl": {"1.0.1"}}))
+	require.NoError(t, r.BindTech(input("https://tomcat.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"2.0"}}))
+	r.Prepare([]*templates.Template{letterBound, badList})
+
+	require.Equal(t, []string{"openssl-letter"}, selectedFrom(t, r, "https://openssl.example", []*templates.Template{letterBound}), "a prerelease bound keeps the template")
+	require.Equal(t, []string{"tomcat-list"}, selectedFrom(t, r, "https://tomcat.example", []*templates.Template{badList}), "a malformed list entry keeps the template")
+}
+
 func TestAllowsIgnoresSharedDecisionsForVersionedTemplates(t *testing.T) {
 	tomcatCVE := withAffectedVersions(newTemplate("http/cves/tomcat-cve.yaml", "tomcat-cve", severity.High, "tomcat", "cve", "tomcat"), "< 9.0.31")
 	for _, patchedFirst := range []bool{true, false} {
