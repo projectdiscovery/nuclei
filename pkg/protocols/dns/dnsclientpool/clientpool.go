@@ -174,7 +174,7 @@ func cache() *clientCache {
 
 func cachedClient(resolvers []string, proxy string) (*Client, error) {
 	pool := cache()
-	key := appendProxyKey(strings.Join(resolvers, ","), proxy)
+	key := appendProxyKey(resolverListKey(resolvers), proxy)
 	if client, ok := pool.get(key); ok {
 		return client, nil
 	}
@@ -202,17 +202,30 @@ type Configuration struct {
 	Proxy string
 }
 
+func resolverListKey(resolvers []string) string {
+	var b strings.Builder
+	b.WriteString(strconv.Itoa(len(resolvers)))
+	for _, r := range resolvers {
+		b.WriteByte(',')
+		b.WriteString(strconv.Itoa(len(r)))
+		b.WriteByte(':')
+		b.WriteString(r)
+	}
+	return b.String()
+}
+
 // Hash returns the hash of the configuration to allow client pooling
 func (c *Configuration) Hash() string {
 	builder := &strings.Builder{}
 	builder.WriteString("r")
 	builder.WriteString(strconv.Itoa(c.Retries))
 	builder.WriteString("l")
-	builder.WriteString(strings.Join(c.Resolvers, ""))
+	builder.WriteString(resolverListKey(c.Resolvers))
 	builder.WriteString("p")
+	builder.WriteString(strconv.Itoa(len(c.Proxy)))
+	builder.WriteByte(':')
 	builder.WriteString(c.Proxy)
-	hash := builder.String()
-	return hash
+	return builder.String()
 }
 
 // Get creates or gets a client for the protocol based on custom configuration
@@ -232,7 +245,7 @@ func Get(options *types.Options, configuration *Configuration) (*Client, error) 
 	}
 	// The resolvers and proxy that apply depend on scan options, so both are
 	// part of the key: scans with different settings must not share a client.
-	hash := appendProxyKey(configuration.Hash()+"|"+strings.Join(resolvers, ","), proxy)
+	hash := appendProxyKey(configuration.Hash()+"|"+resolverListKey(resolvers), proxy)
 	pool := cache()
 	if client, ok := pool.get(hash); ok {
 		return client, nil
