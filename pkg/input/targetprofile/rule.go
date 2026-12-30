@@ -81,13 +81,23 @@ func compileRule(sel selector, templatesDir string) (*rule, error) {
 
 // matches reports whether the template described by m is selected.
 func (r *rule) matches(m *index.Metadata) bool {
+	return r.matchesWithVersion(m, true)
+}
+
+// matchesIgnoringVersion reports whether the template described by m would be
+// selected if the detected version were ignored.
+func (r *rule) matchesIgnoringVersion(m *index.Metadata) bool {
+	return r.matchesWithVersion(m, false)
+}
+
+func (r *rule) matchesWithVersion(m *index.Metadata, checkVersion bool) bool {
 	if !r.filter.Matches(m) {
 		return false
 	}
 	if len(r.paths) > 0 && !slices.ContainsFunc(r.paths, func(path string) bool { return underPath(m.FilePath, path) }) {
 		return false
 	}
-	return r.matchesTech(m)
+	return r.matchesTech(m, checkVersion)
 }
 
 // matchesTech implements tech-aware selection: templates bound to a product run
@@ -96,12 +106,12 @@ func (r *rule) matches(m *index.Metadata) bool {
 // too because product metadata is sometimes imprecise (CVE-2020-1938 targets
 // Tomcat but declares product "geode"). Erring on running a template keeps
 // coverage when metadata and the target's tech list disagree.
-func (r *rule) matchesTech(m *index.Metadata) bool {
+func (r *rule) matchesTech(m *index.Metadata, checkVersion bool) bool {
 	if len(r.tech) == 0 || m.Product == "" {
 		return true
 	}
 	if _, ok := r.tech[normalizeTech(m.Product)]; ok {
-		return !r.outsideAffectedVersions(m)
+		return !checkVersion || !r.outsideAffectedVersions(m)
 	}
 	for _, tag := range m.Tags {
 		if _, ok := r.tech[normalizeTech(tag)]; ok {

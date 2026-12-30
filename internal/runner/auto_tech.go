@@ -98,20 +98,79 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 
 // versionSkips counts the template runs, and their requests, that profiles
 // leave out only because of the detected version. Targets share selections,
-// so each selection is checked once and counted per target.
+// so each selection is checked once and counted per target. Self-contained
+// templates run without a target selection, and an origin-scoped template
+// runs once per origin and custom IP when no target there selects it.
 func (r *Runner) versionSkips(profiles *targetprofile.Registry, tpls []*templates.Template) (runs, requests int) {
+	var regular, originScoped []*templates.Template
+	for _, template := range tpls {
+		if template.SelfContained {
+			continue
+		}
+		if template.IsOriginScoped() {
+			originScoped = append(originScoped, template)
+		} else {
+			regular = append(regular, template)
+		}
+	}
+	type originTarget struct {
+		input     contextargs.MetaInput
+		selection *targetprofile.Selection
+	}
 	targets := make(map[*targetprofile.Selection]int)
+	var originTargets []originTarget
 	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
-		if selection, ok := profiles.For(input).(*targetprofile.Selection); ok {
+		selection, _ := profiles.For(input).(*targetprofile.Selection)
+		if selection != nil {
 			targets[selection]++
+		}
+		if len(originScoped) > 0 {
+			originTargets = append(originTargets, originTarget{
+				input:     contextargs.MetaInput{Input: input.Input, CustomIP: input.CustomIP},
+				selection: selection,
+			})
 		}
 		return true
 	})
 	for selection, count := range targets {
-		for _, template := range tpls {
+		for _, template := range regular {
 			if selection.SkipsForVersion(template.Path) {
 				runs += count
 				requests += count * template.TotalRequests
+			}
+		}
+	}
+	for _, template := range originScoped {
+		type originState struct {
+			runs    bool
+			skipped bool
+		}
+		origins := make(map[string]*originState)
+		for i := range originTargets {
+			target := &originTargets[i]
+			key, scoped := core.OriginScopeKey(template, &target.input)
+			if !scoped {
+				if target.selection != nil && target.selection.SkipsForVersion(template.Path) {
+					runs++
+					requests += template.TotalRequests
+				}
+				continue
+			}
+			state := origins[key]
+			if state == nil {
+				state = &originState{}
+				origins[key] = state
+			}
+			if target.selection == nil || target.selection.Allows(template.Path) {
+				state.runs = true
+			} else if target.selection.SkipsForVersion(template.Path) {
+				state.skipped = true
+			}
+		}
+		for _, state := range origins {
+			if state.skipped && !state.runs {
+				runs++
+				requests += template.TotalRequests
 			}
 		}
 	}

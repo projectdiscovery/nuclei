@@ -359,6 +359,38 @@ func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	require.False(t, patched.SkipsForVersion(thinkphpRCE.Path), "unknown to Prepare")
 }
 
+func TestSkipsForVersionRequiresVersionToBeTheOnlyFilter(t *testing.T) {
+	tomcatCVE := withAffectedVersions(newTemplate("http/cves/tomcat-cve.yaml", "tomcat-cve", severity.High, "tomcat", "cve"), "< 9.0.31")
+	for name, sel := range map[string]selector{
+		"severity": {
+			keyTech:        []string{"tomcat"},
+			keyTechVersion: []string{"tomcat=10.1.0"},
+			keySeverity:    []string{"info"},
+		},
+		"path": {
+			keyTech:        []string{"tomcat"},
+			keyTechVersion: []string{"tomcat=10.1.0"},
+			keyTemplates:   []string{"network/"},
+		},
+		"tech": {
+			keyTech:        []string{"php"},
+			keyTechVersion: []string{"tomcat=10.1.0"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := NewRegistry(templatesDir)
+			compiled, err := r.internRule(sel)
+			require.NoError(t, err)
+			r.Bind(input("https://patched.example"), r.internSelection([]*rule{compiled}))
+			r.Prepare([]*templates.Template{tomcatCVE})
+
+			selection := r.For(input("https://patched.example")).(*Selection)
+			require.False(t, selection.Allows(tomcatCVE.Path))
+			require.False(t, selection.SkipsForVersion(tomcatCVE.Path), "the version is not why the template is skipped")
+		})
+	}
+}
+
 func TestBindTechFailsOpenOnPrereleaseConstraintBoundAndMalformedRanges(t *testing.T) {
 	letterBound := withAffectedVersions(newTemplate("http/cves/openssl-letter.yaml", "openssl-letter", severity.High, "openssl", "cve", "openssl"), "< 1.0.1g")
 	badList := withAffectedVersions(newTemplate("http/cves/tomcat-list.yaml", "tomcat-list", severity.High, "tomcat", "cve", "tomcat"), "< 1.0", 2.0)

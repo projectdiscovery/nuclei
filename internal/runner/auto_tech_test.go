@@ -173,6 +173,59 @@ func TestVersionSkipsCountsEveryTargetOfASelection(t *testing.T) {
 	require.Equal(t, 4, requests)
 }
 
+func TestVersionSkipsSkipsSelfContainedTemplates(t *testing.T) {
+	selfContained := &templates.Template{ID: "tomcat-self", Path: "/templates/http/cves/tomcat-self.yaml", SelfContained: true, TotalRequests: 2, Info: model.Info{
+		Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{"< 9.0.31"}},
+	}}
+	profiles := targetprofile.NewRegistry("/templates")
+	patched := map[string][]string{"tomcat": {"10.1.0"}}
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example"), []string{"tomcat"}, patched))
+	require.NoError(t, profiles.BindTech(metaInput("https://b.example"), []string{"tomcat"}, patched))
+	profiles.Prepare([]*templates.Template{selfContained})
+
+	r := &Runner{inputProvider: provider.NewSimpleInputProviderWithUrls("", "https://a.example", "https://b.example")}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{selfContained})
+	require.Zero(t, runs, "a self-contained template runs without a target selection")
+	require.Zero(t, requests)
+}
+
+func TestVersionSkipsCountsOriginScopedOncePerOriginAndIP(t *testing.T) {
+	originCVE := &templates.Template{
+		ID: "tomcat-origin", Path: "/templates/http/cves/tomcat-origin.yaml", TotalRequests: 2,
+		RequestsHTTP: []*httpprotocol.Request{{Path: []string{"{{RootURL}}/health"}}},
+		Info: model.Info{
+			Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{"< 9.0.31"}},
+		},
+	}
+	require.True(t, originCVE.IsOriginScoped())
+
+	profiles := targetprofile.NewRegistry("/templates")
+	patched := map[string][]string{"tomcat": {"10.1.0"}}
+	inputs := []*contextargs.MetaInput{
+		metaInput("https://a.example/app"),
+		metaInput("https://a.example/other"),
+		{Input: "https://a.example/app", CustomIP: "192.0.2.10"},
+		metaInput("https://b.example/"),
+		metaInput("https://c.example/app"),
+		metaInput("https://c.example/other"),
+	}
+	for i, input := range inputs {
+		versions := patched
+		if i == len(inputs)-1 {
+			versions = map[string][]string{"tomcat": {"9.0.30"}}
+		}
+		require.NoError(t, profiles.BindTech(input, []string{"tomcat"}, versions))
+	}
+	profiles.Prepare([]*templates.Template{originCVE})
+
+	source := provider.NewSimpleInputProvider()
+	source.Inputs = inputs
+	r := &Runner{inputProvider: source}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{originCVE})
+	require.Equal(t, 3, runs, "one skip each for two origins on a.example, its custom IP, and b.example, none for c.example where a target runs it")
+	require.Equal(t, 6, requests)
+}
+
 func TestDetectedTechKeepsAnAmbiguousVersionUnknown(t *testing.T) {
 	cve := &templates.Template{ID: "php-cve", Path: "/templates/http/cves/php-cve.yaml", Info: model.Info{
 		Metadata: map[string]any{"product": "php", "affected-versions": []any{">= 8.2.0, < 8.2.5"}},

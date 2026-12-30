@@ -298,7 +298,7 @@ func (s *Selection) SkipsForVersion(templatePath string) bool {
 	m := s.registry.metadata[templatePath]
 	s.registry.mu.RUnlock()
 
-	return m != nil && !s.Allows(templatePath) && slices.ContainsFunc(s.rules, func(r *rule) bool { return r.outsideAffectedVersions(m) })
+	return m != nil && !s.Allows(templatePath) && slices.ContainsFunc(s.rules, func(r *rule) bool { return r.matchesIgnoringVersion(m) })
 }
 
 // Key identifies the selection: the canonical keys of its rules, sorted. Targets
