@@ -79,6 +79,15 @@ var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 func main() {
 	options.Logger = gologger.DefaultLogger
 
+	// Deferred first so that it runs last, after the other deferred cleanups
+	// such as finalizing the profiles, since fatalf exits the process.
+	var outputErr error
+	defer func() {
+		if outputErr != nil {
+			fatalf("Could not write all results to the output file: %s\n", outputErr)
+		}
+	}()
+
 	defer cleanupInlineSecretsDirs()
 
 	// enables CLI specific configs mostly interactive behavior
@@ -356,8 +365,9 @@ func main() {
 	}
 	// Checked after Close so that the upload and exporters have been flushed.
 	// A scan whose results are not all in the output file must not exit 0.
-	if err := nucleiRunner.OutputError(); err != nil {
-		fatalf("Could not write all results to the output file: %s\n", err)
+	// The deferred call above reports it and exits 1.
+	if outputErr = nucleiRunner.OutputError(); outputErr != nil {
+		return
 	}
 	// on successful execution remove the resume file in case it exists
 	if fileutil.FileExists(resumeFileName) {
