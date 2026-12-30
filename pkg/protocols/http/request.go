@@ -677,6 +677,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 		// ignore any context cancellation and in-transit execution errors
 		return nil
 	}
+	// A worker cancelled before it sends, or while it waits on the rate limit,
+	// may leave no result behind.
+	if err := input.Context().Err(); err != nil {
+		return err
+	}
 
 	return requestsError(spmHandler.CombinedResults(), skipped.Load())
 }

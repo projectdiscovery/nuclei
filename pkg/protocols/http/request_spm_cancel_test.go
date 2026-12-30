@@ -3,12 +3,17 @@ package http_test
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -241,4 +246,74 @@ func TestParallelStopAtFirstMatchDoesNotWaitForBudgetAfterCancel(t *testing.T) {
 	require.Zero(t, matches.Load())
 	require.Error(t, err)
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// A parallel worker cancelled while it waits for a rate-limit token may leave
+// no result, so the input's cancel has to be reported after Wait. The worker
+// picks its way out at random, so the case runs several times.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestParallelPreservesCancelWhileWaitingForRateLimit(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		name := "stop_at_first_match_disabled"
+		if stop {
+			name = "stop_at_first_match"
+		}
+		t.Run(name, func(t *testing.T) {
+			for range 4 {
+				require.ErrorIs(t, executeCancelledWhileRateLimited(t, stop), context.Canceled)
+			}
+		})
+	}
+}
+
+//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func executeCancelledWhileRateLimited(t *testing.T, stop bool) error {
+	t.Helper()
+
+	arrived := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		arrived <- struct{}{}
+	}))
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	// one token a minute: the second request waits on the limiter
+	options.RateLimit = 1
+	options.RateLimitDuration = time.Minute
+	testutils.Init(options)
+	defer testutils.Cleanup(options)
+
+	req := &httpprotocol.Request{
+		ID:               "spm-parallel-cancel-rate-limit",
+		Method:           methodGet(),
+		Path:             []string{skipPathPayload},
+		Payloads:         map[string]any{"v": numberedPayloads(2)},
+		Threads:          1,
+		StopAtFirstMatch: stop,
+		Operators:        matchStatusOK(),
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   req.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: skipTestName},
+	})
+	defer executerOpts.RateLimiter.Stop()
+	executerOpts.HostErrorsCache = newDownHostErrorsCache(false)
+	require.NoError(t, req.Compile(executerOpts))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-arrived:
+			time.Sleep(100 * time.Millisecond)
+		case <-time.After(10 * time.Second):
+		}
+		cancel()
+	}()
+
+	return req.ExecuteWithResults(contextargs.NewWithInput(ctx, server.URL),
+		make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
 }
