@@ -272,7 +272,10 @@ func (request *Request) isInSMBDenyList(displayPath string) (string, bool) {
 		if !strings.EqualFold(ruleTarget.Host, target.Host) || !strings.EqualFold(ruleTarget.Share, target.Share) {
 			continue
 		}
-		if ruleTarget.Path == "." || ruleTarget.Path == target.Path || strings.HasPrefix(target.Path, ruleTarget.Path+"/") {
+		// SMB paths ignore case, like the host and share above
+		dir := ruleTarget.Path + "/"
+		if ruleTarget.Path == "." || strings.EqualFold(ruleTarget.Path, target.Path) ||
+			(len(target.Path) > len(dir) && strings.EqualFold(target.Path[:len(dir)], dir)) {
 			return rule, true
 		}
 	}

@@ -269,6 +269,7 @@ func TestGetInputPathsSMBValidatesPath(t *testing.T) {
 		for _, rule := range []string{
 			`\\fs01\share\private`, `//fs01/share/private`, `smb://fs01/share/private`, `//fs01/share/private/`,
 			`//fs01/share/private/secret.txt`, `smb://fs01/share/private/secret.txt`, `\\FS01\share\private\secret.txt`,
+			`\\fs01\share\Private`, `//fs01/SHARE/PRIVATE/`, `//fs01/share/private/SECRET.txt`, `smb://fs01/share/Private/Secret.TXT`,
 		} {
 			req := compile([]string{"all"}, []string{rule}, false)
 			require.Empty(t, collect(t, req, `\\fs01\share\private\secret.txt`), rule)
