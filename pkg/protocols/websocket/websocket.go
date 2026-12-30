@@ -551,6 +551,8 @@ func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Co
 			if request.CompiledOperators != nil {
 				values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{req.Name: bufferStr}, request.Extract)
 				maps.Copy(inputEvents, values)
+				// The next inputs render from payloadValues.
+				maps.Copy(payloadValues, values)
 			}
 		}
 	}
