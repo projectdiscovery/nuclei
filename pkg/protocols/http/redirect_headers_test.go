@@ -46,6 +46,7 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 			{Key: "X-Secret-Dup", Value: "same-value"},
 		}}),
 		authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "session", Value: "from-secret"}}}),
+		authx.NewQueryAuthStrategy(&authx.Secret{Params: []authx.KV{{Key: "api_key", Value: "from-secret"}}}),
 	}})
 	generated.attachRedirectSensitiveHeaders()
 
@@ -57,6 +58,7 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	require.Contains(t, generated.redirectSecretHeaders, "x-secret-dup", "a secrets header is tracked even when its value matches the template")
 	require.Contains(t, generated.redirectSecretHeaders, "cookie")
 	require.Contains(t, generated.redirectSecretCookies, "session")
+	require.Contains(t, generated.redirectSecretQueryParams, "api_key", "query auth parameters must be tracked for Referer scrubbing")
 	require.NotContains(t, generated.redirectSecretCookies, "template", "template cookies are not secret credentials")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-template")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-probe", "template-only headers must stay unmarked")
@@ -73,6 +75,21 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	plainGenerated.ApplyAuth(testHeaderAuthProvider{})
 	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "x-probe")
 	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "X-Probe")
+}
+
+func TestSetCustomHeadersHostIsCaseInsensitive(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "http://untrusted.test/start", nil)
+	require.NoError(t, err)
+	generated := &generatedRequest{request: req}
+	request := &Request{
+		customHeaders: map[string]string{"host": "trusted.test"},
+		options:       &protocols.ExecutorOptions{},
+	}
+	request.setCustomHeaders(generated)
+
+	require.Equal(t, "trusted.test", req.Host, "a lowercase -H host must override req.Host")
+	require.Empty(t, req.Header.Get("host"), "the CLI host must not remain as a duplicate header")
+	require.Contains(t, generated.redirectSensitiveHeaders, "host")
 }
 
 func TestSkipSecretFileDoesNotAttachRedirectProvider(t *testing.T) {

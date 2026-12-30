@@ -116,6 +116,9 @@ type generatedRequest struct {
 	// every hop without stripping unrelated CLI or template values.
 	redirectSecretHeaders map[string]struct{}
 	redirectSecretCookies map[string]struct{}
+	// redirectSecretQueryParams tracks query parameter names applied by auth
+	// strategies so Go-generated Referer headers do not forward them on redirect.
+	redirectSecretQueryParams map[string]struct{}
 }
 
 // authoredRawBody returns the body the template wrote for this raw request. The
@@ -175,6 +178,9 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 			for _, name := range authx.CookieNames(strategy) {
 				g.markRedirectSecretCookie(name)
 			}
+			for _, name := range authx.QueryNames(strategy) {
+				g.markRedirectSecretQueryParam(name)
+			}
 			strategy.ApplyOnRR(g.request)
 		}
 	}
@@ -193,6 +199,9 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 			}
 			for _, name := range authx.CookieNames(strategy) {
 				g.markRedirectSecretCookie(name)
+			}
+			for _, name := range authx.QueryNames(strategy) {
+				g.markRedirectSecretQueryParam(name)
 			}
 			g.rawRequest.ApplyAuthStrategy(strategy)
 		}

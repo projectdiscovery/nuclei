@@ -3187,9 +3187,10 @@ func (request *Request) setCustomHeaders(req *generatedRequest) {
 			req.rawRequest.Headers[k] = v
 		} else {
 			kk, vv := strings.TrimSpace(k), strings.TrimSpace(v)
-			// NOTE(dwisiswant0): Do we really not need to convert it first into
-			// lowercase?
-			if kk == "Host" {
+			// Header names are case-insensitive: a CLI -H 'host: ...' must set
+			// req.Host just like -H 'Host: ...', otherwise the template's Host
+			// stays installed and is later trusted by the redirect origin check.
+			if strings.EqualFold(kk, "Host") {
 				req.request.Host = vv
 				if shouldMarkCustomHeader(k) {
 					req.markRedirectSensitiveHeader(k)

@@ -303,6 +303,92 @@ func TestRedirectSecretsAreScopedOnEveryHop(t *testing.T) {
 	}
 }
 
+func TestStripRedirectQueryAuthParamsFromGeneratedReferer(t *testing.T) {
+	initialReq, err := http.NewRequest(http.MethodGet, "http://origin.test/start?api_key=secret&keep=1", nil)
+	require.NoError(t, err)
+	destReq, err := http.NewRequest(http.MethodGet, "http://target.test/next", nil)
+	require.NoError(t, err)
+	ctx := WithRedirectSecretQueryParams(context.Background(), map[string]struct{}{"api_key": {}})
+	destReq = destReq.WithContext(ctx)
+	destReq.Header.Set("Referer", "http://origin.test/start?api_key=secret&keep=1")
+
+	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
+
+	require.Equal(t, "http://origin.test/start?keep=1", destReq.Header.Get("Referer"))
+}
+
+func TestStripRedirectPreservesExplicitReferer(t *testing.T) {
+	initialReq, err := http.NewRequest(http.MethodGet, "http://origin.test/start", nil)
+	require.NoError(t, err)
+	initialReq.Header.Set("Referer", "http://ref.example/page?api_key=explicit")
+	destReq, err := http.NewRequest(http.MethodGet, "http://target.test/next", nil)
+	require.NoError(t, err)
+	ctx := WithRedirectSecretQueryParams(context.Background(), map[string]struct{}{"api_key": {}})
+	destReq = destReq.WithContext(ctx)
+	destReq.Header.Set("Referer", "http://ref.example/page?api_key=explicit")
+
+	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
+
+	require.Equal(t, "http://ref.example/page?api_key=explicit", destReq.Header.Get("Referer"))
+}
+
+func TestRedirectRefererDoesNotCarryDestinationQuerySecret(t *testing.T) {
+	var targetQuery, leakedReferer atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetQuery.Store(r.URL.Query().Get("api_key"))
+		http.Redirect(w, r, "http://unrelated.test/landed", http.StatusFound)
+	}))
+	defer target.Close()
+	unrelated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leakedReferer.Store(r.Header.Get("Referer"))
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer unrelated.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://target.test/next", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	originAddr := origin.Listener.Addr().String()
+	targetAddr := target.Listener.Addr().String()
+	unrelatedAddr := unrelated.Listener.Addr().String()
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		switch host {
+		case "origin.test":
+			return (&net.Dialer{}).DialContext(ctx, network, originAddr)
+		case "target.test":
+			return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+		case "unrelated.test":
+			return (&net.Dialer{}).DialContext(ctx, network, unrelatedAddr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+	secretFile := filepath.Join(t.TempDir(), "secrets.yaml")
+	secret := "static:\n  - type: Query\n    domains:\n      - target.test\n    params:\n      - key: api_key\n        value: from-secret\n"
+	require.NoError(t, os.WriteFile(secretFile, []byte(secret), 0o600))
+	provider, err := authprovider.NewFileAuthProvider(secretFile, nil)
+	require.NoError(t, err)
+
+	req, err := http.NewRequest(http.MethodGet, "http://origin.test/start", nil)
+	require.NoError(t, err)
+	req = req.WithContext(WithRedirectAuthProvider(req.Context(), provider))
+	client := &http.Client{Transport: transport, CheckRedirect: makeCheckRedirectFunc(FollowAllRedirect, 10)}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "from-secret", targetQuery.Load(), "the authorized destination must receive its query credential")
+	referer, _ := leakedReferer.Load().(string)
+	require.NotEmpty(t, referer)
+	require.NotContains(t, referer, "api_key", "a Go-generated Referer must not carry the destination query secret")
+	require.NotContains(t, referer, "from-secret", "a Go-generated Referer must not carry the destination query secret")
+	require.Contains(t, referer, "http://target.test/next")
+}
+
 func TestRedirectPolicyRunsBeforeDestinationAuth(t *testing.T) {
 	called := false
 	strategy := &recordingAuthStrategy{applied: func() { called = true }}

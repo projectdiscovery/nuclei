@@ -49,6 +49,17 @@ func (g *generatedRequest) markRedirectSecretCookie(name string) {
 	g.redirectSecretCookies[name] = struct{}{}
 }
 
+func (g *generatedRequest) markRedirectSecretQueryParam(name string) {
+	name = strings.TrimSpace(name)
+	if g == nil || name == "" {
+		return
+	}
+	if g.redirectSecretQueryParams == nil {
+		g.redirectSecretQueryParams = make(map[string]struct{})
+	}
+	g.redirectSecretQueryParams[name] = struct{}{}
+}
+
 func (g *generatedRequest) attachRedirectSensitiveHeaders() {
 	if g == nil || g.request == nil {
 		return
@@ -59,6 +70,9 @@ func (g *generatedRequest) attachRedirectSensitiveHeaders() {
 	}
 	if len(g.redirectSecretHeaders) > 0 || len(g.redirectSecretCookies) > 0 {
 		ctx = httpclientpool.WithRedirectSecretProvenance(ctx, g.redirectSecretHeaders, g.redirectSecretCookies)
+	}
+	if len(g.redirectSecretQueryParams) > 0 {
+		ctx = httpclientpool.WithRedirectSecretQueryParams(ctx, g.redirectSecretQueryParams)
 	}
 	// A template that opts out of the secret file keeps that opt-out on a
 	// redirect: the destination host gets no secret from the provider, even when

@@ -4,9 +4,12 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
@@ -14,6 +17,90 @@ import (
 type redirectSensitiveHeadersKey struct{}
 type redirectSecretProvenanceKey struct{}
 type redirectAuthProviderKey struct{}
+type redirectSecretQueryParamsKey struct{}
+
+// redirectSecretQueryParams is shared across a request's redirect chain. Query
+// parameters applied by auth strategies are added to it, and generated Referer
+// headers are scrubbed of those names on every hop.
+type redirectSecretQueryParams struct {
+	mu    sync.RWMutex
+	names map[string]struct{}
+}
+
+func (p *redirectSecretQueryParams) add(names ...string) {
+	if p == nil {
+		return
+	}
+	for _, name := range names {
+		name = normalizeQueryName(name)
+		if name == "" {
+			continue
+		}
+		p.mu.Lock()
+		if p.names == nil {
+			p.names = make(map[string]struct{})
+		}
+		p.names[name] = struct{}{}
+		p.mu.Unlock()
+	}
+}
+
+func (p *redirectSecretQueryParams) snapshot() map[string]struct{} {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.names) == 0 {
+		return nil
+	}
+	names := make(map[string]struct{}, len(p.names))
+	for name := range p.names {
+		names[name] = struct{}{}
+	}
+	return names
+}
+
+func (p *redirectSecretQueryParams) hasAny() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.names) > 0
+}
+
+func normalizeQueryName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if decoded, err := url.QueryUnescape(name); err == nil {
+		return decoded
+	}
+	return name
+}
+
+func ensureRedirectSecretQueryParams(ctx context.Context) (context.Context, *redirectSecretQueryParams) {
+	if store, ok := ctx.Value(redirectSecretQueryParamsKey{}).(*redirectSecretQueryParams); ok && store != nil {
+		return ctx, store
+	}
+	store := &redirectSecretQueryParams{names: make(map[string]struct{})}
+	return context.WithValue(ctx, redirectSecretQueryParamsKey{}, store), store
+}
+
+// WithRedirectSecretQueryParams attaches the query parameter names applied by
+// auth strategies so Go-generated Referer headers can be scrubbed of them.
+func WithRedirectSecretQueryParams(ctx context.Context, names map[string]struct{}) context.Context {
+	if len(names) == 0 {
+		return ctx
+	}
+	ctx, store := ensureRedirectSecretQueryParams(ctx)
+	for name := range names {
+		store.add(name)
+	}
+	return ctx
+}
 
 type redirectSecretProvenance struct {
 	headers map[string]struct{}
@@ -27,7 +114,11 @@ func WithRedirectAuthProvider(ctx context.Context, provider authprovider.AuthPro
 	if provider == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, redirectAuthProviderKey{}, provider)
+	ctx = context.WithValue(ctx, redirectAuthProviderKey{}, provider)
+	// Destination strategies can add query credentials on any hop; keep a
+	// shared store even when the initial request has none.
+	ctx, _ = ensureRedirectSecretQueryParams(ctx)
+	return ctx
 }
 
 // WithRedirectSensitiveHeaders marks CLI-supplied header names on ctx. Rule
@@ -100,9 +191,15 @@ func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	cliMarked, _ := ctx.Value(redirectSensitiveHeadersKey{}).(map[string]struct{})
 	provenance := secretProvenance(ctx)
 	provider, hasProvider := ctx.Value(redirectAuthProviderKey{}).(authprovider.AuthProvider)
-	if len(cliMarked) == 0 && len(provenance.headers) == 0 && len(provenance.cookies) == 0 && !hasProvider {
+	queryStore, _ := ctx.Value(redirectSecretQueryParamsKey{}).(*redirectSecretQueryParams)
+	if queryStore == nil && hasProvider {
+		_, queryStore = ensureRedirectSecretQueryParams(ctx)
+	}
+	if len(cliMarked) == 0 && len(provenance.headers) == 0 && len(provenance.cookies) == 0 && !hasProvider && !queryStore.hasAny() {
 		return
 	}
+
+	stripQueryAuthFromReferer(req, via, queryStore)
 
 	_, hostOverrideMarked := cliMarked["host"]
 	inOriginScope := redirectOriginInScope(req.URL.Hostname(), via[0], hostOverrideMarked)
@@ -139,9 +236,65 @@ func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 		// values are removed, so its valid header or cookie is not deleted by
 		// this pass and no unauthorized inherited credential survives.
 		for _, strategy := range provider.LookupURL(req.URL) {
+			queryStore.add(authx.QueryNames(strategy)...)
 			strategy.Apply(req)
 		}
 	}
+}
+
+// stripQueryAuthFromReferer scrubs auth-strategy query parameters from a
+// Referer that Go generated from the previous hop URL. A Referer set explicitly
+// by the template or CLI is left untouched (Go carries it through unchanged).
+func stripQueryAuthFromReferer(req *http.Request, via []*http.Request, store *redirectSecretQueryParams) {
+	if req == nil || req.Header == nil || len(via) == 0 || store == nil || !store.hasAny() {
+		return
+	}
+	if via[0] != nil && via[0].Header.Get("Referer") != "" {
+		return
+	}
+	previous := via[len(via)-1]
+	if previous == nil || previous.URL == nil || req.URL == nil {
+		return
+	}
+	auto := generatedReferer(previous.URL, req.URL)
+	if auto == "" || req.Header.Get("Referer") != auto {
+		return
+	}
+	referer, err := url.Parse(auto)
+	if err != nil {
+		return
+	}
+	values := referer.Query()
+	changed := false
+	for name := range store.snapshot() {
+		if values.Has(name) {
+			values.Del(name)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	referer.RawQuery = values.Encode()
+	if referer.String() == "" {
+		req.Header.Del("Referer")
+		return
+	}
+	req.Header.Set("Referer", referer.String())
+}
+
+// generatedReferer mirrors net/http's refererForURL for a request with no
+// explicit Referer header.
+func generatedReferer(previous, next *url.URL) string {
+	if previous.Scheme == "https" && next.Scheme == "http" {
+		return ""
+	}
+	if previous.User == nil {
+		return previous.String()
+	}
+	copyURL := *previous
+	copyURL.User = nil
+	return copyURL.String()
 }
 
 func redirectOriginInScope(destination string, initial *http.Request, hostOverrideMarked bool) bool {
