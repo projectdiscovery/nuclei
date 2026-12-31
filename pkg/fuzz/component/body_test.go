@@ -115,6 +115,24 @@ func TestBodyXMLSOAPPreservesPrefixesOrderAndSkipsXmlns(t *testing.T) {
 	require.Equal(t, want, string(got))
 }
 
+func TestBodyXMLEmptyRootRemainsFuzzable(t *testing.T) {
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/xml", strings.NewReader(`<r/>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := New(RequestBodyComponent)
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	var keys []string
+	require.NoError(t, bodyComponent.Iterate(func(key string, _ interface{}) error {
+		keys = append(keys, key)
+		return nil
+	}))
+	require.Equal(t, []string{"r"}, keys)
+}
+
 func TestBodyXMLComponentKeepsPayloadMarkup(t *testing.T) {
 	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader(`<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`))
 	require.NoError(t, err)

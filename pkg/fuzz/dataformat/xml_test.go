@@ -108,6 +108,12 @@ func TestXMLMixedContentPreservesOrder(t *testing.T) {
 		require.NoError(t, err, "encode %q", input)
 		require.Equal(t, input, got, "round-trip %q", input)
 	}
+
+	kv, err := x.Decode(`<r><a>foo<![CDATA[bar]]></a></r>`)
+	require.NoError(t, err)
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>foobar</a></r>`, got)
 }
 
 func TestXMLInsertedScalarBesideMapSeq(t *testing.T) {

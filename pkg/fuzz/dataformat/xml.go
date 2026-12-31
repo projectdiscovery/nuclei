@@ -506,6 +506,8 @@ type xmlMixedFrame struct {
 	nextSeq   int
 	hasChild  bool
 	textNodes []interface{}
+	text      strings.Builder
+	segments  int
 }
 
 func xmlChildName(name xml.Name) string {
@@ -581,16 +583,20 @@ func preserveMixedContent(rest string, root map[string]interface{}) {
 			stack = stack[:len(stack)-1]
 			if frame.node != nil && frame.hasChild && len(frame.textNodes) > 0 {
 				frame.node["#text"] = frame.textNodes
+			} else if frame.node != nil && !frame.hasChild && frame.segments > 1 {
+				frame.node["#text"] = frame.text.String()
 			}
 		case xml.CharData:
 			if len(stack) == 0 {
 				continue
 			}
 			text := string(t)
+			parent := stack[len(stack)-1]
+			parent.text.WriteString(text)
+			parent.segments++
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
-			parent := stack[len(stack)-1]
 			seq := parent.nextSeq
 			parent.nextSeq++
 			parent.textNodes = append(parent.textNodes, map[string]interface{}{

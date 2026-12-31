@@ -170,6 +170,11 @@ func xmlFuzzable(key string, value any) bool {
 	if parts[len(parts)-1] == "#text" {
 		return true
 	}
+	if len(parts) == 1 && !strings.HasPrefix(parts[0], "#") {
+		if _, ok := value.(string); ok {
+			return true
+		}
+	}
 	_, ok := XMLTextLeaf(value)
 	return ok
 }
