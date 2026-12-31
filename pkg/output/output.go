@@ -61,7 +61,7 @@ type Writer interface {
 	RequestStatsLog(statusCode, response string)
 	//  WriteStoreDebugData writes the request/response debug data to file
 	WriteStoreDebugData(host, templateID, eventType string, data string)
-	// ResultCount returns the total number of results written
+	// ResultCount returns the total number of matches written
 	ResultCount() int
 }
 
@@ -466,7 +466,10 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 			_, _ = w.outputFile.Write([]byte("\n"))
 		}
 	}
-	w.resultCount.Add(1)
+	// with -matcher-status failed matchers and skipped hosts are written as well
+	if event.MatcherStatus {
+		w.resultCount.Add(1)
+	}
 	return nil
 }
 

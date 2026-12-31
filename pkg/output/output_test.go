@@ -410,3 +410,21 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
 	}
 }
+
+// With -matcher-status the failed matchers and the skipped hosts are written
+// too, but the "N matches found" summary counts only the matches.
+func TestResultCountSkipsFailedMatchers(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{MatcherStatus: true})
+	require.NoError(t, err)
+	out := &testWriteCloser{}
+	w.DisableStdout, w.outputFile = true, out
+
+	require.NoError(t, w.Write(&ResultEvent{TemplateID: "matched", MatcherStatus: true}))
+	require.NoError(t, w.WriteFailure(&InternalWrappedEvent{InternalEvent: InternalEvent{"template-id": "failed"}}))
+	require.NoError(t, w.Write(&ResultEvent{TemplateID: "skipped", Error: "host was skipped as it was found unresponsive"}))
+
+	for _, id := range []string{"matched", "failed", "skipped"} {
+		require.Contains(t, out.String(), id, "every event is still written")
+	}
+	require.Equal(t, 1, w.ResultCount())
+}
