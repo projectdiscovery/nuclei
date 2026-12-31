@@ -90,12 +90,35 @@ func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 // markup appended to the decoded value such as an analyzer probe, are kept as
 // RawXML with the decoded part escaped. Setting the decoded value back restores
 // the escaped form.
+// XMLTextLeaf returns the leaf #text value from a MapSeq repeated-element or
+// mixed-content slice without exposing #seq map metadata.
+func XMLTextLeaf(value interface{}) (interface{}, bool) {
+	list, ok := value.([]interface{})
+	if !ok || len(list) == 0 {
+		return nil, false
+	}
+	last, ok := list[len(list)-1].(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	text, ok := last["#text"]
+	if !ok {
+		return nil, false
+	}
+	if nested, ok := XMLTextLeaf(text); ok {
+		return nested, true
+	}
+	return text, true
+}
+
 func (v *Value) storedValue(key, value string) interface{} {
 	if v.dataFormat != dataformat.XMLDataFormat {
 		return value
 	}
 	decoded := v.decoded[key]
-	if list, ok := decoded.([]interface{}); ok && len(list) > 0 {
+	if leaf, ok := XMLTextLeaf(decoded); ok {
+		decoded = leaf
+	} else if list, ok := decoded.([]interface{}); ok && len(list) > 0 {
 		decoded = list[len(list)-1]
 	}
 	if decoded == value {

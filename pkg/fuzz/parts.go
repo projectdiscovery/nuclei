@@ -289,31 +289,10 @@ func escapePayload(ruleComponent component.Component, key, value string) string 
 	return value
 }
 
-// xmlTextNodeValue extracts the leaf text string from a MapSeq repeated-element
-// or mixed-content #text slice without exposing #seq map metadata.
-func xmlTextNodeValue(value interface{}) (string, bool) {
-	list, ok := value.([]interface{})
-	if !ok || len(list) == 0 {
-		return "", false
-	}
-	last, ok := list[len(list)-1].(map[string]interface{})
-	if !ok {
-		return "", false
-	}
-	text, ok := last["#text"]
-	if !ok {
-		return "", false
-	}
-	if nested, ok := xmlTextNodeValue(text); ok {
-		return nested, true
-	}
-	return types.ToString(text), true
-}
-
 func componentValueString(ruleComponent component.Component, value interface{}) string {
 	if _, ok := ruleComponent.(component.ValueEscaper); ok {
-		if text, ok := xmlTextNodeValue(value); ok {
-			return text
+		if leaf, ok := component.XMLTextLeaf(value); ok {
+			return types.ToString(leaf)
 		}
 	}
 	return types.ToString(value)
@@ -325,8 +304,8 @@ func componentValueString(ruleComponent component.Component, value interface{}) 
 // restore that text leaf instead of the string form of the whole slice.
 func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
 	if _, ok := ruleComponent.(component.ValueEscaper); ok {
-		if text, ok := xmlTextNodeValue(value); ok {
-			return text
+		if leaf, ok := component.XMLTextLeaf(value); ok {
+			return types.ToString(leaf)
 		}
 		if list, ok := value.([]interface{}); ok && len(list) > 0 {
 			return types.ToString(list[len(list)-1])

@@ -335,3 +335,67 @@ func TestExecuteXMLBodyRestoresRepeatedMixedContentElement(t *testing.T) {
 		`<r><a><b>x</b>one</a><a><b>y</b>two</a><c>'</c></r>`,
 	}, got)
 }
+
+func TestExecuteXMLBodyRestoresRepeatedMarkupTextEscaped(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a>1</a><a>&lt;b/&gt;</a><c>2</c></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"r~a", "r~c~#text"},
+		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
+		Body: bodyComponent,
+		keys: []string{"r~a", "r~c~#text"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		`<r><a>1</a><a>'</a><c>2</c></r>`,
+		`<r><a>1</a><a>&lt;b/&gt;</a><c>'</c></r>`,
+	}, got)
+}
+
+func TestBodyXMLRepeatedElementPreservesDecodedPrefixBeforeMarkup(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a>1</a><a>x &amp; y</a><c>2</c></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	require.NoError(t, bodyComponent.SetValue("r~a", "x & y<z/>"))
+	rebuilt, err := bodyComponent.Rebuild()
+	require.NoError(t, err)
+	data, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>1</a><a>x &amp; y<z/></a><c>2</c></r>`, string(data))
+}

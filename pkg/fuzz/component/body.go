@@ -170,13 +170,8 @@ func xmlFuzzable(key string, value any) bool {
 	if parts[len(parts)-1] == "#text" {
 		return true
 	}
-	if list, ok := value.([]interface{}); ok && len(list) > 0 {
-		if m, ok := list[len(list)-1].(map[string]interface{}); ok {
-			_, hasText := m["#text"]
-			return hasText
-		}
-	}
-	return false
+	_, ok := XMLTextLeaf(value)
+	return ok
 }
 
 // SetValue sets a value in the component
