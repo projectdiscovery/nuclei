@@ -1,6 +1,7 @@
 package openapi
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,6 +25,26 @@ func TestOpenAPIAllOfAroundNonObject(t *testing.T) {
 		"enum in a nested allOf": {`{"allOf":[{"type":"string"},{"allOf":[{"$ref":"#/components/schemas/Status"}]}]}`, "open"},
 		"value that fits all":    {`{"allOf":[{"type":"integer"},{"type":"integer","minimum":5}]}`, float64(5)},
 		"type next to the allOf": {`{"type":"string","allOf":[{"maxLength":10}]}`, "string"},
+		"length in a member":     {`{"type":"string","allOf":[{"minLength":10}]}`, "stringstring"},
+		"length next to it":      {`{"type":"string","minLength":10,"allOf":[{"type":"string"}]}`, "stringstring"},
+		"bounds in two members":  {`{"allOf":[{"type":"number","minimum":3},{"type":"integer","maximum":4,"exclusiveMaximum":true}]}`, float64(3)},
+		"minimum":                {`{"type":"integer","allOf":[{"minimum":3},{"minimum":2}]}`, float64(3)},
+		"exclusive minimum":      {`{"type":"integer","allOf":[{"minimum":3},{"minimum":3,"exclusiveMinimum":true}]}`, float64(4)},
+		"maximum":                {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-2}]}`, float64(-3)},
+		"exclusive maximum":      {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-3,"exclusiveMaximum":true}]}`, float64(-4)},
+		"multipleOf":             {`{"type":"integer","minimum":4,"allOf":[{"multipleOf":5}]}`, float64(5)},
+		"format in a member":     {`{"allOf":[{"type":"string","maxLength":100},{"format":"email"}]}`, "email@example.com"},
+		"format next to it":      {`{"type":"string","format":"uuid","allOf":[{"type":"string"}]}`, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"},
+		"example in a member":    {`{"allOf":[{"type":"string","example":"abc"},{"format":"email"}]}`, "abc"},
+		"pattern":                {`{"type":"string","minLength":10,"allOf":[{"type":"string","pattern":"^[A-Z]+$"}]}`, "stringstring"},
+		"pattern Go cannot use":  {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2,"pattern":"^(?=o)"}]}`, "ok"},
+		"items in a member":      {`{"type":"array","allOf":[{"items":{"type":"string"}},{"minItems":2}]}`, []interface{}{"string", "string"}},
+		"second enum value":      {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2}]}`, "ok"},
+		"second own enum value":  {`{"enum":["long","ok"],"allOf":[{"maxLength":2}]}`, "ok"},
+		"no type at all":         {`{"allOf":[{"maxLength":2}]}`, "st"},
+		// a value that breaks only its own schema is still the best one there is
+		"enum of another type":      {`{"allOf":[{"type":"string","enum":[1,2]}]}`, float64(1)},
+		"enum of another type next": {`{"type":"string","allOf":[{"type":"string","enum":[1,2]}]}`, float64(1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := bodyOfTop(t, "3.0.0", statusSchema+`"Top":{"type":"object","properties":{"name":{"type":"string"},"value":`+tc.property+`}}`)
@@ -46,16 +67,62 @@ func TestOpenAPIAllOfWithConstraintOnlyMember(t *testing.T) {
 	}
 }
 
-// No value is both an object and a string, so there is no request.
-func TestOpenAPIAllOfWithConflictingTypesIsSkipped(t *testing.T) {
-	require.Empty(t, parseRecursive(t, specWithSchemas(`"Top":{"type":"object","required":["value"],"properties":{"value":{"allOf":[{"type":"object"},{"type":"string"}]}}}`)))
+// OpenAPI 3.1 writes an exclusive bound as a number.
+func TestOpenAPIAllOfNumericExclusiveBounds(t *testing.T) {
+	for property, expected := range map[string]float64{
+		`{"type":["integer","null"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMinimum":2}]}`:   4,
+		`{"type":["integer","null"],"allOf":[{"exclusiveMaximum":-3},{"exclusiveMaximum":-2}]}`: -4,
+	} {
+		body := bodyOfTop(t, "3.1.0", `"Top":{"type":"object","properties":{"value":`+property+`}}`)
+		require.Equal(t, map[string]interface{}{"value": expected}, body)
+	}
+}
+
+// A read-only property is left out of requests also when it is required, and an
+// example without it still fits its schema.
+func TestOpenAPIAllOfWithRequiredReadOnlyProperty(t *testing.T) {
+	item := `"Item":{"type":"object","required":["id","name"],"properties":{"id":{"type":"string","readOnly":true},"name":{"type":"string"}}},`
+	body := bodyOfTop(t, "3.0.0", item+`"Items":{"type":"array","items":{"$ref":"#/components/schemas/Item"}},
+"Top":{"type":"object","properties":{"list":{"minItems":2,"allOf":[{"$ref":"#/components/schemas/Items"}]}}}`)
+	name := map[string]interface{}{"name": "string"}
+	require.Equal(t, map[string]interface{}{"list": []interface{}{name, name}}, body)
+
+	body = bodyOfTop(t, "3.0.0", item+`"Top":{"allOf":[{"type":"object","properties":{"owner":{"description":"the owner"}}},{"type":"object","properties":{"owner":{"$ref":"#/components/schemas/Item"}}}]}`)
+	require.Equal(t, map[string]interface{}{"owner": name}, body)
+}
+
+// No value fits all members, so there is no request.
+func TestOpenAPIAllOfWithoutCommonValueIsSkipped(t *testing.T) {
+	for name, property := range map[string]string{
+		"object and string":        `{"allOf":[{"type":"object"},{"type":"string"}]}`,
+		"integer and string":       `{"allOf":[{"type":"integer"},{"type":"string"}]}`,
+		"own type and member type": `{"type":"integer","allOf":[{"type":"string"}]}`,
+		"two enums":                `{"allOf":[{"enum":["a"]},{"enum":["b"]}]}`,
+		"two const values":         `{"allOf":[{"const":"a"},{"const":"b"}]}`,
+		"enum that is too long":    `{"allOf":[{"enum":["long"]},{"maxLength":2}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := specWithSchemas(`"Top":{"type":"object","properties":{"value":` + property + `}}`)
+			require.Empty(t, parseRecursive(t, strings.Replace(spec, "3.0.0", "3.1.0", 1)))
+		})
+	}
+}
+
+// Alternatives that only list required properties constrain the object they are in.
+func TestOpenAPIAlternativesWithOnlyRequired(t *testing.T) {
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		for _, typ := range []string{`"type":"object",`, ``} {
+			body := bodyOfTop(t, "3.0.0", `"Top":{`+typ+`"properties":{"a":{"type":"string"},"b":{"type":"integer"}},"`+keyword+`":[{"required":["a"]},{"required":["b"]}]}`)
+			require.Equal(t, map[string]interface{}{"a": "string", "b": float64(0)}, body, keyword+typ)
+		}
+	}
 }
 
 // A schema without a type accepts any value. One such property or list item used
 // to drop the request with all its other properties.
 func TestOpenAPIUntypedPropertyKeepsRequest(t *testing.T) {
-	body := bodyOfTop(t, "3.0.0", `"Top":{"type":"object","properties":{"name":{"type":"string"},"meta":{"title":"Meta"},"list":{"type":"array","items":{}}}}`)
-	require.Equal(t, map[string]interface{}{"name": "string", "meta": "string", "list": []interface{}{"string"}}, body)
+	body := bodyOfTop(t, "3.0.0", `"Top":{"type":"object","properties":{"name":{"type":"string"},"meta":{"title":"Meta"},"code":{"maxLength":2},"map":{"additionalProperties":{"type":"integer"}},"list":{"type":"array","items":{}}}}`)
+	require.Equal(t, map[string]interface{}{"name": "string", "meta": "string", "code": "st", "map": map[string]interface{}{"additionalPropertyName": float64(0)}, "list": []interface{}{"string"}}, body)
 }
 
 // A schema with only additionalProperties is a map. Without a sample entry its
@@ -65,9 +132,12 @@ func TestOpenAPIAdditionalProperties(t *testing.T) {
 		additional string
 		expected   map[string]interface{}
 	}{
-		"typed":     {`{"type":"integer"}`, map[string]interface{}{"additionalPropertyName": float64(0)}},
-		"untyped":   {`{}`, map[string]interface{}{"additionalPropertyName": "string"}},
-		"recursive": {`{"$ref":"#/components/schemas/Top"}`, map[string]interface{}{}},
+		"typed":   {`{"type":"integer"}`, map[string]interface{}{"additionalPropertyName": float64(0)}},
+		"untyped": {`{}`, map[string]interface{}{"additionalPropertyName": "string"}},
+		"required read-only": {`{"type":"object","required":["id"],"properties":{"id":{"type":"string","readOnly":true},"name":{"type":"string"}}}`,
+			map[string]interface{}{"additionalPropertyName": map[string]interface{}{"name": "string"}}},
+		"overlapping oneOf": {`{"oneOf":[{"type":"number"},{"type":"integer"}]}`, map[string]interface{}{"additionalPropertyName": float64(0)}},
+		"recursive":         {`{"$ref":"#/components/schemas/Top"}`, map[string]interface{}{}},
 		"no example": {`{"type":"object","properties":{"v":{"allOf":[{"type":"object"},{"type":"string"}]}}}`,
 			map[string]interface{}{}},
 		"false": {`false`, map[string]interface{}{}},
@@ -84,6 +154,21 @@ func TestOpenAPIAdditionalPropertiesNextToProperties(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"id": "string"}, body)
 }
 
+// The sample entry must not bring back a read-only property that has its name, and
+// it must respect maxProperties and propertyNames.
+func TestOpenAPIAdditionalPropertiesWithoutRoom(t *testing.T) {
+	for name, rest := range map[string]string{
+		"read-only property": `"properties":{"additionalPropertyName":{"type":"integer","readOnly":true}}`,
+		"maxProperties":      `"maxProperties":0`,
+		"propertyNames":      `"propertyNames":{"enum":["en","fr"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := bodyOfTop(t, "3.1.0", `"Top":{"type":"object","additionalProperties":{"type":"string"},`+rest+`}`)
+			require.Empty(t, body)
+		})
+	}
+}
+
 // OpenAPI 3.1 const is the only allowed value and does not need a type, so it
 // must not be taken for a schema that accepts any value.
 func TestOpenAPIUntypedConst(t *testing.T) {
@@ -91,13 +176,19 @@ func TestOpenAPIUntypedConst(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"kind": "cat"}, body)
 }
 
-// An untyped schema with "not" does not accept every value, so there is no request.
-func TestOpenAPIUntypedNotIsSkipped(t *testing.T) {
-	require.Empty(t, parseRecursive(t, specWithSchemas(`"Top":{"type":"object","properties":{"value":{"not":{"type":"string"}}}}`)))
+// An untyped schema with "not" does not accept every value, and the OpenAPI 3.1
+// schema false accepts none, so there is no request.
+func TestOpenAPIUntypedNotAndFalseAreSkipped(t *testing.T) {
+	for _, property := range []string{`{"not":{"type":"string"}}`, `{"allOf":[{"not":{"type":"string"}}]}`, `false`} {
+		t.Run(property, func(t *testing.T) {
+			spec := specWithSchemas(`"Top":{"type":"object","properties":{"value":` + property + `}}`)
+			require.Empty(t, parseRecursive(t, strings.Replace(spec, "3.0.0", "3.1.0", 1)))
+		})
+	}
 }
 
 // Validating a value against an untyped recursive schema does not end, so two
-// allOf members that share such a field must not have it validated.
+// allOf members that share such a field used to overflow the stack.
 func TestOpenAPIAllOfSharedUntypedRecursiveField(t *testing.T) {
 	body := bodyOfTop(t, "3.0.0", `"Rule":{"properties":{"value":{},"and":{"$ref":"#/components/schemas/Rule"}}},
 "A":{"type":"object","properties":{"rule":{"$ref":"#/components/schemas/Rule"}}},
@@ -111,4 +202,20 @@ func TestOpenAPIAllOfSharedTypedRecursiveField(t *testing.T) {
 "Node":{"type":"object","properties":{"kind":{"type":"string","enum":["leaf"]},"next":{"$ref":"#/components/schemas/Node"}}},
 "Top":{"allOf":[{"type":"object","properties":{"node":{"$ref":"#/components/schemas/Plain"}}},{"type":"object","properties":{"node":{"$ref":"#/components/schemas/Node"}}}]}`)
 	require.Equal(t, map[string]interface{}{"node": map[string]interface{}{"kind": "leaf"}}, body)
+}
+
+// An untyped cycle further down does not keep the other fields from being checked.
+func TestOpenAPIAllOfSharedFieldNextToUntypedCycle(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Rule":{"readOnly":true,"properties":{"and":{"$ref":"#/components/schemas/Rule"}}},
+"Plain":{"type":"object","properties":{"kind":{"type":"string"}}},
+"Node":{"type":"object","properties":{"kind":{"type":"string","enum":["leaf"]},"rule":{"$ref":"#/components/schemas/Rule"}}},
+"Top":{"allOf":[{"type":"object","properties":{"node":{"$ref":"#/components/schemas/Plain"}}},{"type":"object","properties":{"node":{"$ref":"#/components/schemas/Node"}}}]}`)
+	require.Equal(t, map[string]interface{}{"node": map[string]interface{}{"kind": "leaf"}}, body)
+}
+
+// An untyped map of itself must end like a typed one.
+func TestOpenAPIUntypedRecursiveMap(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Tree":{"additionalProperties":{"$ref":"#/components/schemas/Tree"}},
+"Top":{"type":"object","properties":{"name":{"type":"string"},"tree":{"$ref":"#/components/schemas/Tree"}}}`)
+	require.Equal(t, map[string]interface{}{"name": "string", "tree": map[string]interface{}{}}, body)
 }
