@@ -1,8 +1,10 @@
 package openapi
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -38,6 +40,12 @@ func TestOpenAPIAllOfAroundNonObject(t *testing.T) {
 		"example in a member":    {`{"allOf":[{"type":"string","example":"abc"},{"format":"email"}]}`, "abc"},
 		"pattern":                {`{"type":"string","minLength":10,"allOf":[{"type":"string","pattern":"^[A-Z]+$"}]}`, "stringstring"},
 		"pattern Go cannot use":  {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2,"pattern":"^(?=o)"}]}`, "ok"},
+		"pattern under not":      {`{"allOf":[{"type":"string","enum":["ok"]},{"not":{"pattern":"^bad$"}}]}`, "ok"},
+		"nullable enums":         {`{"allOf":[{"type":"string","nullable":true,"enum":["a",null]},{"type":"integer","nullable":true,"enum":[1,null]}]}`, nil},
+		"nullable types":         {`{"allOf":[{"type":"string","nullable":true},{"type":"integer","nullable":true}]}`, nil},
+		"second alternative":     {`{"allOf":[{"type":"object","properties":{"a":{"type":"string"}}},{"anyOf":[{"type":"string"},{"type":"object"}]}]}`, map[string]interface{}{"a": "string"}},
+		"first alternative":      {`{"allOf":[{"anyOf":[{"type":"object"},{"type":"string"}]},{"type":"string"}]}`, "string"},
+		"not all required":       {`{"allOf":[{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}},{"not":{"required":["a","b"]}}]}`, map[string]interface{}{"a": "string", "b": "string"}},
 		"items in a member":      {`{"type":"array","allOf":[{"items":{"type":"string"}},{"minItems":2}]}`, []interface{}{"string", "string"}},
 		"second enum value":      {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2}]}`, "ok"},
 		"second own enum value":  {`{"enum":["long","ok"],"allOf":[{"maxLength":2}]}`, "ok"},
@@ -100,6 +108,11 @@ func TestOpenAPIAllOfWithoutCommonValueIsSkipped(t *testing.T) {
 		"two enums":                `{"allOf":[{"enum":["a"]},{"enum":["b"]}]}`,
 		"two const values":         `{"allOf":[{"const":"a"},{"const":"b"}]}`,
 		"enum that is too long":    `{"allOf":[{"enum":["long"]},{"maxLength":2}]}`,
+		"object and false":         `{"allOf":[{"type":"object"},false]}`,
+		"object and not object":    `{"allOf":[{"type":"object"},{"not":{"type":"object"}}]}`,
+		"numeric bounds":           `{"allOf":[{"type":"integer","minimum":10},{"type":"integer","maximum":0}]}`,
+		"length":                   `{"type":"string","allOf":[{"minLength":9},{"maxLength":2}]}`,
+		"number of items":          `{"type":"array","items":{"type":"string"},"allOf":[{"minItems":3},{"maxItems":2}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := specWithSchemas(`"Top":{"type":"object","properties":{"value":` + property + `}}`)
@@ -108,13 +121,31 @@ func TestOpenAPIAllOfWithoutCommonValueIsSkipped(t *testing.T) {
 	}
 }
 
-// Alternatives that only list required properties constrain the object they are in.
+// Alternatives that only list required properties constrain the object they are
+// in. An object that fits more than one is invalid for oneOf.
 func TestOpenAPIAlternativesWithOnlyRequired(t *testing.T) {
-	for _, keyword := range []string{"anyOf", "oneOf"} {
+	for keyword, expected := range map[string]map[string]interface{}{
+		"anyOf": {"a": "string", "b": float64(0)},
+		"oneOf": {"a": "string"},
+	} {
 		for _, typ := range []string{`"type":"object",`, ``} {
 			body := bodyOfTop(t, "3.0.0", `"Top":{`+typ+`"properties":{"a":{"type":"string"},"b":{"type":"integer"}},"`+keyword+`":[{"required":["a"]},{"required":["b"]}]}`)
-			require.Equal(t, map[string]interface{}{"a": "string", "b": float64(0)}, body, keyword+typ)
+			require.Equal(t, expected, body, keyword+typ)
 		}
+	}
+}
+
+// The example of a format must respect the length as well.
+func TestOpenAPIFormatWithLength(t *testing.T) {
+	for property, expected := range map[string]string{
+		`{"format":"email","maxLength":8}`:                      "a@b.co",
+		`{"type":"string","format":"date-time","maxLength":20}`: "2018-07-23T22:58:00Z",
+		`{"type":"string","format":"uuid","maxLength":32}`:      "f81d4fae7dec11d0a76500a0c91e6bf6",
+		`{"type":"string","format":"password","minLength":12}`:  "stringstring",
+		`{"type":"string","format":"email","maxLength":3}`:      "str",
+	} {
+		body := bodyOfTop(t, "3.0.0", `"Top":{"type":"object","properties":{"value":`+property+`}}`)
+		require.Equal(t, map[string]interface{}{"value": expected}, body)
 	}
 }
 
@@ -154,6 +185,17 @@ func TestOpenAPIAdditionalPropertiesNextToProperties(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"id": "string"}, body)
 }
 
+// A map can be declared next to allOf, but a member may not allow its entry.
+func TestOpenAPIAdditionalPropertiesNextToAllOf(t *testing.T) {
+	for member, expected := range map[string]map[string]interface{}{
+		`{"type":"object"}`: {"additionalPropertyName": "string"},
+		`{"type":"object","additionalProperties":false}`: {},
+	} {
+		body := bodyOfTop(t, "3.0.0", `"Top":{"allOf":[`+member+`],"additionalProperties":{"type":"string"}}`)
+		require.Equal(t, expected, body)
+	}
+}
+
 // The sample entry must not bring back a read-only property that has its name, and
 // it must respect maxProperties and propertyNames.
 func TestOpenAPIAdditionalPropertiesWithoutRoom(t *testing.T) {
@@ -190,10 +232,17 @@ func TestOpenAPIUntypedNotAndFalseAreSkipped(t *testing.T) {
 // Validating a value against an untyped recursive schema does not end, so two
 // allOf members that share such a field used to overflow the stack.
 func TestOpenAPIAllOfSharedUntypedRecursiveField(t *testing.T) {
-	body := bodyOfTop(t, "3.0.0", `"Rule":{"properties":{"value":{},"and":{"$ref":"#/components/schemas/Rule"}}},
+	for name, rule := range map[string]string{
+		"properties":   `{"properties":{"value":{},"and":{"$ref":"#/components/schemas/Rule"}}}`,
+		"alternatives": `{"anyOf":[{"allOf":[{"$ref":"#/components/schemas/Rule"}]},{"properties":{"value":{}}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := bodyOfTop(t, "3.0.0", `"Rule":`+rule+`,
 "A":{"type":"object","properties":{"rule":{"$ref":"#/components/schemas/Rule"}}},
 "Top":{"allOf":[{"$ref":"#/components/schemas/A"},{"$ref":"#/components/schemas/A"}]}`)
-	require.Equal(t, map[string]interface{}{"rule": map[string]interface{}{"value": "string"}}, body)
+			require.Equal(t, map[string]interface{}{"rule": map[string]interface{}{"value": "string"}}, body)
+		})
+	}
 }
 
 // A recursive schema with a type is validated, so its enum value is kept.
@@ -218,4 +267,23 @@ func TestOpenAPIUntypedRecursiveMap(t *testing.T) {
 	body := bodyOfTop(t, "3.0.0", `"Tree":{"additionalProperties":{"$ref":"#/components/schemas/Tree"}},
 "Top":{"type":"object","properties":{"name":{"type":"string"},"tree":{"$ref":"#/components/schemas/Tree"}}}`)
 	require.Equal(t, map[string]interface{}{"name": "string", "tree": map[string]interface{}{}}, body)
+}
+
+// Every level refers to the one below it twice, so a check that follows all
+// references takes minutes for this short document.
+func TestOpenAPIAllOfWithSharedReferencesIsFast(t *testing.T) {
+	schemas := `"N0":{"type":"string"},`
+	for i := 1; i <= 40; i++ {
+		schemas += fmt.Sprintf(`"N%d":{"allOf":[{"$ref":"#/components/schemas/N%d"},{"$ref":"#/components/schemas/N%d"}]},`, i, i-1, i-1)
+	}
+	done := make(chan map[string]interface{}, 1)
+	go func() {
+		done <- bodyOfTop(t, "3.0.0", schemas+`"Top":{"type":"object","properties":{"value":{"enum":["x"],"allOf":[{"$ref":"#/components/schemas/N40"}]}}}`)
+	}()
+	select {
+	case body := <-done:
+		require.Equal(t, map[string]interface{}{"value": "x"}, body)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the check does not end in time")
+	}
 }

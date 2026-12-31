@@ -227,6 +227,12 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		} else if err != ErrNoExample {
 			return ex, err
 		}
+		rest := *schema
+		rest.OneOf = nil
+		if ex, err = openAPIExample(&rest, cache); err != nil {
+			return nil, err
+		}
+		return fitOneAlternative(schema, ex), nil
 	}
 	if len(schema.AnyOf) > 0 {
 		ex, selected, err := firstCandidateExample(schema, schema.AnyOf, cache)
@@ -284,11 +290,21 @@ func isMap(schema *openapi3.Schema) bool {
 	return schema.AdditionalProperties.Has != nil || schema.AdditionalProperties.Schema != nil
 }
 
-// stringExample returns a string of the format of the schema, or else one whose
-// length fits it.
+// shortFormatExamples are used when the usual example of a format is too long.
+var shortFormatExamples = map[string]string{
+	"email":     "a@b.co",
+	"date-time": "2018-07-23T22:58:00Z",
+	"uuid":      "f81d4fae7dec11d0a76500a0c91e6bf6",
+}
+
+// stringExample returns a string whose length fits the schema, and that has its
+// format if there is an example of that length.
 func stringExample(schema *openapi3.Schema) string {
-	if ex := stringFormatExample(schema.Format); ex != "" {
-		return ex
+	for _, ex := range []string{stringFormatExample(schema.Format), shortFormatExamples[schema.Format]} {
+		length := uint64(len(ex))
+		if ex != "" && length >= schema.MinLength && (schema.MaxLength == nil || length <= *schema.MaxLength) {
+			return ex
+		}
 	}
 	example := "string"
 
@@ -309,10 +325,12 @@ func stringExample(schema *openapi3.Schema) string {
 func allOfExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
 	var object map[string]interface{}
 	var values []interface{}
+	var constraints []*openapi3.Schema
 
 	for _, member := range schema.AllOf {
 		candidate, err := openAPIExample(member.Value, cache)
 		if err == ErrNoExample {
+			constraints = append(constraints, allOfParts(member.Value, make(map[*openapi3.Schema]bool))...)
 			continue
 		} else if err != nil {
 			return nil, err
@@ -338,10 +356,53 @@ func allOfExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSch
 	if object == nil {
 		return allOfValue(schema, values, cache)
 	}
+	example, err := withOwnProperties(schema, object, nil, cache)
+	if err != nil {
+		return nil, err
+	}
 	if len(values) > 0 {
+		// a member such as {anyOf: [string, object]} has given one of its
+		// alternatives, and may accept what another member has given
+		for _, candidate := range append([]interface{}{example}, values...) {
+			if couldFit(candidate, schema) {
+				return candidate, nil
+			}
+		}
 		return nil, errNoCommonValue
 	}
-	return withOwnProperties(schema, object, nil, cache)
+	for _, constraint := range constraints {
+		// {not: {required: [a, b]}} accepts some objects, {not: {type: object}} none
+		excludes := constraint.Not != nil || constraint.Always != nil
+		if excludes && !couldFit(example, constraint) && !couldFit(map[string]interface{}{}, constraint) {
+			return nil, errNoCommonValue
+		}
+	}
+	return example, nil
+}
+
+// fitOneAlternative returns the object without the properties that make it fit
+// more than one of the oneOf alternatives, such as {required: [a]} and
+// {required: [b]}. If that is not the reason why it does not fit, it is returned
+// as it is.
+func fitOneAlternative(schema *openapi3.Schema, example interface{}) interface{} {
+	object, ok := example.(map[string]interface{})
+	if !ok || couldFit(object, schema) {
+		return example
+	}
+	for i, selected := range schema.OneOf {
+		reduced := maps.Clone(object)
+		for j, other := range schema.OneOf {
+			for _, name := range other.Value.Required {
+				if i != j && !isRequired(selected.Value, name) {
+					delete(reduced, name)
+				}
+			}
+		}
+		if couldFit(reduced, schema) {
+			return reduced
+		}
+	}
+	return example
 }
 
 // allOfValue returns a value for a schema whose allOf members are not objects.
@@ -356,8 +417,15 @@ func allOfValue(schema *openapi3.Schema, examples []interface{}, cache map[*open
 	if err != nil {
 		return nil, err
 	}
+	value, valueErr := openAPIExample(merged, cache)
+	if merged.Type.Is("null") {
+		value, valueErr = nil, nil
+	}
+	if valueErr == nil && !boundsAllow(merged, value) {
+		return nil, errNoCommonValue
+	}
 	if len(examples) == 0 {
-		return openAPIExample(merged, cache)
+		return value, valueErr
 	}
 
 	var candidates []interface{}
@@ -375,17 +443,17 @@ func allOfValue(schema *openapi3.Schema, examples []interface{}, cache map[*open
 		// Values that break their own schema, such as the numbers in
 		// {type: string, enum: [1, 2]}, are a mistake there and no conflict.
 		allowed = slices.DeleteFunc(slices.Clone(allowed), func(value interface{}) bool {
-			return !fitsSchemas(value, parts[i:i+1], openapi3.DisablePatternValidation())
+			return !couldFit(value, part)
 		})
 		others := slices.Delete(slices.Clone(parts), i, i+1)
 		if len(allowed) > 0 && !slices.ContainsFunc(allowed, func(value interface{}) bool {
-			return fitsSchemas(value, others, openapi3.DisablePatternValidation())
+			return couldFit(value, others...)
 		}) {
 			return nil, errNoCommonValue
 		}
 	}
-	if example, err := openAPIExample(merged, cache); err == nil {
-		candidates = append(candidates, example)
+	if valueErr == nil {
+		candidates = append(candidates, value)
 	}
 	candidates = append(candidates, examples...)
 
@@ -398,6 +466,21 @@ func allOfValue(schema *openapi3.Schema, examples []interface{}, cache map[*open
 		}
 	}
 	return candidates[0], nil
+}
+
+// boundsAllow reports whether the bounds of the schema leave room for a value of
+// the type of the given one, which was built from them.
+func boundsAllow(schema *openapi3.Schema, value interface{}) bool {
+	switch value.(type) {
+	case string:
+		return schema.MaxLength == nil || schema.MinLength <= *schema.MaxLength
+	case []interface{}:
+		return schema.MaxItems == nil || schema.MinItems <= *schema.MaxItems
+	}
+	return fitsSchemas(value, []*openapi3.Schema{{
+		Min: schema.Min, ExclusiveMin: schema.ExclusiveMin,
+		Max: schema.Max, ExclusiveMax: schema.ExclusiveMax,
+	}})
 }
 
 // allOfParts returns the schema and its allOf members, at any depth, as copies
@@ -422,18 +505,22 @@ func allOfParts(schema *openapi3.Schema, seen map[*openapi3.Schema]bool) []*open
 // all the types.
 func mergeConstraints(schemas []*openapi3.Schema) (*openapi3.Schema, error) {
 	merged := *schemas[0]
+	merged.Type = nil
 	for _, schema := range schemas {
 		if schema.Always != nil && !*schema.Always {
 			return nil, errNoCommonValue
 		}
-		if merged.Type == nil {
-			merged.Type = schema.Type
-		} else if schema.Type != nil {
-			common := commonTypes(merged.Type.Slice(), schema.Type.Slice())
-			if len(common) == 0 {
+		if types := schema.Type.Slice(); types != nil {
+			if schema.Nullable {
+				types = append(slices.Clone(types), "null")
+			}
+			if merged.Type != nil {
+				types = commonTypes(merged.Type.Slice(), types)
+			}
+			if len(types) == 0 {
 				return nil, errNoCommonValue
 			}
-			merged.Type = &common
+			merged.Type = (*openapi3.Types)(&types)
 		}
 		if merged.Format == "" {
 			merged.Format = schema.Format
@@ -448,6 +535,9 @@ func mergeConstraints(schemas []*openapi3.Schema) (*openapi3.Schema, error) {
 		merged.MinItems = max(merged.MinItems, schema.MinItems)
 		if merged.MaxLength == nil || schema.MaxLength != nil && *schema.MaxLength < *merged.MaxLength {
 			merged.MaxLength = schema.MaxLength
+		}
+		if merged.MaxItems == nil || schema.MaxItems != nil && *schema.MaxItems < *merged.MaxItems {
+			merged.MaxItems = schema.MaxItems
 		}
 		// numberExample reads an exclusive bound from both fields, so the two
 		// notations can be kept side by side
@@ -470,8 +560,8 @@ func mergeConstraints(schemas []*openapi3.Schema) (*openapi3.Schema, error) {
 }
 
 // commonTypes returns the types that both lists allow. Every integer is a number.
-func commonTypes(a, b []string) openapi3.Types {
-	var common openapi3.Types
+func commonTypes(a, b []string) []string {
+	var common []string
 	for _, typ := range []string{"string", "number", "integer", "boolean", "array", "object", "null"} {
 		allows := func(types []string) bool {
 			return slices.Contains(types, typ) || typ == "integer" && slices.Contains(types, "number")
@@ -592,58 +682,97 @@ func compatibleValue(key string, first, second interface{}, combined, selected *
 	return second
 }
 
+// couldFit reports whether an example is valid for every schema, apart from
+// patterns, because examples are not built from them.
+func couldFit(example interface{}, schemas ...*openapi3.Schema) bool {
+	// without its pattern a schema accepts more, but around a "not" or "oneOf"
+	// it can accept less, so the full check counts as well
+	return fitsSchemas(example, schemas) || fitsSchemas(example, schemas, openapi3.DisablePatternValidation())
+}
+
 // fitsSchemas reports whether an example is valid for every schema.
 func fitsSchemas(example interface{}, schemas []*openapi3.Schema, opts ...openapi3.SchemaValidationOption) bool {
 	generic := toGenericJSON(example)
 	// examples leave out read-only properties, also when they are required
 	opts = append(opts, openapi3.FailFast(), openapi3.VisitAsRequest(), openapi3.DisableReadOnlyValidation())
-	copies := make(map[*openapi3.Schema]*openapi3.Schema)
+	copies := make(map[*openapi3.Schema]*checkableSchema)
 	for _, schema := range schemas {
-		if checkableSchema(schema, copies).VisitJSON(generic, opts...) != nil {
+		if checkable(schema, copies).VisitJSON(generic, opts...) != nil {
 			return false
 		}
 	}
 	return true
 }
 
-// checkableSchema returns a copy of the schema that VisitJSON can check. It first
-// asks IsEmpty, which never returns for an untyped schema that refers to itself,
-// such as Rule: {properties: {and: Rule}}. AllowEmptyValue has no part in the
-// check of a value, but with it IsEmpty answers without following references.
-func checkableSchema(schema *openapi3.Schema, copies map[*openapi3.Schema]*openapi3.Schema) *openapi3.Schema {
-	if checkable, ok := copies[schema]; ok {
-		return checkable
+// maxCheckCost limits how many schemas VisitJSON visits for one value because of
+// allOf, oneOf, anyOf and not. It visits a schema again for every reference to it,
+// so a short document could otherwise keep it busy for minutes.
+const maxCheckCost = 5000
+
+type checkableSchema struct {
+	openapi3.Schema
+	cost int
+}
+
+// checkable returns a copy of the schema that VisitJSON can check:
+//   - It first asks IsEmpty, which never returns for an untyped schema that refers
+//     to itself, such as Rule: {properties: {and: Rule}}. AllowEmptyValue has no
+//     part in the check of a value, but with it IsEmpty answers without following
+//     references.
+//   - It rejects null for a schema without a type, although "nullable" only
+//     applies to schemas with one.
+//   - Combined schemas that cost too much are left out.
+func checkable(schema *openapi3.Schema, copies map[*openapi3.Schema]*checkableSchema) *openapi3.Schema {
+	if done, ok := copies[schema]; ok {
+		return &done.Schema
 	}
-	checkable := *schema
-	checkable.AllowEmptyValue = true
-	copies[schema] = &checkable
+	result := &checkableSchema{Schema: *schema, cost: 1}
+	copies[schema] = result
+	result.AllowEmptyValue = true
 
 	copyRef := func(ref *openapi3.SchemaRef) *openapi3.SchemaRef {
 		if ref == nil || ref.Value == nil {
 			return ref
 		}
-		return &openapi3.SchemaRef{Ref: ref.Ref, Value: checkableSchema(ref.Value, copies)}
+		return &openapi3.SchemaRef{Ref: ref.Ref, Value: checkable(ref.Value, copies)}
 	}
 	for _, ref := range []**openapi3.SchemaRef{
-		&checkable.Not, &checkable.Items, &checkable.Contains, &checkable.PropertyNames,
-		&checkable.If, &checkable.Then, &checkable.Else, &checkable.ContentSchema,
-		&checkable.AdditionalProperties.Schema, &checkable.UnevaluatedItems.Schema, &checkable.UnevaluatedProperties.Schema,
+		&result.Not, &result.Items, &result.Contains, &result.PropertyNames,
+		&result.If, &result.Then, &result.Else, &result.ContentSchema,
+		&result.AdditionalProperties.Schema, &result.UnevaluatedItems.Schema, &result.UnevaluatedProperties.Schema,
 	} {
 		*ref = copyRef(*ref)
 	}
-	for _, refs := range []*openapi3.SchemaRefs{&checkable.AllOf, &checkable.OneOf, &checkable.AnyOf, &checkable.PrefixItems} {
+	for _, refs := range []*openapi3.SchemaRefs{&result.AllOf, &result.OneOf, &result.AnyOf, &result.PrefixItems} {
 		*refs = slices.Clone(*refs)
 		for i, ref := range *refs {
 			(*refs)[i] = copyRef(ref)
 		}
 	}
-	for _, refs := range []*openapi3.Schemas{&checkable.Properties, &checkable.PatternProperties, &checkable.DependentSchemas} {
+	for _, refs := range []*openapi3.Schemas{&result.Properties, &result.PatternProperties, &result.DependentSchemas} {
 		*refs = maps.Clone(*refs)
 		for name, ref := range *refs {
 			(*refs)[name] = copyRef(ref)
 		}
 	}
-	return &checkable
+
+	// the alternative of an anyOf that fits is visited twice
+	combined := slices.Concat(schema.AllOf, schema.OneOf, schema.AnyOf, schema.AnyOf, openapi3.SchemaRefs{schema.Not})
+	cost := 1
+	for _, ref := range combined {
+		if ref != nil && ref.Value != nil {
+			cost += copies[ref.Value].cost
+		}
+	}
+	if cost > maxCheckCost {
+		result.AllOf, result.OneOf, result.AnyOf, result.Not = nil, nil, nil, nil
+	} else {
+		result.cost = cost
+	}
+	if schema.Type == nil && cost == 1 && len(schema.Enum) == 0 && schema.Const == nil {
+		result.Nullable = true
+	}
+	return &result.Schema
 }
 
 // toGenericJSON converts an example to the types a decoded JSON document has.
@@ -668,16 +797,20 @@ func isObjectExample(example interface{}) bool {
 // withOwnProperties adds the properties declared next to allOf, oneOf or anyOf
 // to the example of the combined schemas, which would otherwise drop them.
 func withOwnProperties(schema *openapi3.Schema, combined interface{}, selected *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
-	if len(schema.Properties) == 0 {
-		return combined, nil
-	}
 	merged, ok := combined.(map[string]interface{})
-	if !ok {
+	if !ok || len(schema.Properties) == 0 && (len(merged) > 0 || !isMap(schema)) {
 		return combined, nil
 	}
 	own, err := objectExample(schema, cache)
 	if err != nil {
 		return nil, err
+	}
+	if len(schema.Properties) == 0 {
+		// the sample entry of a map, which the combined schemas may not allow
+		if couldFit(own, schema) {
+			return own, nil
+		}
+		return combined, nil
 	}
 	// copy: the combined example may be a cached example of another schema
 	result := maps.Clone(merged)
