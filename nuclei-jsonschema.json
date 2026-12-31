@@ -553,6 +553,15 @@
           "title": "mark extracted value for internal variable use",
           "type": "boolean"
         },
+        "iterate-all": {
+          "description": "Run the extractor once per element when the part holds a list\nEach element that extracts something becomes its own result event",
+          "examples": [
+            true
+          ],
+          "markdownDescription": "Run the extractor once per element when the part holds a list\nEach element that extracts something becomes its own result event",
+          "title": "iterate all elements of the part",
+          "type": "boolean"
+        },
         "json": {
           "description": "jq-style expressions used to extract from JSON responses",
           "examples": [
@@ -1918,6 +1927,15 @@
           ],
           "markdownDescription": "Mark matcher as internal (used for flow / internal logic)",
           "title": "hide matcher from output",
+          "type": "boolean"
+        },
+        "iterate-all": {
+          "description": "Run the matcher once per element when the part holds a list\nThe matcher matches when any element matches",
+          "examples": [
+            true
+          ],
+          "markdownDescription": "Run the matcher once per element when the part holds a list\nThe matcher matches when any element matches",
+          "title": "iterate all elements of the part",
           "type": "boolean"
         },
         "match-all": {

@@ -118,6 +118,18 @@ func (e *Extractor) CompileExtractors() error {
 		}
 	}
 
+	if e.IterateAll {
+		if e.Part == "" {
+			return fmt.Errorf("iterate-all extractor requires an explicit part holding the list to iterate")
+		}
+		if e.Internal {
+			return fmt.Errorf("iterate-all is not supported for internal extractors: internal values are already collected as a list")
+		}
+		if e.extractorType == KValExtractor || e.extractorType == LLMExtractor {
+			return fmt.Errorf("iterate-all is not supported for '%s' extractors", e.Type)
+		}
+	}
+
 	if e.CaseInsensitive {
 		if e.GetType() != KValExtractor {
 			return fmt.Errorf("case-insensitive flag is supported only for 'kval' extractors (not '%s')", e.Type)

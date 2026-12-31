@@ -1,8 +1,10 @@
 package operators
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,7 +126,17 @@ type Result struct {
 	Extracts map[string][]string
 	// OutputExtracts is the list of extracts to be displayed on screen.
 	OutputExtracts []string
-	outputUnique   map[string]struct{}
+	// IteratedExtracts holds one group of extracted values per element of a
+	// list part read by an iterate-all extractor, in element order. A group
+	// is empty when that element extracted nothing. Result events are built
+	// one per non-empty group, so each list element is reported separately
+	// instead of every value landing in a single event.
+	IteratedExtracts [][]string
+	// IteratedExtractorName is the name of the first iterate-all extractor
+	// that produced IteratedExtracts, used as the extractor name of the
+	// per-element result events.
+	IteratedExtractorName string
+	outputUnique          map[string]struct{}
 
 	// DynamicValues contains any dynamic values to be templated
 	DynamicValues map[string][]string
@@ -245,6 +257,13 @@ func (r *Result) Merge(result *Result) {
 			r.DynamicValues[k] = sliceutil.Dedupe(append(r.DynamicValues[k], v...))
 		}
 	}
+	// Groups from another result describe other responses, so they are
+	// appended rather than zipped by element index the way the extractors
+	// of a single Execute call are.
+	r.IteratedExtracts = append(r.IteratedExtracts, result.IteratedExtracts...)
+	if r.IteratedExtractorName == "" {
+		r.IteratedExtractorName = result.IteratedExtractorName
+	}
 	maps.Copy(r.PayloadValues, result.PayloadValues)
 }
 
@@ -282,12 +301,7 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 		// Extractors return a set; iterate it in sorted order so the output,
 		// the Extracts list and the dynamic values do not depend on Go's
 		// random map iteration order from run to run.
-		extracted := extract(data, extractor)
-		sortedMatches := make([]string, 0, len(extracted))
-		for match := range extracted {
-			sortedMatches = append(sortedMatches, match)
-		}
-		slices.Sort(sortedMatches)
+		sortedMatches := extractSorted(data, extractor, extract, result)
 		for _, match := range sortedMatches {
 			extractorResults = append(extractorResults, match)
 
@@ -357,7 +371,7 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 				return false
 			}
 		}
-		if isMatch, matched := match(data, matcher); isMatch {
+		if isMatch, matched := matchIterated(data, matcher, match); isMatch {
 			if isDebug { // matchers without an explicit name or with AND condition should only be made visible if debug is enabled
 				matcherName := GetMatcherName(matcher, matcherIndex)
 				result.Matches[matcherName] = matched
@@ -451,6 +465,153 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 		return result, true
 	}
 	return nil, false
+}
+
+// partElements returns the elements of the list held by part. The part may
+// hold a slice or array directly, or a string holding a JSON array: a
+// javascript template exports values as strings, so a list reaches the
+// operators as ExportAs("users", to_json(users)) or Export(to_json(users))
+// with part: response. Any other string, and a byte slice, is a single
+// corpus rather than a list, so it reports false and the operator runs once
+// on it as before.
+func partElements(data map[string]interface{}, part string) ([]interface{}, bool) {
+	if part == "" || data == nil {
+		return nil, false
+	}
+	item, ok := data[part]
+	if !ok || item == nil {
+		return nil, false
+	}
+	if text, isString := item.(string); isString {
+		trimmed := strings.TrimSpace(text)
+		if !strings.HasPrefix(trimmed, "[") {
+			return nil, false
+		}
+		decoder := json.NewDecoder(strings.NewReader(trimmed))
+		decoder.UseNumber()
+		var elements []interface{}
+		if err := decoder.Decode(&elements); err != nil || decoder.More() {
+			return nil, false
+		}
+		return elements, true
+	}
+	if _, isBytes := item.([]byte); isBytes {
+		return nil, false
+	}
+	value := reflect.ValueOf(item)
+	if value.Kind() != reflect.Slice && value.Kind() != reflect.Array {
+		return nil, false
+	}
+	elements := make([]interface{}, value.Len())
+	for i := range elements {
+		elements[i] = value.Index(i).Interface()
+	}
+	return elements, true
+}
+
+// elementCorpus renders one list element for an operator that reads its part
+// as text. A struct or map element (a javascript module returning []ADObject,
+// say) has no useful %v form for a json, word or regex operator, so it is
+// marshalled to JSON, which is also the shape the json extractor's queries
+// are written against. Strings and byte slices pass through untouched, and
+// a DSL operator keeps the element itself so expressions can read its fields
+// through the part variable.
+func elementCorpus(element interface{}, asJSON bool) interface{} {
+	if !asJSON {
+		return element
+	}
+	switch element.(type) {
+	case string, []byte, nil:
+		return element
+	}
+	encoded, err := json.Marshal(element)
+	if err != nil {
+		return element
+	}
+	return string(encoded)
+}
+
+// extractSorted runs an extractor and returns its values in a stable order.
+// An iterate-all extractor over a list part runs once per element: the part
+// is swapped for the element (rendered as JSON for a json extractor) so
+// every protocol's extract function sees the same shape it sees for a scalar
+// part, the per-element values are recorded on the result as groups for
+// separate result events, and the original list is restored before
+// returning. Values are de-duplicated across elements for the flat list,
+// while each group keeps its own values even when another element produced
+// the same one.
+func extractSorted(data map[string]interface{}, extractor *extractors.Extractor, extract ExtractFunc, result *Result) []string {
+	if extractor.IterateAll {
+		if elements, ok := partElements(data, extractor.Part); ok {
+			original := data[extractor.Part]
+			defer func() { data[extractor.Part] = original }()
+
+			for len(result.IteratedExtracts) < len(elements) {
+				result.IteratedExtracts = append(result.IteratedExtracts, nil)
+			}
+			if result.IteratedExtractorName == "" {
+				result.IteratedExtractorName = extractor.Name
+			}
+
+			var all []string
+			seen := make(map[string]struct{})
+			for i, element := range elements {
+				data[extractor.Part] = elementCorpus(element, extractor.GetType() == extractors.JSONExtractor)
+				group := sortedSet(extract(data, extractor))
+				for _, match := range group {
+					if !slices.Contains(result.IteratedExtracts[i], match) {
+						result.IteratedExtracts[i] = append(result.IteratedExtracts[i], match)
+					}
+					if _, dup := seen[match]; !dup {
+						seen[match] = struct{}{}
+						all = append(all, match)
+					}
+				}
+			}
+			return all
+		}
+	}
+	return sortedSet(extract(data, extractor))
+}
+
+func sortedSet(values map[string]struct{}) []string {
+	sorted := make([]string, 0, len(values))
+	for value := range values {
+		sorted = append(sorted, value)
+	}
+	slices.Sort(sorted)
+	return sorted
+}
+
+// matchIterated runs a matcher, once per element for an iterate-all matcher
+// over a list part. It matches when any element matches and collects the
+// matched snippets of every matching element, de-duplicated in element
+// order. The original list is restored before returning.
+func matchIterated(data map[string]interface{}, matcher *matchers.Matcher, match MatchFunc) (bool, []string) {
+	if matcher.IterateAll {
+		if elements, ok := partElements(data, matcher.Part); ok {
+			original := data[matcher.Part]
+			defer func() { data[matcher.Part] = original }()
+
+			var matchedAll []string
+			anyMatch := false
+			for _, element := range elements {
+				data[matcher.Part] = elementCorpus(element, matcher.GetType() != matchers.DSLMatcher)
+				isMatch, matched := match(data, matcher)
+				if !isMatch {
+					continue
+				}
+				anyMatch = true
+				for _, snippet := range matched {
+					if !slices.Contains(matchedAll, snippet) {
+						matchedAll = append(matchedAll, snippet)
+					}
+				}
+			}
+			return anyMatch, matchedAll
+		}
+	}
+	return match(data, matcher)
 }
 
 // GetMatcherName returns matchername of given matcher

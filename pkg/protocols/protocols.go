@@ -3,10 +3,12 @@ package protocols
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -702,6 +704,39 @@ func MakeDefaultResultEvent(request Request, wrapped *output.InternalWrappedEven
 
 	results := make([]*output.ResultEvent, 0, len(wrapped.OperatorsResult.Matches)+1)
 
+	// An iterate-all extractor read a list part element by element, so each
+	// element that extracted something is its own finding: one event per
+	// group, carrying that element's values plus any values extracted
+	// outside the iteration. Named matchers still get one event each, per
+	// element.
+	if groups := nonEmptyGroups(wrapped.OperatorsResult.IteratedExtracts); len(groups) > 0 {
+		otherExtracts := extractsOutsideGroups(wrapped.OperatorsResult.OutputExtracts, groups)
+		matcherNames := make([]string, 0, len(wrapped.OperatorsResult.Matches))
+		for matcherName := range wrapped.OperatorsResult.Matches {
+			matcherNames = append(matcherNames, matcherName)
+		}
+		slices.Sort(matcherNames)
+		for _, group := range groups {
+			extractedResults := append(slices.Clone(group), otherExtracts...)
+			if len(matcherNames) > 0 {
+				for _, matcherName := range matcherNames {
+					data := request.MakeResultEventItem(wrapped)
+					data.MatcherName = matcherName
+					data.ExtractorName = wrapped.OperatorsResult.IteratedExtractorName
+					data.ExtractedResults = extractedResults
+					results = append(results, data)
+				}
+			} else {
+				data := request.MakeResultEventItem(wrapped)
+				data.ExtractorName = wrapped.OperatorsResult.IteratedExtractorName
+				data.ExtractedResults = extractedResults
+				results = append(results, data)
+			}
+		}
+		results = AttachLLMAudits(results, wrapped.InternalEvent)
+		return renderInfo(results, wrapped.InternalEvent)
+	}
+
 	// If we have multiple matchers with names, write each of them separately.
 	if len(wrapped.OperatorsResult.Matches) > 0 {
 		for matcherNames := range wrapped.OperatorsResult.Matches {
@@ -728,6 +763,37 @@ func MakeDefaultResultEvent(request Request, wrapped *output.InternalWrappedEven
 	return renderInfo(results, wrapped.InternalEvent)
 }
 
+// nonEmptyGroups drops the groups of list elements that extracted nothing,
+// keeping the order of the elements that did.
+func nonEmptyGroups(groups [][]string) [][]string {
+	nonEmpty := make([][]string, 0, len(groups))
+	for _, group := range groups {
+		if len(group) > 0 {
+			nonEmpty = append(nonEmpty, group)
+		}
+	}
+	return nonEmpty
+}
+
+// extractsOutsideGroups returns the extracted values that no iterated group
+// carries, in their original order: values from extractors that did not
+// iterate belong on every per-element event.
+func extractsOutsideGroups(outputExtracts []string, groups [][]string) []string {
+	inGroup := make(map[string]struct{})
+	for _, group := range groups {
+		for _, value := range group {
+			inGroup[value] = struct{}{}
+		}
+	}
+	var other []string
+	for _, value := range outputExtracts {
+		if _, ok := inGroup[value]; !ok {
+			other = append(other, value)
+		}
+	}
+	return other
+}
+
 // MakeDefaultExtractFunc performs extracting operation for an extractor on model and returns true or false.
 func MakeDefaultExtractFunc(data map[string]interface{}, extractor *extractors.Extractor) map[string]struct{} {
 	return MakeDefaultExtractFuncWithOptions(data, extractor, nil)
@@ -752,6 +818,15 @@ func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *e
 	case extractors.KValExtractor:
 		return extractor.ExtractKval(data)
 	case extractors.JSONExtractor:
+		// A part holding a struct, map or slice (a javascript module
+		// returning []ADObject, say) stringifies to Go syntax, which no jq
+		// query can read. Marshal it to JSON first; a string part is
+		// already the document the queries are written against.
+		if _, isString := item.(string); !isString && item != nil {
+			if encoded, err := json.Marshal(item); err == nil {
+				itemStr = string(encoded)
+			}
+		}
 		return extractor.ExtractJSON(itemStr)
 	case extractors.XPathExtractor:
 		return extractor.ExtractXPath(itemStr)

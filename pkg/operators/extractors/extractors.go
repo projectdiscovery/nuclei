@@ -116,6 +116,16 @@ type Extractor struct {
 	CaseInsensitive bool `yaml:"case-insensitive,omitempty" json:"case-insensitive,omitempty" jsonschema:"title=use case insensitive extract,description=use case insensitive extract"`
 
 	// description: |
+	//   IterateAll runs the extractor once per element when the part holds a
+	//   list (for example a javascript Export of a slice), and each element
+	//   that extracts something becomes its own result event instead of all
+	//   values landing in a single event. The part must be named explicitly.
+	// values:
+	//   - false
+	//   - true
+	IterateAll bool `yaml:"iterate-all,omitempty" json:"iterate-all,omitempty" jsonschema:"title=iterate all elements of the part,description=Run the extractor once per element of a list part and emit one result event per element"`
+
+	// description: |
 	//   Prompt is the natural-language instruction for an llm extractor. The
 	//   model reads the response part and returns the values named by Schema.
 	//
