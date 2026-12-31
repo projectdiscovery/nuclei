@@ -304,17 +304,31 @@ func TestRedirectSecretsAreScopedOnEveryHop(t *testing.T) {
 }
 
 func TestStripRedirectQueryAuthParamsFromGeneratedReferer(t *testing.T) {
-	initialReq, err := http.NewRequest(http.MethodGet, "http://origin.test/start?api_key=secret&keep=1", nil)
-	require.NoError(t, err)
-	destReq, err := http.NewRequest(http.MethodGet, "http://target.test/next", nil)
-	require.NoError(t, err)
-	ctx := WithRedirectSecretQueryParams(context.Background(), map[string]struct{}{"api_key": {}})
-	destReq = destReq.WithContext(ctx)
-	destReq.Header.Set("Referer", "http://origin.test/start?api_key=secret&keep=1")
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "plain secret", value: "secret"},
+		{name: "semicolon in value", value: "a;b"},
+		{name: "invalid percent escape in value", value: "a%b"},
+		{name: "ampersand in value", value: "a&b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			referer := "http://origin.test/start?api_key=" + tt.value + "&keep=1"
+			initialReq, err := http.NewRequest(http.MethodGet, referer, nil)
+			require.NoError(t, err)
+			destReq, err := http.NewRequest(http.MethodGet, "http://target.test/next", nil)
+			require.NoError(t, err)
+			ctx := WithRedirectSecretQueryParams(context.Background(), map[string]struct{}{"api_key": {}})
+			destReq = destReq.WithContext(ctx)
+			destReq.Header.Set("Referer", referer)
 
-	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
+			stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
 
-	require.Equal(t, "http://origin.test/start?keep=1", destReq.Header.Get("Referer"))
+			require.Equal(t, "http://origin.test/start", destReq.Header.Get("Referer"))
+		})
+	}
 }
 
 func TestStripRedirectPreservesExplicitReferer(t *testing.T) {

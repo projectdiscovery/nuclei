@@ -192,9 +192,6 @@ func stripRedirectSensitiveHeaders(req *http.Request, via []*http.Request) {
 	provenance := secretProvenance(ctx)
 	provider, hasProvider := ctx.Value(redirectAuthProviderKey{}).(authprovider.AuthProvider)
 	queryStore, _ := ctx.Value(redirectSecretQueryParamsKey{}).(*redirectSecretQueryParams)
-	if queryStore == nil && hasProvider {
-		_, queryStore = ensureRedirectSecretQueryParams(ctx)
-	}
 	if len(cliMarked) == 0 && len(provenance.headers) == 0 && len(provenance.cookies) == 0 && !hasProvider && !queryStore.hasAny() {
 		return
 	}
@@ -264,18 +261,12 @@ func stripQueryAuthFromReferer(req *http.Request, via []*http.Request, store *re
 	if err != nil {
 		return
 	}
-	values := referer.Query()
-	changed := false
-	for name := range store.snapshot() {
-		if values.Has(name) {
-			values.Del(name)
-			changed = true
-		}
-	}
-	if !changed {
+	// urlutil writes ";", "&" and "%" in query values unescaped, so the pairs
+	// can't be told apart reliably here. Drop the whole query instead.
+	if referer.RawQuery == "" {
 		return
 	}
-	referer.RawQuery = values.Encode()
+	referer.RawQuery = ""
 	if referer.String() == "" {
 		req.Header.Del("Referer")
 		return

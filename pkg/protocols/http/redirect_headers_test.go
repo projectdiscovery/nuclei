@@ -88,7 +88,7 @@ func TestSetCustomHeadersHostIsCaseInsensitive(t *testing.T) {
 	request.setCustomHeaders(generated)
 
 	require.Equal(t, "trusted.test", req.Host, "a lowercase -H host must override req.Host")
-	require.Empty(t, req.Header.Get("host"), "the CLI host must not remain as a duplicate header")
+	require.Empty(t, req.Header["host"], "the CLI host must not remain as a duplicate header") //nolint:staticcheck // the old code stored this noncanonical key
 	require.Contains(t, generated.redirectSensitiveHeaders, "host")
 }
 
