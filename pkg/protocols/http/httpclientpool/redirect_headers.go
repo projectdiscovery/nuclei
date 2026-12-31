@@ -45,22 +45,6 @@ func (p *redirectSecretQueryParams) add(names ...string) {
 	}
 }
 
-func (p *redirectSecretQueryParams) snapshot() map[string]struct{} {
-	if p == nil {
-		return nil
-	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if len(p.names) == 0 {
-		return nil
-	}
-	names := make(map[string]struct{}, len(p.names))
-	for name := range p.names {
-		names[name] = struct{}{}
-	}
-	return names
-}
-
 func (p *redirectSecretQueryParams) hasAny() bool {
 	if p == nil {
 		return false
