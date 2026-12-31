@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,19 +76,33 @@ func TestNewMissingDatabaseDoesNotConnect(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = ln.Close() }()
 
-	var accepted atomic.Bool
+	tcpLn, ok := ln.(*net.TCPListener)
+	require.True(t, ok, "expected *net.TCPListener")
+	require.NoError(t, tcpLn.SetDeadline(time.Now().Add(200*time.Millisecond)))
+
+	done := make(chan struct{})
+	var accepted bool
+	var acceptErr error
 	go func() {
-		conn, acceptErr := ln.Accept()
-		if acceptErr == nil {
-			accepted.Store(true)
+		defer close(done)
+		conn, err := tcpLn.Accept()
+		if err == nil {
+			accepted = true
 			_ = conn.Close()
+			return
 		}
+		acceptErr = err
 	}()
 
 	_, err = New(&Options{
-		ConnectionString: "mongodb://" + ln.Addr().String() + "/",
+		ConnectionString: "mongodb://" + tcpLn.Addr().String() + "/",
 		CollectionName:   "results",
 	})
 	require.EqualError(t, err, "error getting database name from connection string")
-	require.False(t, accepted.Load(), "must not connect before validating database name")
+
+	<-done
+	require.False(t, accepted, "must not connect before validating database name")
+	var netErr net.Error
+	require.ErrorAs(t, acceptErr, &netErr)
+	require.True(t, netErr.Timeout(), "expected accept timeout, got %v", acceptErr)
 }
