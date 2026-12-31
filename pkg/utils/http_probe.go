@@ -78,6 +78,26 @@ func ProbeURLWithContext(ctx context.Context, input string, httpxclient *httpx.H
 	return ""
 }
 
+// ProbeVerifiedURLWithContext is the probe under -verify-tls. It tries https
+// only, through client, whose transport verifies the certificate. Falling back
+// to plain http would let whoever answers for the host close port 443 and
+// receive the scan unencrypted, so an input that does not answer https with a
+// certificate that verifies gets no probe result.
+func ProbeVerifiedURLWithContext(ctx context.Context, input string, client *http.Client) string {
+	formedURL := "https://" + normalizeProbeInput(input)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, formedURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", useragent.PickRandom().Raw)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	_ = resp.Body.Close()
+	return formedURL
+}
+
 // normalizeProbeInput rewrites unbracketed IPv6 literals to bracketed host form.
 func normalizeProbeInput(input string) string {
 	if strings.HasPrefix(input, "[") {
@@ -156,4 +176,23 @@ func (i *inputLivenessChecker) Close() error {
 func GetInputLivenessChecker(client *httpx.HTTPX) types.InputLivenessProbe {
 	x := &inputLivenessChecker{client: client}
 	return x
+}
+
+type verifiedLivenessChecker struct {
+	client *http.Client
+}
+
+// ProbeURL probes the URL over https with a verified certificate.
+func (v *verifiedLivenessChecker) ProbeURL(input string) (string, error) {
+	return ProbeVerifiedURLWithContext(context.Background(), input, v.client), nil
+}
+
+func (v *verifiedLivenessChecker) Close() error {
+	return nil
+}
+
+// GetVerifiedInputLivenessChecker returns the input liveness checker of
+// -verify-tls, which probes with client (see ProbeVerifiedURLWithContext).
+func GetVerifiedInputLivenessChecker(client *http.Client) types.InputLivenessProbe {
+	return &verifiedLivenessChecker{client: client}
 }

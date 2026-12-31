@@ -20,6 +20,7 @@ import (
 	"golang.org/x/net/proxy"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -525,7 +526,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			DialContext:       guardDialHost(trackDesync(dialers.Fastdialer.Dial)),
 			DialTLSContext: guardDialHost(trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if options.VerifyTLS {
-					return dialVerifiedTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig)
+					return dialVerifiedTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig, options.GetTimeouts().DialTimeout)
 				}
 				if options.TlsImpersonate {
 					return dialers.Fastdialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, impersonate.Random, nil)
@@ -580,6 +581,9 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 
 			transport.DialContext = dc.DialContext
 			transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if options.VerifyTLS {
+					return dialVerifiedTLS(ctx, dc.DialContext, network, addr, tlsConfig, options.GetTimeouts().DialTimeout)
+				}
 				// upgrade proxy connection to tls
 				conn, err := dc.DialContext(ctx, network, addr)
 				if err != nil {
@@ -1074,8 +1078,11 @@ func RecordHTTPToHTTPSPortMismatch(options *types.Options, hostname string) {
 func NewTLSConfig(options *types.Options) (*tls.Config, error) {
 	tlsConfig := &tls.Config{
 		Renegotiation: tls.RenegotiateOnceAsClient,
-		// Scan targets present untrusted certificates. This is the same configuration the HTTP client used inline.
-		InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
+		// Scan targets present untrusted certificates, so they are not checked
+		// unless -verify-tls asks for it. With a proxy, net/http makes the TLS
+		// handshake itself with this configuration, past the transport's
+		// DialTLSContext.
+		InsecureSkipVerify: !options.VerifyTLS, // codeql[go/disabled-certificate-check]
 		// Keep the scan client's existing minimum so older targets still connect.
 		MinVersion:         tls.VersionTLS10, // codeql[go/insecure-tls]
 		ClientSessionCache: sharedTLSSessionCache,
@@ -1300,11 +1307,13 @@ func checkHTTPProxyRequestAllowed(executionID string, req *http.Request) error {
 }
 
 // dialVerifiedTLS connects with dial (the fastdialer: its resolver and its
-// network policy), then makes the TLS handshake with crypto/tls, verifying the
-// certificate chain against the system roots and the host name. It never falls
-// back to another TLS stack: a certificate that does not verify is a refused
-// connection.
-func dialVerifiedTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, base *tls.Config) (net.Conn, error) {
+// network policy, or a SOCKS proxy), then makes the TLS handshake with
+// crypto/tls, verifying the certificate chain against the system roots and the
+// host name. The name is the request's @tls-sni, else -sni, else the dialed
+// host. The handshake gets handshakeTimeout, as the fastdialer's own TLS dial
+// does. It never falls back to another TLS stack: a certificate that does not
+// verify is a refused connection.
+func dialVerifiedTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, base *tls.Config, handshakeTimeout time.Duration) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -1315,11 +1324,20 @@ func dialVerifiedTLS(ctx context.Context, dial func(context.Context, string, str
 	}
 	config := base.Clone()
 	config.InsecureSkipVerify = false
+	if sni, ok := ctx.Value(fastdialer.SniName).(string); ok && sni != "" {
+		config.ServerName = sni
+	}
 	if config.ServerName == "" {
 		config.ServerName = host
 	}
+	handshakeCtx := ctx
+	if handshakeTimeout > 0 {
+		var cancel context.CancelFunc
+		handshakeCtx, cancel = context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+	}
 	tlsConn := tls.Client(conn, config)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
 		_ = conn.Close()
 		return nil, errors.Wrap(err, "could not verify tls certificate")
 	}

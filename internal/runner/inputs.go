@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	syncutil "github.com/projectdiscovery/utils/sync"
@@ -72,6 +73,20 @@ func (r *Runner) initializeTemplatesHTTPInput(templateCount int64) (*hybrid.Hybr
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create httpx client")
 	}
+	probe := func(ctx context.Context, input string) string {
+		return utils.ProbeURLWithContext(ctx, input, httpxClient)
+	}
+	if r.options.VerifyTLS {
+		// httpx does not verify certificates, so -verify-tls probes through
+		// the scan's own client, https only
+		verified, err := httpclientpool.Get(r.options, &httpclientpool.Configuration{}, "")
+		if err != nil {
+			return nil, errors.Wrap(err, "could not create verified probe client")
+		}
+		probe = func(ctx context.Context, input string) string {
+			return utils.ProbeVerifiedURLWithContext(ctx, input, verified.HTTPClient)
+		}
+	}
 
 	// Probe the non-standard URLs and store them in cache
 	// syncutil.New rejects a size below 1, so a -bs below 1 probes one at a time.
@@ -100,7 +115,7 @@ func (r *Runner) initializeTemplatesHTTPInput(templateCount int64) (*hybrid.Hybr
 			// a pinned target is probed through its ip, and each ip keeps its
 			// own result, as servers of one host may serve different schemes
 			ctx := contextargs.WithCustomIP(context.Background(), target)
-			if result := utils.ProbeURLWithContext(ctx, target.Input, httpxClient); result != "" {
+			if result := probe(ctx, target.Input); result != "" {
 				count.Add(1)
 				_ = hm.Set(input.ProbeKey(target.Input, target.CustomIP), []byte(result))
 			}

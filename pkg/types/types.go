@@ -401,9 +401,11 @@ type Options struct {
 	DisableRedirects bool
 	// SNI custom hostname
 	SNI string
-	// VerifyTLS verifies the target's TLS certificate (a chain to the system
-	// roots, the host name) for http requests, and refuses the connection
-	// otherwise
+	// VerifyTLS verifies the TLS certificate (a chain to the system roots, the
+	// host name) of http protocol requests and of the scheme probe, and refuses
+	// the connection otherwise. Unsafe and pipeline requests, which cannot be
+	// verified, are not run, and -tlsi and -headless are refused with it. The
+	// javascript protocol is not covered.
 	VerifyTLS bool
 	// InputFileMode specifies the mode of input file (jsonl, burp, openapi, swagger, etc)
 	InputFileMode string

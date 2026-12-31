@@ -1,0 +1,42 @@
+package utils
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// TestProbeVerifiedURL checks the -verify-tls probe: https with a certificate
+// that verifies is the result, an untrusted certificate gives none, and a host
+// that serves only plain http gives none, as there is no http fallback.
+func TestProbeVerifiedURL(t *testing.T) {
+	var plainRequests int
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsServer.Close()
+	plainServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { plainRequests++ }))
+	defer plainServer.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(tlsServer.Certificate())
+	trusting := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"}}}
+	verifying := &http.Client{Transport: &http.Transport{}}
+
+	tlsHost := strings.TrimPrefix(tlsServer.URL, "https://")
+	require.Equal(t, "https://"+tlsHost, ProbeVerifiedURLWithContext(context.Background(), tlsHost, trusting))
+	require.Empty(t, ProbeVerifiedURLWithContext(context.Background(), tlsHost, verifying), "an untrusted certificate is no probe result")
+
+	plainHost := strings.TrimPrefix(plainServer.URL, "http://")
+	require.Empty(t, ProbeVerifiedURLWithContext(context.Background(), plainHost, trusting), "no fallback to plain http")
+	require.Zero(t, plainRequests, "plain http is never requested")
+
+	checker := GetVerifiedInputLivenessChecker(trusting)
+	probed, err := checker.ProbeURL(tlsHost)
+	require.NoError(t, err)
+	require.Equal(t, "https://"+tlsHost, probed)
+}
