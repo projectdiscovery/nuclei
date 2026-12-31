@@ -21,37 +21,38 @@ func TestOpenAPIAllOfAroundNonObject(t *testing.T) {
 		property string
 		expected interface{}
 	}{
-		"enum":                   {`{"description":"d","allOf":[{"$ref":"#/components/schemas/Status"}]}`, "open"},
-		"string":                 {`{"allOf":[{"type":"string","format":"email"}]}`, "email@example.com"},
-		"integer":                {`{"allOf":[{"type":"integer","minimum":3}]}`, float64(3)},
-		"array":                  {`{"allOf":[{"type":"array","items":{"type":"string"}}]}`, []interface{}{"string"}},
-		"enum after its type":    {`{"allOf":[{"type":"string"},{"$ref":"#/components/schemas/Status"}]}`, "open"},
-		"enum in a nested allOf": {`{"allOf":[{"type":"string"},{"allOf":[{"$ref":"#/components/schemas/Status"}]}]}`, "open"},
-		"value that fits all":    {`{"allOf":[{"type":"integer"},{"type":"integer","minimum":5}]}`, float64(5)},
-		"type next to the allOf": {`{"type":"string","allOf":[{"maxLength":10}]}`, "string"},
-		"length in a member":     {`{"type":"string","allOf":[{"minLength":10}]}`, "stringstring"},
-		"length next to it":      {`{"type":"string","minLength":10,"allOf":[{"type":"string"}]}`, "stringstring"},
-		"bounds in two members":  {`{"allOf":[{"type":"number","minimum":3},{"type":"integer","maximum":4,"exclusiveMaximum":true}]}`, float64(3)},
-		"minimum":                {`{"type":"integer","allOf":[{"minimum":3},{"minimum":2}]}`, float64(3)},
-		"exclusive minimum":      {`{"type":"integer","allOf":[{"minimum":3},{"minimum":3,"exclusiveMinimum":true}]}`, float64(4)},
-		"maximum":                {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-2}]}`, float64(-3)},
-		"exclusive maximum":      {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-3,"exclusiveMaximum":true}]}`, float64(-4)},
-		"multipleOf":             {`{"type":"integer","minimum":4,"allOf":[{"multipleOf":5}]}`, float64(5)},
-		"format in a member":     {`{"allOf":[{"type":"string","maxLength":100},{"format":"email"}]}`, "email@example.com"},
-		"format next to it":      {`{"type":"string","format":"uuid","allOf":[{"type":"string"}]}`, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"},
-		"example in a member":    {`{"allOf":[{"type":"string","example":"abc"},{"format":"email"}]}`, "abc"},
-		"pattern":                {`{"type":"string","minLength":10,"allOf":[{"type":"string","pattern":"^[A-Z]+$"}]}`, "stringstring"},
-		"pattern Go cannot use":  {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2,"pattern":"^(?=o)"}]}`, "ok"},
-		"pattern under not":      {`{"allOf":[{"type":"string","enum":["ok"]},{"not":{"pattern":"^bad$"}}]}`, "ok"},
-		"nullable enums":         {`{"allOf":[{"type":"string","nullable":true,"enum":["a",null]},{"type":"integer","nullable":true,"enum":[1,null]}]}`, nil},
-		"nullable types":         {`{"allOf":[{"type":"string","nullable":true},{"type":"integer","nullable":true}]}`, nil},
-		"second alternative":     {`{"allOf":[{"type":"object","properties":{"a":{"type":"string"}}},{"anyOf":[{"type":"string"},{"type":"object"}]}]}`, map[string]interface{}{"a": "string"}},
-		"first alternative":      {`{"allOf":[{"anyOf":[{"type":"object"},{"type":"string"}]},{"type":"string"}]}`, "string"},
-		"not all required":       {`{"allOf":[{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}},{"not":{"required":["a","b"]}}]}`, map[string]interface{}{"a": "string", "b": "string"}},
-		"items in a member":      {`{"type":"array","allOf":[{"items":{"type":"string"}},{"minItems":2}]}`, []interface{}{"string", "string"}},
-		"second enum value":      {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2}]}`, "ok"},
-		"second own enum value":  {`{"enum":["long","ok"],"allOf":[{"maxLength":2}]}`, "ok"},
-		"no type at all":         {`{"allOf":[{"maxLength":2}]}`, "st"},
+		"enum":                    {`{"description":"d","allOf":[{"$ref":"#/components/schemas/Status"}]}`, "open"},
+		"string":                  {`{"allOf":[{"type":"string","format":"email"}]}`, "email@example.com"},
+		"integer":                 {`{"allOf":[{"type":"integer","minimum":3}]}`, float64(3)},
+		"array":                   {`{"allOf":[{"type":"array","items":{"type":"string"}}]}`, []interface{}{"string"}},
+		"enum after its type":     {`{"allOf":[{"type":"string"},{"$ref":"#/components/schemas/Status"}]}`, "open"},
+		"enum in a nested allOf":  {`{"allOf":[{"type":"string"},{"allOf":[{"$ref":"#/components/schemas/Status"}]}]}`, "open"},
+		"value that fits all":     {`{"allOf":[{"type":"integer"},{"type":"integer","minimum":5}]}`, float64(5)},
+		"type next to the allOf":  {`{"type":"string","allOf":[{"maxLength":10}]}`, "string"},
+		"length in a member":      {`{"type":"string","allOf":[{"minLength":10}]}`, "stringstring"},
+		"length next to it":       {`{"type":"string","minLength":10,"allOf":[{"type":"string"}]}`, "stringstring"},
+		"bounds in two members":   {`{"allOf":[{"type":"number","minimum":3},{"type":"integer","maximum":4,"exclusiveMaximum":true}]}`, float64(3)},
+		"minimum":                 {`{"type":"integer","allOf":[{"minimum":3},{"minimum":2}]}`, float64(3)},
+		"exclusive minimum":       {`{"type":"integer","allOf":[{"minimum":3},{"minimum":3,"exclusiveMinimum":true}]}`, float64(4)},
+		"maximum":                 {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-2}]}`, float64(-3)},
+		"exclusive maximum":       {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-3,"exclusiveMaximum":true}]}`, float64(-4)},
+		"multipleOf":              {`{"type":"integer","minimum":4,"allOf":[{"multipleOf":5}]}`, float64(5)},
+		"format in a member":      {`{"allOf":[{"type":"string","maxLength":100},{"format":"email"}]}`, "email@example.com"},
+		"format next to it":       {`{"type":"string","format":"uuid","allOf":[{"type":"string"}]}`, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"},
+		"example in a member":     {`{"allOf":[{"type":"string","example":"abc"},{"format":"email"}]}`, "abc"},
+		"pattern":                 {`{"type":"string","minLength":10,"allOf":[{"type":"string","pattern":"^[A-Z]+$"}]}`, "stringstring"},
+		"pattern Go cannot use":   {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2,"pattern":"^(?=o)"}]}`, "ok"},
+		"pattern under not":       {`{"allOf":[{"type":"string","enum":["ok"]},{"not":{"pattern":"^bad$"}}]}`, "ok"},
+		"nullable enums":          {`{"allOf":[{"type":"string","nullable":true,"enum":["a",null]},{"type":"integer","nullable":true,"enum":[1,null]}]}`, nil},
+		"nullable types":          {`{"allOf":[{"type":"string","nullable":true},{"type":"integer","nullable":true}]}`, nil},
+		"second alternative":      {`{"allOf":[{"type":"object","properties":{"a":{"type":"string"}}},{"anyOf":[{"type":"string"},{"type":"object"}]}]}`, map[string]interface{}{"a": "string"}},
+		"first alternative":       {`{"allOf":[{"anyOf":[{"type":"object"},{"type":"string"}]},{"type":"string"}]}`, "string"},
+		"alternative left by not": {`{"allOf":[{"anyOf":[{"type":"object"},{"type":"string"}]},{"type":"string"},{"not":{"type":"object"}}]}`, "string"},
+		"not all required":        {`{"allOf":[{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}},{"not":{"required":["a","b"]}}]}`, map[string]interface{}{"a": "string", "b": "string"}},
+		"items in a member":       {`{"type":"array","allOf":[{"items":{"type":"string"}},{"minItems":2}]}`, []interface{}{"string", "string"}},
+		"second enum value":       {`{"allOf":[{"enum":["long","ok"]},{"maxLength":2}]}`, "ok"},
+		"second own enum value":   {`{"enum":["long","ok"],"allOf":[{"maxLength":2}]}`, "ok"},
+		"no type at all":          {`{"allOf":[{"maxLength":2}]}`, "st"},
 		// a value that breaks only its own schema is still the best one there is
 		"enum of another type":      {`{"allOf":[{"type":"string","enum":[1,2]}]}`, float64(1)},
 		"enum of another type next": {`{"type":"string","allOf":[{"type":"string","enum":[1,2]}]}`, float64(1)},
@@ -77,14 +78,15 @@ func TestOpenAPIAllOfWithConstraintOnlyMember(t *testing.T) {
 	}
 }
 
-// Bounds that no number fits leave the other types.
-func TestOpenAPIAllOfWithImpossibleNumber(t *testing.T) {
+// Bounds that no number or array fits leave the other types.
+func TestOpenAPIAllOfWithImpossibleType(t *testing.T) {
 	for property, expected := range map[string]interface{}{
-		`{"type":["number","string"],"allOf":[{"enum":["ok"]},{"minimum":10},{"maximum":0}]}`:   "ok",
-		`{"type":["number","string"],"allOf":[{"minimum":10},{"maximum":0}]}`:                   "string",
-		`{"type":["integer","null"],"allOf":[{"minimum":10},{"maximum":0}]}`:                    nil,
-		`{"type":["integer","string"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMaximum":4}]}`: "string",
-		`{"type":["number","string"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMaximum":4}]}`:  3.5,
+		`{"type":["number","string"],"allOf":[{"enum":["ok"]},{"minimum":10},{"maximum":0}]}`:           "ok",
+		`{"type":["array","object"],"items":{"type":"string"},"allOf":[{"minItems":3},{"maxItems":0}]}`: map[string]interface{}{},
+		`{"type":["number","string"],"allOf":[{"minimum":10},{"maximum":0}]}`:                           "string",
+		`{"type":["integer","null"],"allOf":[{"minimum":10},{"maximum":0}]}`:                            nil,
+		`{"type":["integer","string"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMaximum":4}]}`:         "string",
+		`{"type":["number","string"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMaximum":4}]}`:          3.5,
 	} {
 		body := bodyOfTop(t, "3.1.0", `"Top":{"type":"object","properties":{"value":`+property+`}}`)
 		require.Equal(t, map[string]interface{}{"value": expected}, body, property)
@@ -169,6 +171,24 @@ func TestOpenAPIAlternativesWithOnlyRequired(t *testing.T) {
 	}
 }
 
+// The alternatives can also be a member of an allOf. The object must fit exactly
+// one of them and keep what the other members require.
+func TestOpenAPIAllOfWithRequiredAlternatives(t *testing.T) {
+	alternatives := `"oneOf":[{"required":["a"]},{"required":["b"]}]`
+	properties := `"properties":{"a":{"type":"string"},"b":{"type":"integer"},"c":{"type":"string"},"d":{"type":"string"}}`
+	for schema, expected := range map[string]map[string]interface{}{
+		`{"allOf":[{"type":"object",` + properties + `},{` + alternatives + `}]}`:                                                     {"a": "string", "c": "string", "d": "string"},
+		`{"allOf":[{"type":"object",` + properties + `},{"type":"object",` + alternatives + `}]}`:                                     {"a": "string", "c": "string", "d": "string"},
+		`{"type":"object",` + properties + `,"allOf":[{` + alternatives + `}]}`:                                                       {"a": "string", "c": "string", "d": "string"},
+		`{"allOf":[{"type":"object","required":["b","c"],` + properties + `},{"oneOf":[{"required":["b"]},{"required":["a","c"]}]}]}`: {"b": float64(0), "c": "string", "d": "string"},
+		`{"allOf":[{"type":"object",` + properties + `},{` + alternatives + `},{"minProperties":4}]}`:                                 {"a": "string", "b": float64(0), "c": "string", "d": "string"},
+		`{"allOf":[{"type":"object","required":["b"],` + properties + `},{` + alternatives + `}]}`:                                    {"b": float64(0), "c": "string", "d": "string"},
+		`{"allOf":[{"type":"object",` + properties + `},{` + alternatives + `},{"oneOf":[{"required":["c"]},{"required":["d"]}]}]}`:   {"a": "string", "c": "string"},
+	} {
+		require.Equal(t, expected, bodyOfTop(t, "3.0.0", `"Top":`+schema), schema)
+	}
+}
+
 // The example of a format must respect the length as well.
 func TestOpenAPIFormatWithLength(t *testing.T) {
 	for property, expected := range map[string]string{
@@ -227,6 +247,21 @@ func TestOpenAPIAdditionalPropertiesNextToAllOf(t *testing.T) {
 	} {
 		body := bodyOfTop(t, "3.0.0", `"Top":{"allOf":[`+member+`],"additionalProperties":{"type":"string"}}`)
 		require.Equal(t, expected, body)
+	}
+}
+
+// The entry of a map is left out if the schema it is combined with forbids it.
+func TestOpenAPIAdditionalPropertiesInCombinedSchema(t *testing.T) {
+	entries, id := `{"type":"object","additionalProperties":{"type":"integer"}}`, `"type":"object","properties":{"id":{"type":"integer"}}`
+	without := map[string]interface{}{"id": float64(0)}
+	for schema, expected := range map[string]map[string]interface{}{
+		`{"allOf":[` + entries + `,{` + id + `}]}`:                              {"id": float64(0), "additionalPropertyName": float64(0)},
+		`{"allOf":[` + entries + `,{` + id + `,"additionalProperties":false}]}`: without,
+		`{"allOf":[` + entries + `,{` + id + `},{"maxProperties":1}]}`:          without,
+		`{` + id + `,"additionalProperties":false,"allOf":[` + entries + `]}`:   without,
+		`{` + id + `,"additionalProperties":false,"anyOf":[` + entries + `]}`:   without,
+	} {
+		require.Equal(t, expected, bodyOfTop(t, "3.0.0", `"Top":`+schema), schema)
 	}
 }
 
@@ -329,4 +364,22 @@ func TestOpenAPISharedReferencesAreFast(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Alternatives that cannot be satisfied must not be tried again and again, or the
+// work grows with the third power of the depth.
+func TestOpenAPIDeepAllOfStopsAtFirstConflict(t *testing.T) {
+	property := openapi3.NewSchemaRef("", openapi3.NewStringSchema())
+	schema := &openapi3.Schema{MinProps: 2, Properties: openapi3.Schemas{"a": property, "b": property}}
+	for i := 0; i < 60; i++ {
+		alternatives := &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: []string{"a"}}}, {Value: &openapi3.Schema{Required: []string{"b"}}}}}
+		schema = &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: schema}, {Value: alternatives}}}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	example, err := generateExampleFromSchema(schema)
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"a": "string", "b": "string"}, example)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(100<<20), "allocated bytes")
 }

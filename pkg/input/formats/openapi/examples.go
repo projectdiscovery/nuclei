@@ -232,7 +232,8 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		if ex, err = openAPIExample(&rest, cache); err != nil {
 			return nil, err
 		}
-		return fitOneAlternative(schema, ex), nil
+		ex, _ = fitOneAlternative(schema, ex)
+		return ex, nil
 	}
 	if len(schema.AnyOf) > 0 {
 		ex, selected, err := firstCandidateExample(schema, schema.AnyOf, cache)
@@ -330,6 +331,7 @@ func allOfExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSch
 	for _, member := range schema.AllOf {
 		candidate, err := openAPIExample(member.Value, cache)
 		if err == ErrNoExample {
+			// such as {required: [a]} or {not: {type: object}}
 			constraints = append(constraints, allOfParts(member.Value, make(map[*openapi3.Schema]bool))...)
 			continue
 		} else if err != nil {
@@ -360,49 +362,85 @@ func allOfExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSch
 	if err != nil {
 		return nil, err
 	}
-	if len(values) > 0 {
-		// a member such as {anyOf: [string, object]} has given one of its
-		// alternatives, and may accept what another member has given
-		for _, candidate := range append([]interface{}{example}, values...) {
-			if couldFit(candidate, schema) {
-				return candidate, nil
+	example = fitAlternatives(allOfParts(schema, make(map[*openapi3.Schema]bool)), example)
+	if len(values) == 0 {
+		for _, constraint := range constraints {
+			// {not: {required: [a, b]}} accepts some objects, {not: {type: object}} none
+			only := &openapi3.Schema{Not: constraint.Not, Always: constraint.Always}
+			if !couldFit(example, only) && !couldFit(map[string]interface{}{}, only) {
+				return nil, errNoCommonValue
 			}
 		}
-		return nil, errNoCommonValue
+		return example, nil
 	}
-	for _, constraint := range constraints {
-		// {not: {required: [a, b]}} accepts some objects, {not: {type: object}} none
-		excludes := constraint.Not != nil || constraint.Always != nil
-		if excludes && !couldFit(example, constraint) && !couldFit(map[string]interface{}{}, constraint) {
-			return nil, errNoCommonValue
+	// a member such as {anyOf: [string, object]} has given one of its alternatives,
+	// and may accept what another member has given
+	for _, candidate := range append([]interface{}{example}, values...) {
+		if couldFit(candidate, schema) {
+			return candidate, nil
 		}
 	}
-	return example, nil
+	return nil, errNoCommonValue
+}
+
+// fitAlternatives calls fitOneAlternative for the schemas of an allOf. If one of
+// them cannot be satisfied, no change of the others makes the object valid.
+func fitAlternatives(parts []*openapi3.Schema, example interface{}) interface{} {
+	fits := true
+	for i := 0; i < len(parts) && fits; i++ {
+		example, fits = fitOneAlternative(parts[i], example, parts...)
+	}
+	return example
 }
 
 // fitOneAlternative returns the object without the properties that make it fit
 // more than one of the oneOf alternatives, such as {required: [a]} and
-// {required: [b]}. If that is not the reason why it does not fit, it is returned
-// as it is.
-func fitOneAlternative(schema *openapi3.Schema, example interface{}) interface{} {
+// {required: [b]}. If that is not the reason why it does not fit, or if one of the
+// other schemas would no longer accept it, it is returned as it is, with false.
+func fitOneAlternative(schema *openapi3.Schema, example interface{}, others ...*openapi3.Schema) (interface{}, bool) {
 	object, ok := example.(map[string]interface{})
-	if !ok || couldFit(object, schema) {
-		return example
+	if !ok || len(schema.OneOf) == 0 || couldFit(object, schema) {
+		return example, true
+	}
+	required := make(map[string]bool)
+	for _, other := range others {
+		for _, name := range other.Required {
+			required[name] = true
+		}
 	}
 	for i, selected := range schema.OneOf {
 		reduced := maps.Clone(object)
 		for j, other := range schema.OneOf {
 			for _, name := range other.Value.Required {
-				if i != j && !isRequired(selected.Value, name) {
+				if i != j && !required[name] && !isRequired(selected.Value, name) {
 					delete(reduced, name)
 				}
 			}
 		}
-		if couldFit(reduced, schema) {
+		if len(reduced) < len(object) && couldFit(reduced, schema) && !slices.ContainsFunc(others, func(other *openapi3.Schema) bool {
+			return !couldFit(reduced, other) && couldFit(object, other)
+		}) {
+			return reduced, true
+		}
+	}
+	return example, false
+}
+
+// dropSampleEntry removes the sample entry of a map from an object if the schema
+// or one of its allOf members only accepts the object without it, for example
+// because of additionalProperties: false.
+func dropSampleEntry(schema *openapi3.Schema, object map[string]interface{}) map[string]interface{} {
+	if _, ok := object[sampleEntryName]; !ok {
+		return object
+	}
+	reduced := maps.Clone(object)
+	delete(reduced, sampleEntryName)
+	for _, part := range allOfParts(schema, make(map[*openapi3.Schema]bool)) {
+		if !couldFit(object, part) && couldFit(reduced, part) {
 			return reduced
 		}
 	}
-	return example
+	return object
 }
 
 // allOfValue returns a value for a schema whose allOf members are not objects.
@@ -425,7 +463,10 @@ func allOfValue(schema *openapi3.Schema, examples []interface{}, cache map[*open
 		value, valueErr = nil, nil
 	}
 	if len(examples) == 0 {
-		return value, valueErr
+		if valueErr != nil {
+			return nil, valueErr
+		}
+		return fitAlternatives(parts, value), nil
 	}
 
 	var candidates []interface{}
@@ -499,6 +540,10 @@ func dropImpossibleTypes(schema *openapi3.Schema) error {
 	})
 	if len(types) == 0 {
 		return errNoCommonValue
+	}
+	if !slices.Contains(types, "array") {
+		// items alone would still give an array
+		schema.Items = nil
 	}
 	schema.Type = (*openapi3.Types)(&types)
 	return nil
@@ -611,6 +656,9 @@ func nestedExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 	return stringExample(merged), nil
 }
 
+// sampleEntryName is the name of the entry that a map gets in its example.
+const sampleEntryName = "additionalPropertyName"
+
 // objectExample builds the example of the properties declared on the schema.
 func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
 	example := map[string]interface{}{}
@@ -640,7 +688,7 @@ func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 			// not empty. The entry is optional, so it is left out when its
 			// schema is recursive or has no example.
 			if ex, err := nestedExample(addl, cache); err == nil {
-				example["additionalPropertyName"] = ex
+				example[sampleEntryName] = ex
 			}
 		}
 	}
@@ -825,8 +873,11 @@ func isObjectExample(example interface{}) bool {
 // to the example of the combined schemas, which would otherwise drop them.
 func withOwnProperties(schema *openapi3.Schema, combined interface{}, selected *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
 	merged, ok := combined.(map[string]interface{})
-	if !ok || len(schema.Properties) == 0 && (len(merged) > 0 || !isMap(schema)) {
+	if !ok {
 		return combined, nil
+	}
+	if len(schema.Properties) == 0 && (len(merged) > 0 || !isMap(schema)) {
+		return dropSampleEntry(schema, merged), nil
 	}
 	own, err := objectExample(schema, cache)
 	if err != nil {
@@ -849,7 +900,7 @@ func withOwnProperties(schema *openapi3.Schema, combined interface{}, selected *
 			result[k] = v
 		}
 	}
-	return result, nil
+	return dropSampleEntry(schema, result), nil
 }
 
 // generateExampleFromSchema creates an example structure from an OpenAPI 3 schema
