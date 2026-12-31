@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"sync"
 	"sync/atomic"
 
@@ -16,6 +18,41 @@ import (
 
 const workflowStepExecutionError = "[%s] Could not execute workflow step: %s\n"
 
+// trackingCookieJar wraps an http.CookieJar and records whether any workflow
+// step has stored cookies into the shared jar.
+type trackingCookieJar struct {
+	base  http.CookieJar
+	dirty atomic.Bool
+}
+
+func (t *trackingCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if len(cookies) > 0 {
+		t.dirty.Store(true)
+	}
+	t.base.SetCookies(u, cookies)
+}
+
+func (t *trackingCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	return t.base.Cookies(u)
+}
+
+func hasInputCookies(input *contextargs.Context) bool {
+	if input == nil {
+		return false
+	}
+	jar := input.ActiveCookieJar()
+	if jar == nil {
+		return false
+	}
+	tracker, ok := jar.(*trackingCookieJar)
+	if !ok {
+		// An unwrapped jar cannot be inspected across arbitrary redirect or
+		// subdomain hosts; fail closed rather than skipping a cookie-dependent step.
+		return true
+	}
+	return tracker.dirty.Load()
+}
+
 // executeWorkflow runs a workflow on an input and returns true or false
 func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) bool {
 	results := &atomic.Bool{}
@@ -25,6 +62,23 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 	ctxArgs := contextargs.New(ctx.Context())
 	ctxArgs.MetaInput = ctx.Input.MetaInput
 	ctxArgs.CookieJar = workflowCookieJar
+
+	var trackedJar *trackingCookieJar
+	if ctx.Input != nil {
+		if activeJar := ctx.Input.ActiveCookieJar(); activeJar != nil {
+			if existing, ok := activeJar.(*trackingCookieJar); ok {
+				trackedJar = existing
+			} else {
+				trackedJar = &trackingCookieJar{base: activeJar}
+			}
+		} else {
+			baseJar := ctx.Input.CookieJar
+			if baseJar == nil {
+				baseJar, _ = cookiejar.New(nil)
+			}
+			trackedJar = &trackingCookieJar{base: baseJar}
+		}
+	}
 
 	// we can know the nesting level only at runtime, so the best we can do here is increase template threads by one unit in case it's equal to 1 to allow
 	// at least one subtemplate to go through, which it's idempotent to one in-flight template as the parent one is in an idle state
@@ -46,10 +100,15 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		if ctx.Context().Err() != nil {
 			break
 		}
-		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+		hasWorkflowVars := ctx.Input != nil && ctx.Input.HasArgs()
+		stepInput := ctx.Input.Clone()
+		if trackedJar != nil {
+			stepInput.SetActiveCookieJar(trackedJar)
+		}
+		newCtx := scan.NewScanContext(ctx.Context(), stepInput)
 		extracted := newStepExtracts()
 		// Root steps do not own a waitgroup slot.
-		err := e.runWorkflowStep(template, newCtx, results, swg, nil, extracted)
+		err := e.runWorkflowStep(template, newCtx, results, swg, nil, extracted, hasWorkflowVars)
 		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
 		}
@@ -99,7 +158,7 @@ func slotRelease(swg *syncutil.AdaptiveWaitGroup) func() {
 func (e *Engine) runWorkflowStep(
 	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
 	swg *syncutil.AdaptiveWaitGroup, releaseSlot func(),
-	extracted *stepExtracts,
+	extracted *stepExtracts, hasWorkflowVars bool,
 ) error {
 	if template == nil {
 		return nil
@@ -115,6 +174,7 @@ func (e *Engine) runWorkflowStep(
 	// runs the step's own subtemplates; firstMatched stays what the workflow
 	// reports as its result.
 	var parentMatched bool
+	var stepProducedExtracts bool
 	var err error
 	var mainErr error
 	matcherMode := template.ConfiguredMatchers || len(template.Matchers) > 0
@@ -124,41 +184,74 @@ func (e *Engine) runWorkflowStep(
 			if executer == nil || executer.Executer == nil {
 				continue
 			}
-			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
-			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+			// Only a leaf step without extractors, workflow-provided variables,
+			// or session cookies writes its own results and depends solely on
+			// the target origin. A step with children must run for every input
+			// so its children are scheduled, a leaf with extractors must run so
+			// its extracts are promoted to subsequent root steps, and a step
+			// receiving upstream workflow extracts or cookies may render
+			// different requests per input. Namespace workflow keys separately
+			// from standalone template runs so a standalone execution cannot
+			// settle a workflow step's origin.
+			isLeaf := len(template.Subtemplates) == 0
+			hasWorkflowCookies := hasInputCookies(ctx.Input)
+			claimable := executer.OriginScoped && isLeaf && !executer.HasExtractors && !hasWorkflowVars && !hasWorkflowCookies
+			finishOrigin, runOrigin := e.claimOriginScopedKey(ctx.Context(), "workflow\x00"+executer.TemplateID, claimable, ctx.Input.MetaInput)
+			if !runOrigin {
+				continue
+			}
 
-			// Don't print results with subtemplates, only print results on template.
-			if len(template.Subtemplates) > 0 {
-				ctx.OnResult = func(result *output.InternalWrappedEvent) {
-					if result.OperatorsResult == nil {
-						return
+			err = func() (execErr error) {
+				errCountBefore := ctx.ErrorCount()
+				defer func() {
+					finishOrigin(execErr == nil && ctx.ErrorCount() == errCountBefore && ctx.Context().Err() == nil && !hasInputCookies(ctx.Input))
+				}()
+
+				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
+				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+
+				// Don't print results with subtemplates, only print results on template.
+				if len(template.Subtemplates) > 0 {
+					ctx.OnResult = func(result *output.InternalWrappedEvent) {
+						if result.OperatorsResult == nil {
+							return
+						}
+						if len(result.Results) > 0 {
+							firstMatched = true
+						}
+
+						if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
+							written := setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+							if len(written) > 0 {
+								stepProducedExtracts = true
+							}
+							extracted.record(written)
+						}
 					}
-					if len(result.Results) > 0 {
+					_, execErr = executer.Executer.ExecuteWithResults(ctx)
+				} else {
+					// The extracts of a step belong to the workflow, not only to the
+					// step's subtemplates: a later step referencing one of them reads
+					// it from the step input.
+					ctx.OnResult = func(result *output.InternalWrappedEvent) {
+						if result == nil || result.OperatorsResult == nil || result.OperatorsResult.Extracts == nil {
+							return
+						}
+						written := setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+						if len(written) > 0 {
+							stepProducedExtracts = true
+						}
+						extracted.record(written)
+					}
+
+					var matched bool
+					matched, execErr = executer.Executer.Execute(ctx)
+					if matched {
 						firstMatched = true
 					}
-
-					if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
-						extracted.record(setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts))
-					}
 				}
-				_, err = executer.Executer.ExecuteWithResults(ctx)
-			} else {
-				// The extracts of a step belong to the workflow, not only to the
-				// step's subtemplates: a later step referencing one of them reads
-				// it from the step input.
-				ctx.OnResult = func(result *output.InternalWrappedEvent) {
-					if result == nil || result.OperatorsResult == nil || result.OperatorsResult.Extracts == nil {
-						return
-					}
-					extracted.record(setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts))
-				}
-
-				var matched bool
-				matched, err = executer.Executer.Execute(ctx)
-				if matched {
-					firstMatched = true
-				}
-			}
+				return execErr
+			}()
 			// Each request records its own result in the host errors cache. A
 			// step can return nil when all its requests failed, and recording
 			// that nil would clear the host after every step (#8177).
@@ -192,7 +285,11 @@ func (e *Engine) runWorkflowStep(
 				}
 
 				if event.OperatorsResult.Extracts != nil {
-					extracted.record(setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts))
+					written := setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts)
+					if len(written) > 0 {
+						stepProducedExtracts = true
+					}
+					extracted.record(written)
 				}
 
 				for _, matcher := range template.Matchers {
@@ -204,6 +301,7 @@ func (e *Engine) runWorkflowStep(
 					if releaseSlot != nil {
 						releaseSlot()
 					}
+					childHasWorkflowVars := hasWorkflowVars || stepProducedExtracts
 					for _, subtemplate := range matcher.Subtemplates {
 						if subtemplate == nil {
 							continue
@@ -233,7 +331,7 @@ func (e *Engine) runWorkflowStep(
 							// workflow declares, and a child that recorded into this
 							// step's tracker would leak them to the next step, with
 							// the value depending on whether the child finished first.
-							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
+							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil, childHasWorkflowVars)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 							}
@@ -260,6 +358,7 @@ func (e *Engine) runWorkflowStep(
 		if releaseSlot != nil {
 			releaseSlot()
 		}
+		childHasWorkflowVars := hasWorkflowVars || stepProducedExtracts
 		for _, subtemplate := range template.Subtemplates {
 			if subtemplate == nil {
 				continue
@@ -277,7 +376,7 @@ func (e *Engine) runWorkflowStep(
 				subCtx.Input.MetaInput.SeparateScan()
 
 				// The child keeps its extracts in its cloned input, as above.
-				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
+				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil, childHasWorkflowVars)
 				if stepErr != nil {
 					gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 				}
