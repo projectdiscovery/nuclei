@@ -2,9 +2,17 @@ package file
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"sync/atomic"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -62,14 +70,14 @@ func TestReadSMBFileRejectsDirectory(t *testing.T) {
 			Options: &types.Options{ExecutionId: execID},
 		},
 	}
-	_, err := req.readSMBFile(context.Background(), `\\fs01\backup`)
+	_, err := req.readSMBFileFrom(context.Background(), `\\fs01\backup`, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "directory")
 }
 
 func TestReadSMBFileRequiresExecutionID(t *testing.T) {
 	req := &Request{}
-	_, err := req.readSMBFile(context.Background(), `\\fs01\backup\a.txt`)
+	_, err := req.readSMBFileFrom(context.Background(), `\\fs01\backup\a.txt`, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "execution id")
 }
@@ -89,7 +97,7 @@ func TestReadSMBFileDeniesHost(t *testing.T) {
 			Options: &types.Options{ExecutionId: execID},
 		},
 	}
-	_, err := req.readSMBFile(context.Background(), `\\203.0.113.53\backup\a.txt`)
+	_, err := req.readSMBFileFrom(context.Background(), `\\203.0.113.53\backup\a.txt`, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "203.0.113.53")
 }
@@ -156,4 +164,50 @@ func TestReadTargetKeepsURLPortAndCreds(t *testing.T) {
 	require.Equal(t, "template-user", req.resolveSMBCreds(plain).User)
 	inheritSMBConnection(plain, nil)
 	require.Equal(t, 445, req.smbPort(plain))
+}
+
+func TestExecuteWithResultsSMBPreservesURLPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	var dials atomic.Int32
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			dials.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	execID := "file-smb-url-port-dial"
+	opts := &types.Options{
+		ExecutionId: execID,
+		BulkSize:    1,
+	}
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(execID) })
+
+	req := &Request{
+		ID:         "testing-smb-url-port",
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators:  newMockOperator(),
+	}
+	executerOpts := testutils.NewMockExecuterOptions(opts, &testutils.TemplateInfo{
+		ID:   req.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+	require.NoError(t, req.Compile(executerOpts))
+
+	target := fmt.Sprintf("smb://127.0.0.1:%d/share/a.txt", port)
+	ctxArgs := contextargs.NewWithInput(context.Background(), target)
+	_ = req.ExecuteWithResults(ctxArgs, nil, nil, func(*output.InternalWrappedEvent) {})
+
+	require.Equal(t, int32(1), dials.Load(), "ExecuteWithResults should dial the port from the smb:// URL")
 }

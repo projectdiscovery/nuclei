@@ -68,7 +68,7 @@ func (request *Request) enumerateSMBInputs(ctx context.Context, input string, ca
 		return err
 	}
 
-	// Single-file targets: no dial needed for expansion (readSMBFile dials later).
+	// Single-file targets: no dial needed for expansion (readSMBFileFrom dials later).
 	if !isDirectorySMBTarget(input) {
 		return callInputPath(ctx, callback, target.Display())
 	}
@@ -116,10 +116,6 @@ func (request *Request) enumerateSMBInputs(ctx context.Context, input string, ca
 		}
 	}
 	return nil
-}
-
-func (request *Request) readSMBFile(ctx context.Context, displayPath string) (string, error) {
-	return request.readSMBFileFrom(ctx, displayPath, nil)
 }
 
 // inheritSMBConnection copies the port and credentials of the scanned root
