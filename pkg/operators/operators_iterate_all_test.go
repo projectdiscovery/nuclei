@@ -246,3 +246,270 @@ matchers:
 	require.True(t, ops.Extractors[0].IterateAll)
 	require.True(t, ops.Matchers[0].IterateAll)
 }
+
+// extractFromAliasedPart mimics a protocol whose event stores the response
+// under a different key than the part name: network and headless resolve
+// body to data, file and dns resolve it to raw.
+func extractFromAliasedPart(data map[string]interface{}, extractor *extractors.Extractor) map[string]struct{} {
+	part := extractor.Part
+	switch part {
+	case "body", "all", "":
+		if _, ok := data["data"]; ok {
+			part = "data"
+		} else {
+			part = "raw"
+		}
+	}
+	corpus, _ := data[part].(string)
+	switch extractor.GetType() {
+	case extractors.JSONExtractor:
+		return extractor.ExtractJSON(corpus)
+	case extractors.RegexExtractor:
+		return extractor.ExtractRegex(corpus)
+	}
+	return nil
+}
+
+func matchFromAliasedPart(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
+	part := matcher.Part
+	if part == "body" || part == "all" || part == "" {
+		if _, ok := data["data"]; ok {
+			part = "data"
+		} else {
+			part = "raw"
+		}
+	}
+	corpus, _ := data[part].(string)
+	return matcher.ResultWithMatchedSnippet(matcher.MatchWords(corpus, data))
+}
+
+// A network or headless event holds the response under data while the
+// template names part: body. The iterate-all lookup resolves the alias,
+// substitutes each element where the protocol reads it, and leaves the
+// event exactly as it found it.
+func TestExecuteIterateAllResolvesPartAliases(t *testing.T) {
+	ops := &Operators{
+		Extractors: []*extractors.Extractor{
+			{
+				Name:       "names",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+				Part:       "body",
+				IterateAll: true,
+				JSON:       []string{".name"},
+			},
+		},
+		Matchers: []*matchers.Matcher{
+			{
+				Name:       "has-bob",
+				Type:       matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:       "body",
+				IterateAll: true,
+				Words:      []string{"Bob"},
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	data := map[string]interface{}{
+		"data": `[{"name":"Alice"},{"name":"Bob"}]`,
+	}
+	result, ok := ops.Execute(data, matchFromAliasedPart, extractFromAliasedPart, false)
+	require.True(t, ok)
+	require.True(t, result.Matched)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
+	require.Equal(t, `[{"name":"Alice"},{"name":"Bob"}]`, data["data"],
+		"the aliased part must be restored after iteration")
+	_, bodyPresent := data["body"]
+	require.False(t, bodyPresent, "the absent part name must not be left on the event")
+
+	// File and dns events store the same payload under raw.
+	data = map[string]interface{}{
+		"raw": `[{"name":"Alice"},{"name":"Bob"}]`,
+	}
+	result, ok = ops.Execute(data, matchFromAliasedPart, extractFromAliasedPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
+	require.Equal(t, `[{"name":"Alice"},{"name":"Bob"}]`, data["raw"])
+}
+
+// A string part is only a list when the whole string is the one JSON
+// array: a trailing extra delimiter or trailing content keeps it a single
+// corpus, while trailing whitespace still iterates.
+func TestExecuteIterateAllJSONArrayPartMustBeWholeDocument(t *testing.T) {
+	newOps := func() *Operators {
+		ops := &Operators{
+			Extractors: []*extractors.Extractor{
+				{
+					Name:       "names",
+					Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+					Part:       "users",
+					IterateAll: true,
+					JSON:       []string{".name"},
+				},
+			},
+		}
+		require.NoError(t, ops.Compile())
+		return ops
+	}
+
+	for _, corpus := range []string{
+		`[{"name":"Alice"}]]`,
+		`[{"name":"Alice"}] garbage`,
+		`[{"name":"Alice"}] [{"name":"Bob"}]`,
+	} {
+		data := map[string]interface{}{"users": corpus}
+		result, ok := newOps().Execute(data, matchFromPart, extractFromPart, false)
+		require.False(t, ok, "corpus %q must not iterate", corpus)
+		require.Nil(t, result)
+	}
+
+	data := map[string]interface{}{"users": "[{\"name\":\"Alice\"}]  \n"}
+	result, ok := newOps().Execute(data, matchFromPart, extractFromPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice"}}, result.IteratedExtracts)
+}
+
+// A list of plain strings reaches a json extractor as JSON strings, so
+// each element extracts; a string element that already holds a JSON
+// document is passed through as that document.
+func TestExecuteIterateAllJSONExtractorOverStringElements(t *testing.T) {
+	ops := &Operators{
+		Extractors: []*extractors.Extractor{
+			{
+				Name:       "names",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+				Part:       "names",
+				IterateAll: true,
+				JSON:       []string{"."},
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	data := map[string]interface{}{"names": []string{"Alice", "Bob"}}
+	result, ok := ops.Execute(data, matchFromPart, extractFromPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
+
+	ops = &Operators{
+		Extractors: []*extractors.Extractor{
+			{
+				Name:       "names",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+				Part:       "names",
+				IterateAll: true,
+				JSON:       []string{".name"},
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	data = map[string]interface{}{"names": []string{`{"name":"Alice"}`, `{"name":"Bob"}`}}
+	result, ok = ops.Execute(data, matchFromPart, extractFromPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
+}
+
+// A regex extractor over structured elements reads each element as JSON,
+// the same rendering word matchers already got, instead of Go's map form.
+func TestExecuteIterateAllRegexExtractorOverMapElements(t *testing.T) {
+	ops := &Operators{
+		Extractors: []*extractors.Extractor{
+			{
+				Name:       "names",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Part:       "users",
+				IterateAll: true,
+				Regex:      []string{`"name":"([A-Za-z]+)"`},
+				RegexGroup: 1,
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	data := map[string]interface{}{"users": []map[string]interface{}{
+		{"name": "Alice"},
+		{"name": "Bob"},
+	}}
+	result, ok := ops.Execute(data, matchFromPart, extractFromPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
+}
+
+// Element rendering per operator kind: text operators keep plain strings
+// and JSON-render structured elements, a json extractor encodes plain
+// strings and keeps JSON documents, and a DSL operator keeps the element.
+func TestElementCorpusKinds(t *testing.T) {
+	element := map[string]interface{}{"name": "Alice"}
+	require.Equal(t, `{"name":"Alice"}`, elementCorpus(element, corpusText))
+	require.Equal(t, `{"name":"Alice"}`, elementCorpus(element, corpusJSON))
+	require.Equal(t, element, elementCorpus(element, corpusRaw))
+
+	require.Equal(t, "Alice", elementCorpus("Alice", corpusText))
+	require.Equal(t, `"Alice"`, elementCorpus("Alice", corpusJSON))
+	require.Equal(t, `{"name":"Alice"}`, elementCorpus(`{"name":"Alice"}`, corpusJSON))
+	require.Equal(t, []byte("Alice"), elementCorpus([]byte("Alice"), corpusText))
+	require.Equal(t, `"Alice"`, elementCorpus([]byte("Alice"), corpusJSON))
+	require.Equal(t, "null", elementCorpus(nil, corpusJSON))
+}
+
+// Iterate-all extractors over different parts cannot be grouped by element
+// index, so the combination is a compile error; the same part twice is
+// fine.
+func TestCompileIterateAllExtractorsMustSharePart(t *testing.T) {
+	jsonExtractor := func(part, query string) *extractors.Extractor {
+		return &extractors.Extractor{
+			Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+			Part:       part,
+			IterateAll: true,
+			JSON:       []string{query},
+		}
+	}
+
+	ops := &Operators{Extractors: []*extractors.Extractor{
+		jsonExtractor("users", ".name"),
+		jsonExtractor("groups", ".name"),
+	}}
+	require.ErrorContains(t, ops.Compile(), "iterate-all extractors must all read the same part")
+
+	ops = &Operators{Extractors: []*extractors.Extractor{
+		jsonExtractor("users", ".name"),
+		jsonExtractor("users", ".sam"),
+	}}
+	require.NoError(t, ops.Compile())
+}
+
+// A value from a non-iterated extractor is tracked as shared by origin,
+// even when it equals a value an iterated group produced, so event
+// building can carry it into every per-element event.
+func TestExecuteSharedExtractsTrackedByOrigin(t *testing.T) {
+	ops := &Operators{
+		Extractors: []*extractors.Extractor{
+			{
+				Name:       "names",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+				Part:       "users",
+				IterateAll: true,
+				JSON:       []string{".name"},
+			},
+			{
+				Name:       "domain",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Part:       "banner",
+				Regex:      []string{`domain=([A-Za-z]+)`},
+				RegexGroup: 1,
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	// The shared extract "Alice" equals the first group's value.
+	data := map[string]interface{}{
+		"users":  []adUser{{Name: "Alice", SAM: "alice"}, {Name: "Bob", SAM: "bob"}},
+		"banner": "domain=Alice",
+	}
+	result, ok := ops.Execute(data, matchFromPart, extractFromPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
+	require.Equal(t, []string{"Alice"}, result.SharedExtracts)
+}

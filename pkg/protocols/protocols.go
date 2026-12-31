@@ -710,14 +710,26 @@ func MakeDefaultResultEvent(request Request, wrapped *output.InternalWrappedEven
 	// outside the iteration. Named matchers still get one event each, per
 	// element.
 	if groups := nonEmptyGroups(wrapped.OperatorsResult.IteratedExtracts); len(groups) > 0 {
-		otherExtracts := extractsOutsideGroups(wrapped.OperatorsResult.OutputExtracts, groups)
+		// Values from non-iterated extractors belong on every event,
+		// tracked by origin: deriving them by value would drop a shared
+		// value that equals a group value from the other events. Results
+		// built without origin tracking fall back to the value derivation.
+		otherExtracts := wrapped.OperatorsResult.SharedExtracts
+		if otherExtracts == nil {
+			otherExtracts = extractsOutsideGroups(wrapped.OperatorsResult.OutputExtracts, groups)
+		}
 		matcherNames := make([]string, 0, len(wrapped.OperatorsResult.Matches))
 		for matcherName := range wrapped.OperatorsResult.Matches {
 			matcherNames = append(matcherNames, matcherName)
 		}
 		slices.Sort(matcherNames)
 		for _, group := range groups {
-			extractedResults := append(slices.Clone(group), otherExtracts...)
+			extractedResults := slices.Clone(group)
+			for _, value := range otherExtracts {
+				if !slices.Contains(extractedResults, value) {
+					extractedResults = append(extractedResults, value)
+				}
+			}
 			if len(matcherNames) > 0 {
 				for _, matcherName := range matcherNames {
 					data := request.MakeResultEventItem(wrapped)
@@ -821,8 +833,13 @@ func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *e
 		// A part holding a struct, map or slice (a javascript module
 		// returning []ADObject, say) stringifies to Go syntax, which no jq
 		// query can read. Marshal it to JSON first; a string part is
-		// already the document the queries are written against.
-		if _, isString := item.(string); !isString && item != nil {
+		// already the document the queries are written against, and a
+		// byte slice (a javascript module returning raw bytes) is the
+		// document itself, not a value to encode: marshaling it would
+		// hand the extractor base64 instead of the JSON text.
+		_, isString := item.(string)
+		_, isBytes := item.([]byte)
+		if !isString && !isBytes && item != nil {
 			if encoded, err := json.Marshal(item); err == nil {
 				itemStr = string(encoded)
 			}

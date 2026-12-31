@@ -86,3 +86,46 @@ func TestMakeDefaultExtractFuncJSONOverStructSlicePart(t *testing.T) {
 		map[string]struct{}{"Alice": {}, "Bob": {}},
 		MakeDefaultExtractFunc(data, extractor))
 }
+
+// A shared extract that equals one group's value is still carried into
+// every per-element event, once per event, because shared values are
+// tracked by origin rather than derived by value.
+func TestMakeDefaultResultEventSharedExtractEqualToGroupValue(t *testing.T) {
+	wrapped := &output.InternalWrappedEvent{
+		InternalEvent: output.InternalEvent{},
+		OperatorsResult: &operators.Result{
+			Extracted: true,
+			Extracts: map[string][]string{
+				"ad-users": {"Alice", "Bob"},
+				"domain":   {"Alice"},
+			},
+			OutputExtracts:        []string{"Alice", "Bob"},
+			IteratedExtracts:      [][]string{{"Alice"}, {"Bob"}},
+			IteratedExtractorName: "ad-users",
+			SharedExtracts:        []string{"Alice"},
+			Operators:             &operators.Operators{},
+		},
+	}
+
+	events := MakeDefaultResultEvent(iterateAllRequest{}, wrapped)
+	require.Len(t, events, 2)
+	require.Equal(t, []string{"Alice"}, events[0].ExtractedResults)
+	require.Equal(t, []string{"Bob", "Alice"}, events[1].ExtractedResults)
+}
+
+// A json extractor whose part holds raw bytes (a javascript module
+// returning []byte) reads the bytes as the JSON document they are,
+// instead of a base64 encoding of them.
+func TestMakeDefaultExtractFuncJSONOverByteSlicePart(t *testing.T) {
+	extractor := &extractors.Extractor{
+		Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+		Part: "response",
+		JSON: []string{".name"},
+	}
+	require.NoError(t, extractor.CompileExtractors())
+
+	data := map[string]interface{}{"response": []byte(`{"name":"Alice"}`)}
+	require.Equal(t,
+		map[string]struct{}{"Alice": {}},
+		MakeDefaultExtractFunc(data, extractor))
+}
