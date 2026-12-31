@@ -144,7 +144,10 @@ devtools-scrapefuncs: GOBUILD_OUTPUT = ./bin/scrapefuncs
 devtools-scrapefuncs: GOBUILD_PACKAGES = pkg/js/devtools/scrapefuncs/main.go
 devtools-scrapefuncs: go-build
 
-devtools-all: devtools-bindgen devtools-tsgen devtools-scrapefuncs
+devtools-all:
+	$(MAKE) devtools-bindgen
+	$(MAKE) devtools-tsgen
+	$(MAKE) devtools-scrapefuncs
 
 jsupdate-bindgen: GOBUILD_OUTPUT = ./bin/bindgen
 jsupdate-bindgen: GOBUILD_PACKAGES = pkg/js/devtools/bindgen/cmd/bindgen/main.go
@@ -158,7 +161,9 @@ jsupdate-tsgen: go-build
 jsupdate-tsgen:
 	./$(GOBUILD_OUTPUT) -dir pkg/js/libs -out pkg/js/generated/ts -bindings pkg/js/generated/go
 
-jsupdate-all: jsupdate-bindgen jsupdate-tsgen
+jsupdate-all:
+	$(MAKE) jsupdate-bindgen
+	$(MAKE) jsupdate-tsgen
 
 ts: jsupdate-tsgen
 
