@@ -85,7 +85,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 		project, _, err := bk.gitLabClient.Projects.GetProject(projectID, nil)
 		if err != nil {
 			gologger.Error().Msgf("error retrieving GitLab project: %s %s", project, err)
-			return
+			continue
 		}
 
 		// Add a subdirectory with the project path as the subdirectory within
@@ -115,7 +115,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 		err = os.MkdirAll(projectOutputPath, 0755)
 		if err != nil {
 			gologger.Error().Msgf("Error creating subdirectory: %v", err)
-			return
+			continue
 		}
 
 		// Get the directory listing for the files in the project
@@ -147,14 +147,14 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				f, _, err := bk.gitLabClient.RepositoryFiles.GetFile(projectID, file.Path, gf)
 				if err != nil {
 					gologger.Error().Msgf("error retrieving GitLab project file: %d %s", projectID, err)
-					return
+					continue
 				}
 
 				// Decode the file content from base64 into bytes so that it can be written to the local filesystem
 				contents, err := base64.StdEncoding.DecodeString(f.Content)
 				if err != nil {
 					gologger.Error().Msgf("error decoding GitLab project (%s) file: %s %s", project.Name, f.FileName, err)
-					return
+					continue
 				}
 
 				// Make sure the parent directory of the output file exists.
@@ -164,7 +164,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				// names in different directories).
 				if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 					gologger.Error().Msgf("error creating parent directory for GitLab project (%s) file: %s %s", project.Name, file.Path, err)
-					return
+					continue
 				}
 
 				// Write the downloaded template to the local filesystem at
@@ -173,7 +173,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				err = os.WriteFile(outputPath, contents, 0644)
 				if err != nil {
 					gologger.Error().Msgf("error writing GitLab project (%s) file: %s %s", project.Name, file.Path, err)
-					return
+					continue
 				}
 
 				// Increment the number of templates downloaded
