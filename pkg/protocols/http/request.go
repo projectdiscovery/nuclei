@@ -2258,8 +2258,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// reads as overload, even when a Retry-After resend then got another answer.
 	refused := false
 	// exchangeStarted is when the last exchange began, the send time the trace
-	// log reports. A response from the project file has no exchange and keeps
-	// the time its lookup began.
+	// log reports.
 	exchangeStarted := time.Now()
 	// traceRequest writes the trace log line of this request with its detail.
 	// resp is the final response, nil when none came.
