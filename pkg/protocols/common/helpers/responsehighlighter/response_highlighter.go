@@ -123,7 +123,9 @@ func getSortedMatches(operatorResult *operators.Result) []string {
 func CreateStatusCodeSnippet(response string, statusCode int) string {
 	if strings.HasPrefix(response, "HTTP/") {
 		strStatusCode := strconv.Itoa(statusCode)
-		return response[:strings.Index(response, strStatusCode)+len(strStatusCode)]
+		if idx := strings.Index(response, strStatusCode); idx >= 0 {
+			return response[:idx+len(strStatusCode)]
+		}
 	}
 	return ""
 }
