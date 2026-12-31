@@ -19,13 +19,14 @@ devtools contains tools and scripts to automate boring tasks related to javascri
 
 ### Regenerating bindings and API reference
 
-Run this from the root of the repository
+Run these from the root of the repository, one after the other
 
 ```console
-make jsupdate-all
+make jsupdate-bindgen
+make jsupdate-tsgen
 ```
 
-It runs bindgen, which writes the Go bindings to [generated/go](../generated/go/), and then tsgen, which writes the TypeScript reference to [generated/ts](../generated/ts/). Both are generated from [libs](../libs/), so make corrections there and not in the generated files
+The first runs bindgen, which writes the Go bindings to [generated/go](../generated/go/). The second runs tsgen, which writes the TypeScript reference to [generated/ts](../generated/ts/). Both are generated from [libs](../libs/), so make corrections there and not in the generated files
 
 
 ### Notes

@@ -9,7 +9,7 @@ The Very First before making any type of contribution to javascript runtime in n
 
 ## Documentation/Typo Contribution
 
-Most of JavaScript API Reference documentation is auto-generated with help of code-generation and [tsgen](./devtools/tsgen/README.md) and hence any type of documentation contribution are always welcome and can be done by editing the Go doc comments in [libs](./libs/) and running `make jsupdate-all`
+Most of JavaScript API Reference documentation is auto-generated with help of code-generation and [tsgen](./devtools/tsgen/README.md) and hence any type of documentation contribution are always welcome and can be done by editing the Go doc comments in [libs](./libs/) and running the two commands in [devtools](./devtools/README.md#regenerating-bindings-and-api-reference)
 
 
 ## Improving Existing Libraries(aka node_modules)
