@@ -2,10 +2,12 @@ package openapi
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,6 +74,38 @@ func TestOpenAPIAllOfWithConstraintOnlyMember(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, map[string]interface{}{"id": "string"}, bodyOfTop(t, "3.0.0", base+top))
 		})
+	}
+}
+
+// Bounds that no number fits leave the other types.
+func TestOpenAPIAllOfWithImpossibleNumber(t *testing.T) {
+	for property, expected := range map[string]interface{}{
+		`{"type":["number","string"],"allOf":[{"enum":["ok"]},{"minimum":10},{"maximum":0}]}`:   "ok",
+		`{"type":["number","string"],"allOf":[{"minimum":10},{"maximum":0}]}`:                   "string",
+		`{"type":["integer","null"],"allOf":[{"minimum":10},{"maximum":0}]}`:                    nil,
+		`{"type":["integer","string"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMaximum":4}]}`: "string",
+		`{"type":["number","string"],"allOf":[{"exclusiveMinimum":3},{"exclusiveMaximum":4}]}`:  3.5,
+	} {
+		body := bodyOfTop(t, "3.1.0", `"Top":{"type":"object","properties":{"value":`+property+`}}`)
+		require.Equal(t, map[string]interface{}{"value": expected}, body, property)
+	}
+}
+
+// Contradicting sizes are found before the array is built.
+func TestOpenAPIAllOfWithImpossibleSizeBuildsNothing(t *testing.T) {
+	size, most := uint64(1_000_000), uint64(0)
+	for _, typ := range []*openapi3.Types{nil, {"array"}} {
+		schema := &openapi3.Schema{
+			Type:  typ,
+			Items: openapi3.NewSchemaRef("", openapi3.NewStringSchema()),
+			AllOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{MinItems: size}}, {Value: &openapi3.Schema{MaxItems: &most}}},
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := generateExampleFromSchema(schema)
+		runtime.ReadMemStats(&after)
+		require.Error(t, err)
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
 	}
 }
 
@@ -269,21 +303,30 @@ func TestOpenAPIUntypedRecursiveMap(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"name": "string", "tree": map[string]interface{}{}}, body)
 }
 
-// Every level refers to the one below it twice, so a check that follows all
-// references takes minutes for this short document.
-func TestOpenAPIAllOfWithSharedReferencesIsFast(t *testing.T) {
-	schemas := `"N0":{"type":"string"},`
-	for i := 1; i <= 40; i++ {
-		schemas += fmt.Sprintf(`"N%d":{"allOf":[{"$ref":"#/components/schemas/N%d"},{"$ref":"#/components/schemas/N%d"}]},`, i, i-1, i-1)
-	}
-	done := make(chan map[string]interface{}, 1)
-	go func() {
-		done <- bodyOfTop(t, "3.0.0", schemas+`"Top":{"type":"object","properties":{"value":{"enum":["x"],"allOf":[{"$ref":"#/components/schemas/N40"}]}}}`)
-	}()
-	select {
-	case body := <-done:
-		require.Equal(t, map[string]interface{}{"value": "x"}, body)
-	case <-time.After(20 * time.Second):
-		t.Fatal("the check does not end in time")
+// Every level leads to the one below it twice, so a check that follows all
+// references takes minutes for these short documents. A oneOf chain is only slow
+// if the alternative that fits is visited again.
+func TestOpenAPISharedReferencesAreFast(t *testing.T) {
+	for name, level := range map[string]string{
+		"allOf": `{"allOf":[{"$ref":"#/components/schemas/N%[1]d"},{"$ref":"#/components/schemas/N%[1]d"}]}`,
+		"oneOf": `{"oneOf":[{"$ref":"#/components/schemas/N%[1]d"},{"type":"integer"}]}`,
+		"anyOf": `{"anyOf":[{"$ref":"#/components/schemas/N%[1]d"},{"type":"integer"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			schemas := `"N0":{"type":"string"},`
+			for i := 1; i <= 40; i++ {
+				schemas += fmt.Sprintf(`"N%d":`, i) + fmt.Sprintf(level, i-1) + ","
+			}
+			done := make(chan map[string]interface{}, 1)
+			go func() {
+				done <- bodyOfTop(t, "3.0.0", schemas+`"Top":{"type":"object","properties":{"value":{"enum":["x"],"allOf":[{"$ref":"#/components/schemas/N40"}]}}}`)
+			}()
+			select {
+			case body := <-done:
+				require.Equal(t, map[string]interface{}{"value": "x"}, body)
+			case <-time.After(20 * time.Second):
+				t.Fatal("the check does not end in time")
+			}
+		})
 	}
 }

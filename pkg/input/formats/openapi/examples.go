@@ -417,12 +417,12 @@ func allOfValue(schema *openapi3.Schema, examples []interface{}, cache map[*open
 	if err != nil {
 		return nil, err
 	}
+	if err := dropImpossibleTypes(merged); err != nil {
+		return nil, err
+	}
 	value, valueErr := openAPIExample(merged, cache)
 	if merged.Type.Is("null") {
 		value, valueErr = nil, nil
-	}
-	if valueErr == nil && !boundsAllow(merged, value) {
-		return nil, errNoCommonValue
 	}
 	if len(examples) == 0 {
 		return value, valueErr
@@ -468,19 +468,40 @@ func allOfValue(schema *openapi3.Schema, examples []interface{}, cache map[*open
 	return candidates[0], nil
 }
 
-// boundsAllow reports whether the bounds of the schema leave room for a value of
-// the type of the given one, which was built from them.
-func boundsAllow(schema *openapi3.Schema, value interface{}) bool {
-	switch value.(type) {
-	case string:
-		return schema.MaxLength == nil || schema.MinLength <= *schema.MaxLength
-	case []interface{}:
-		return schema.MaxItems == nil || schema.MinItems <= *schema.MaxItems
+// dropImpossibleTypes removes the types that have no value within the bounds of
+// the schema. It fails when no type is left.
+func dropImpossibleTypes(schema *openapi3.Schema) error {
+	noArray := schema.MaxItems != nil && schema.MinItems > *schema.MaxItems
+	if schema.Type == nil {
+		if noArray {
+			schema.Items = nil
+		}
+		return nil
 	}
-	return fitsSchemas(value, []*openapi3.Schema{{
+
+	bounds := []*openapi3.Schema{{
 		Min: schema.Min, ExclusiveMin: schema.ExclusiveMin,
 		Max: schema.Max, ExclusiveMax: schema.ExclusiveMax,
-	}})
+	}}
+	types := slices.DeleteFunc(slices.Clone(schema.Type.Slice()), func(typ string) bool {
+		switch typ {
+		case "string":
+			return schema.MaxLength != nil && schema.MinLength > *schema.MaxLength
+		case "array":
+			return noArray
+		case "integer":
+			value := numberExample(schema, true)
+			return value != math.Trunc(value) || !fitsSchemas(value, bounds)
+		case "number":
+			return !fitsSchemas(numberExample(schema, false), bounds)
+		}
+		return false
+	})
+	if len(types) == 0 {
+		return errNoCommonValue
+	}
+	schema.Type = (*openapi3.Types)(&types)
+	return nil
 }
 
 // allOfParts returns the schema and its allOf members, at any depth, as copies
@@ -693,8 +714,7 @@ func couldFit(example interface{}, schemas ...*openapi3.Schema) bool {
 // fitsSchemas reports whether an example is valid for every schema.
 func fitsSchemas(example interface{}, schemas []*openapi3.Schema, opts ...openapi3.SchemaValidationOption) bool {
 	generic := toGenericJSON(example)
-	// examples leave out read-only properties, also when they are required
-	opts = append(opts, openapi3.FailFast(), openapi3.VisitAsRequest(), openapi3.DisableReadOnlyValidation())
+	opts = append(opts, openapi3.FailFast())
 	copies := make(map[*openapi3.Schema]*checkableSchema)
 	for _, schema := range schemas {
 		if checkable(schema, copies).VisitJSON(generic, opts...) != nil {
@@ -721,6 +741,9 @@ type checkableSchema struct {
 //     references.
 //   - It rejects null for a schema without a type, although "nullable" only
 //     applies to schemas with one.
+//   - It misses required properties that are read-only, which examples leave out.
+//     Its request mode does not, but adds default values to the example and visits
+//     the alternatives of oneOf twice.
 //   - Combined schemas that cost too much are left out.
 func checkable(schema *openapi3.Schema, copies map[*openapi3.Schema]*checkableSchema) *openapi3.Schema {
 	if done, ok := copies[schema]; ok {
@@ -729,6 +752,10 @@ func checkable(schema *openapi3.Schema, copies map[*openapi3.Schema]*checkableSc
 	result := &checkableSchema{Schema: *schema, cost: 1}
 	copies[schema] = result
 	result.AllowEmptyValue = true
+	result.Required = slices.DeleteFunc(slices.Clone(schema.Required), func(name string) bool {
+		property := schema.Properties[name]
+		return property != nil && excludeFromMode(property.Value)
+	})
 
 	copyRef := func(ref *openapi3.SchemaRef) *openapi3.SchemaRef {
 		if ref == nil || ref.Value == nil {
