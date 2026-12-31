@@ -748,3 +748,30 @@ paths:
 		AddDataIgnoringTemplate(map[string]interface{}{"auth": "seed"}, seedInitial)
 	require.Equal(t, "seed", seedVars.EvaluateScope(branchScope).Values["auth"])
 }
+
+func TestOmitUnchangedTemplateValues(t *testing.T) {
+	templateVars := map[string]interface{}{
+		"auth":  "Bearer {{token}}",
+		"paths": []string{"/admin", "/login"},
+	}
+
+	require.Nil(t, OmitUnchangedTemplateValues(nil, templateVars))
+
+	input := map[string]interface{}{
+		"auth":  "Bearer {{token}}",
+		"paths": []string{"/admin", "/login"},
+		"token": "abc123",
+	}
+	require.Equal(t, input, OmitUnchangedTemplateValues(input, nil))
+
+	filtered := OmitUnchangedTemplateValues(input, templateVars)
+	require.Equal(t, map[string]interface{}{"token": "abc123"}, filtered)
+	require.Contains(t, input, "auth", "input map must not be mutated")
+
+	changed := map[string]interface{}{
+		"auth":  "Bearer override",
+		"paths": "/admin",
+		"token": "abc123",
+	}
+	require.Equal(t, changed, OmitUnchangedTemplateValues(changed, templateVars))
+}

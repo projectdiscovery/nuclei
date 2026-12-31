@@ -33,6 +33,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -322,7 +323,7 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 	}
 
 	initialTemplateVars := request.options.TemplateVariables(target.MetaInput)
-	portDynamicValues := omitUnchangedTemplateValues(dynamicValues, initialTemplateVars)
+	portDynamicValues := variables.OmitUnchangedTemplateValues(dynamicValues, initialTemplateVars)
 
 	// Get default port(s) if specified in template
 	ports := request.getPorts()
@@ -340,20 +341,6 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 	}
 
 	return errkit.Join(errs...)
-}
-
-func omitUnchangedTemplateValues(values output.InternalEvent, templateVars map[string]interface{}) output.InternalEvent {
-	if len(values) == 0 || len(templateVars) == 0 {
-		return values
-	}
-	filtered := make(output.InternalEvent, len(values))
-	for key, value := range values {
-		if templateValue, ok := templateVars[key]; ok && reflect.DeepEqual(value, templateValue) {
-			continue
-		}
-		filtered[key] = value
-	}
-	return filtered
 }
 
 // dialedAddressHost returns the host of a dialed address, without its port.
@@ -1070,8 +1057,12 @@ func (request *Request) argumentTexts() []string {
 			texts = append(texts, text)
 		}
 	}
-	for _, value := range request.Payloads {
-		texts = append(texts, types.ToString(value))
+	if request.generator != nil {
+		texts = request.generator.AppendValues(texts)
+	} else {
+		for _, value := range request.Payloads {
+			texts = append(texts, types.ToString(value))
+		}
 	}
 
 	return texts

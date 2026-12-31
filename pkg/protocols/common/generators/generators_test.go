@@ -2,6 +2,8 @@ package generators
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -343,4 +345,25 @@ func TestBatteringRamOverrideRequiresSinglePayloadSet(t *testing.T) {
 	generator, err := New(map[string]interface{}{"username": usernames}, PitchForkAttack, "", catalogInstance, "batteringram", getOptions(false))
 	require.Nil(t, err, "single payload set with batteringram override must be accepted")
 	require.Equal(t, BatteringRamAttack, generator.Type, "override must set the effective attack type")
+}
+
+func TestPayloadGeneratorAppendValues(t *testing.T) {
+	var nilGen *PayloadGenerator
+	require.Equal(t, []string{"existing"}, nilGen.AppendValues([]string{"existing"}))
+
+	dir := t.TempDir()
+	payloadFile := filepath.Join(dir, "payloads.txt")
+	require.NoError(t, os.WriteFile(payloadFile, []byte("{{oast}}\nprobe\n"), 0o600))
+
+	opts := getOptions(false)
+	opts.AllowLocalFileAccess = true
+	generator, err := New(map[string]interface{}{
+		"file":   payloadFile,
+		"inline": []string{"alpha"},
+	}, PitchForkAttack, filepath.Join(dir, "template.yaml"), disk.NewCatalog(""), "", opts)
+	require.NoError(t, err)
+
+	got := generator.AppendValues([]string{"prefix"})
+	require.Equal(t, "prefix", got[0])
+	require.ElementsMatch(t, []string{"prefix", "{{oast}}", "probe", "alpha"}, got)
 }

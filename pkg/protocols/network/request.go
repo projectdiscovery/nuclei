@@ -253,7 +253,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
 	variablesMap := evaluation.Values
 	interactshURLs := evaluation.InteractURLs
-	if request.options.Flow != "" || request.options.IsMultiProtocol {
+	if len(evaluation.InteractURLs) > 0 && (request.options.Flow != "" || request.options.IsMultiProtocol) {
 		interactshURLs = evaluation.InteractURLsFor(request.requestTexts()...)
 	}
 
@@ -344,8 +344,12 @@ func (request *Request) requestTexts() []string {
 			texts = append(texts, input.Data)
 		}
 	}
-	for _, value := range request.Payloads {
-		texts = append(texts, types.ToString(value))
+	if request.generator != nil {
+		texts = request.generator.AppendValues(texts)
+	} else {
+		for _, value := range request.Payloads {
+			texts = append(texts, types.ToString(value))
+		}
 	}
 
 	return texts

@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"reflect"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -26,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -132,24 +132,10 @@ func (request *Request) addHeadersToRequest(baseRequest *retryablehttp.Request) 
 	}
 }
 
-func omitUnchangedTemplateValues(values, templateVars map[string]interface{}) map[string]interface{} {
-	if len(values) == 0 || len(templateVars) == 0 {
-		return values
-	}
-	filtered := make(map[string]interface{}, len(values))
-	for key, value := range values {
-		if templateValue, ok := templateVars[key]; ok && reflect.DeepEqual(value, templateValue) {
-			continue
-		}
-		filtered[key] = value
-	}
-	return filtered
-}
-
 // executeAllFuzzingRules executes all fuzzing rules defined in template for a given base request
 func (request *Request) executeAllFuzzingRules(input *contextargs.Context, values, templateVars map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
 	applicable := false
-	values = generators.MergeMaps(request.filterDataMap(input), omitUnchangedTemplateValues(values, templateVars))
+	values = generators.MergeMaps(request.filterDataMap(input), variables.OmitUnchangedTemplateValues(values, templateVars))
 	for _, rule := range request.Fuzzing {
 		select {
 		case <-input.Context().Done():

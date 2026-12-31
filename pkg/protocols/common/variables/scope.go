@@ -90,6 +90,29 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 	return s
 }
 
+func isUnchangedTemplateValue(key string, value interface{}, templateValues map[string]interface{}) bool {
+	templateValue, ok := templateValues[key]
+	return ok && reflect.DeepEqual(value, templateValue)
+}
+
+// OmitUnchangedTemplateValues returns values without keys whose value still
+// matches the template-owned snapshot in templateValues.
+func OmitUnchangedTemplateValues(values, templateValues map[string]interface{}) map[string]interface{} {
+	if len(values) == 0 || len(templateValues) == 0 {
+		return values
+	}
+
+	filtered := make(map[string]interface{}, len(values))
+	for key, value := range values {
+		if isUnchangedTemplateValue(key, value, templateValues) {
+			continue
+		}
+		filtered[key] = value
+	}
+
+	return filtered
+}
+
 // AddDataIgnoringTemplate adds terminal data values to the scope, skipping keys
 // whose value still matches the template-owned snapshot in templateValues when
 // the scope's current entry is still template-owned.
@@ -99,7 +122,7 @@ func (s *Scope) AddDataIgnoringTemplate(values, templateValues map[string]interf
 	}
 
 	for key, value := range values {
-		if templateValue, ok := templateValues[key]; ok && reflect.DeepEqual(value, templateValue) {
+		if isUnchangedTemplateValue(key, value, templateValues) {
 			if existing, exists := s.values[key]; !exists || existing.kind == scopeValueTemplate {
 				continue
 			}
