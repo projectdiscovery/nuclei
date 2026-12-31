@@ -128,6 +128,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 		}
 
 		// Loop through the tree and download the files
+		failedFiles := 0
 		for _, file := range tree {
 			// If the object is not a file or file extension is not .yaml, skip it
 			if file.Type == "blob" && filepath.Ext(file.Path) == ".yaml" {
@@ -147,6 +148,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				f, _, err := bk.gitLabClient.RepositoryFiles.GetFile(projectID, file.Path, gf)
 				if err != nil {
 					gologger.Error().Msgf("error retrieving GitLab project file: %d %s", projectID, err)
+					failedFiles++
 					continue
 				}
 
@@ -154,6 +156,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				contents, err := base64.StdEncoding.DecodeString(f.Content)
 				if err != nil {
 					gologger.Error().Msgf("error decoding GitLab project (%s) file: %s %s", project.Name, f.FileName, err)
+					failedFiles++
 					continue
 				}
 
@@ -164,6 +167,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				// names in different directories).
 				if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 					gologger.Error().Msgf("error creating parent directory for GitLab project (%s) file: %s %s", project.Name, file.Path, err)
+					failedFiles++
 					continue
 				}
 
@@ -173,6 +177,7 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 				err = os.WriteFile(outputPath, contents, 0644)
 				if err != nil {
 					gologger.Error().Msgf("error writing GitLab project (%s) file: %s %s", project.Name, file.Path, err)
+					failedFiles++
 					continue
 				}
 
@@ -183,6 +188,10 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 
 		// Increment the number of projects downloaded
 		projectCount++
+		if failedFiles > 0 {
+			gologger.Warning().Msgf("GitLab project '%s' (%d) cloned with %d failed file(s)", project.Name, projectID, failedFiles)
+			continue
+		}
 		gologger.Info().Msgf("GitLab project '%s' (%d) cloned successfully", project.Name, projectID)
 	}
 
