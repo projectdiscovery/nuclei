@@ -22,6 +22,10 @@ func getSchemaExample(schema *openapi3.Schema) (interface{}, bool) {
 		return schema.Default, true
 	}
 
+	if schema.Const != nil {
+		return schema.Const, true
+	}
+
 	if len(schema.Enum) > 0 {
 		return schema.Enum[0], true
 	}
@@ -174,6 +178,8 @@ var (
 
 	// ErrNoExample is sent when no example was found for an operation.
 	ErrNoExample = errors.New("No example found")
+
+	errAllOfTypes = errors.New("allOf combines an object with another type")
 )
 
 func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (out interface{}, err error) {
@@ -221,27 +227,14 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		return withOwnProperties(schema, ex, selected, cache)
 	}
 	if len(schema.AllOf) > 0 {
-		example := map[string]interface{}{}
-
-		for _, allOf := range schema.AllOf {
-			candidate, err := openAPIExample(allOf.Value, cache)
-			if err != nil {
-				return nil, err
-			}
-
-			value, ok := candidate.(map[string]interface{})
-			if !ok {
-				return nil, ErrNoExample
-			}
-
-			for k, v := range value {
-				if current, exists := example[k]; exists {
-					v = compatibleValue(k, current, v, schema, nil)
-				}
-				example[k] = v
-			}
+		example, found, err := allOfExample(schema, cache)
+		if err != nil {
+			return nil, err
 		}
-		return withOwnProperties(schema, example, nil, cache)
+		if found {
+			return withOwnProperties(schema, example, nil, cache)
+		}
+		// The members only constrain the value, so the type is the schema's own.
 	}
 
 	switch {
@@ -273,7 +266,7 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		example := []interface{}{}
 
 		if schema.Items != nil && schema.Items.Value != nil {
-			ex, err := openAPIExample(schema.Items.Value, cache)
+			ex, err := nestedExample(schema.Items.Value, cache)
 			if err == ErrRecursive {
 				// Keep the sentinel so the parent object skips an optional
 				// property such as a tree's children instead of failing whole.
@@ -295,6 +288,68 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 	return nil, ErrNoExample
 }
 
+// allOfExample merges the examples of the allOf members. A member without an
+// example, such as {required: [id]}, only constrains the others and is skipped.
+// Members that are not objects, such as a reference to an enum, each have a value
+// of their own, and the first one that fits every member is used. It reports
+// false when no member has an example.
+func allOfExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, bool, error) {
+	var object map[string]interface{}
+	var values []interface{}
+	var members []*openapi3.Schema
+
+	for _, member := range schema.AllOf {
+		members = append(members, member.Value)
+
+		candidate, err := openAPIExample(member.Value, cache)
+		if err == ErrNoExample {
+			continue
+		} else if err != nil {
+			return nil, false, err
+		}
+
+		fields, ok := candidate.(map[string]interface{})
+		if !ok {
+			values = append(values, candidate)
+			continue
+		}
+
+		if object == nil {
+			object = map[string]interface{}{}
+		}
+		for k, v := range fields {
+			if current, exists := object[k]; exists {
+				v = compatibleValue(k, current, v, schema, nil)
+			}
+			object[k] = v
+		}
+	}
+
+	if len(values) == 0 {
+		return object, object != nil, nil
+	}
+	if object != nil {
+		return nil, false, errAllOfTypes
+	}
+	for _, value := range values {
+		if fitsSchemas(value, members) {
+			return value, true, nil
+		}
+	}
+	return values[0], true, nil
+}
+
+// nestedExample returns the example of a property, a list item or an additional
+// property. A schema that declares no type accepts any value, except for what
+// "not" excludes, so a string stands in for it instead of failing the whole body.
+func nestedExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
+	example, err := openAPIExample(schema, cache)
+	if err == ErrNoExample && schema.Type == nil && schema.Not == nil {
+		return "string", nil
+	}
+	return example, err
+}
+
 // objectExample builds the example of the properties declared on the schema.
 func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
 	example := map[string]interface{}{}
@@ -304,7 +359,7 @@ func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 			continue
 		}
 
-		ex, err := openAPIExample(v.Value, cache)
+		ex, err := nestedExample(v.Value, cache)
 		if err == ErrRecursive {
 			if isRequired(schema, k) {
 				return nil, err
@@ -316,16 +371,14 @@ func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 		}
 	}
 
-	if schema.AdditionalProperties.Has != nil && schema.AdditionalProperties.Schema != nil {
+	if len(example) == 0 && schema.AdditionalProperties.Schema != nil {
 		addl := schema.AdditionalProperties.Schema.Value
 
 		if !excludeFromMode(addl) {
-			ex, err := openAPIExample(addl, cache)
-			if err == ErrRecursive {
-				// We just won't add this if it's recursive.
-			} else if err != nil {
-				return nil, fmt.Errorf("can't get example for additional properties: %+v", err)
-			} else {
+			// A map without declared properties gets one entry, so that it is
+			// not empty. The entry is optional, so it is left out when its
+			// schema is recursive or has no example.
+			if ex, err := nestedExample(addl, cache); err == nil {
 				example["additionalPropertyName"] = ex
 			}
 		}
@@ -383,19 +436,53 @@ func compatibleValue(key string, first, second interface{}, combined, selected *
 		}
 	}
 	add(selected)
-	fits := func(value interface{}) bool {
-		generic := toGenericJSON(value)
-		for _, prop := range declared {
-			if prop.VisitJSON(generic) != nil {
-				return false
-			}
-		}
-		return true
-	}
-	if fits(first) || !fits(second) {
+	if fitsSchemas(first, declared) || !fitsSchemas(second, declared) {
 		return first
 	}
 	return second
+}
+
+// fitsSchemas reports whether an example is valid for every schema. A schema that
+// leads into an untyped cycle is not checked, because VisitJSON never returns for
+// it.
+func fitsSchemas(example interface{}, schemas []*openapi3.Schema) bool {
+	generic := toGenericJSON(example)
+	for _, schema := range schemas {
+		if hasUntypedCycle(schema, make(map[*openapi3.Schema]bool)) {
+			continue
+		}
+		if schema.VisitJSON(generic) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// hasUntypedCycle reports whether the schema leads to one that refers back to
+// itself without declaring a type, such as Rule: {properties: {and: Rule}}. The
+// map holds the schemas seen so far, with true for the untyped ones that are
+// still being walked.
+func hasUntypedCycle(schema *openapi3.Schema, seen map[*openapi3.Schema]bool) bool {
+	if walking, ok := seen[schema]; ok {
+		return walking
+	}
+	seen[schema] = schema.Type == nil
+	defer func() { seen[schema] = false }()
+
+	refs := slices.Concat(
+		schema.AllOf, schema.OneOf, schema.AnyOf, schema.PrefixItems,
+		openapi3.SchemaRefs{
+			schema.Not, schema.Items, schema.Contains, schema.PropertyNames,
+			schema.If, schema.Then, schema.Else, schema.ContentSchema,
+			schema.AdditionalProperties.Schema, schema.UnevaluatedItems.Schema, schema.UnevaluatedProperties.Schema,
+		},
+	)
+	for _, schemas := range []openapi3.Schemas{schema.Properties, schema.PatternProperties, schema.DependentSchemas} {
+		refs = slices.AppendSeq(refs, maps.Values(schemas))
+	}
+	return slices.ContainsFunc(refs, func(ref *openapi3.SchemaRef) bool {
+		return ref != nil && ref.Value != nil && hasUntypedCycle(ref.Value, seen)
+	})
 }
 
 // toGenericJSON converts an example to the types a decoded JSON document has.
