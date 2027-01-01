@@ -82,15 +82,20 @@ func ProbeURLWithContext(ctx context.Context, input string, httpxclient *httpx.H
 // only, through client, whose transport verifies the certificate. Falling back
 // to plain http would let whoever answers for the host close port 443 and
 // receive the scan unencrypted, so an input that does not answer https with a
-// certificate that verifies gets no probe result.
+// certificate that verifies gets no probe result. Redirects are not followed:
+// the https response is enough, and a Location may point to plain http.
 func ProbeVerifiedURLWithContext(ctx context.Context, input string, client *http.Client) string {
+	noRedirects := *client
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	formedURL := "https://" + normalizeProbeInput(input)
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, formedURL, nil)
 	if err != nil {
 		return ""
 	}
 	req.Header.Set("User-Agent", useragent.PickRandom().Raw)
-	resp, err := client.Do(req)
+	resp, err := noRedirects.Do(req)
 	if err != nil {
 		return ""
 	}

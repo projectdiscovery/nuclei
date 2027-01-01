@@ -521,11 +521,18 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			}
 		}
 
+		proxyTLSAddr := httpsProxyAddr(options.AliveHttpProxy)
 		transport := &http.Transport{
 			ForceAttemptHTTP2: options.ForceAttemptHTTP2,
 			DialContext:       guardDialHost(trackDesync(dialers.Fastdialer.Dial)),
 			DialTLSContext: guardDialHost(trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if options.VerifyTLS {
+					if proxyTLSAddr != "" && addr == proxyTLSAddr {
+						// net/http dials an https proxy here too: its
+						// certificate is checked against the proxy's name,
+						// never the target's -sni or @tls-sni
+						return dialVerifiedProxyTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig, options.GetTimeouts().DialTimeout)
+					}
 					return dialVerifiedTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig, options.GetTimeouts().DialTimeout)
 				}
 				if options.TlsImpersonate {
@@ -1318,18 +1325,58 @@ func dialVerifiedTLS(ctx context.Context, dial func(context.Context, string, str
 	if err != nil {
 		return nil, err
 	}
-	conn, err := dial(ctx, network, addr)
-	if err != nil {
-		return nil, err
-	}
 	config := base.Clone()
-	config.InsecureSkipVerify = false
 	if sni, ok := ctx.Value(fastdialer.SniName).(string); ok && sni != "" {
 		config.ServerName = sni
 	}
 	if config.ServerName == "" {
 		config.ServerName = host
 	}
+	return handshakeVerified(ctx, dial, network, addr, config, handshakeTimeout)
+}
+
+// dialVerifiedProxyTLS is dialVerifiedTLS for the connection to an https
+// proxy: the certificate is checked against the proxy's own host name. The
+// target's -sni, @tls-sni and client certificates are left to the tunneled
+// handshake.
+func dialVerifiedProxyTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, base *tls.Config, handshakeTimeout time.Duration) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	config := &tls.Config{
+		ServerName: host,
+		RootCAs:    base.RootCAs,
+		MinVersion: tls.VersionTLS12,
+	}
+	return handshakeVerified(ctx, dial, network, addr, config, handshakeTimeout)
+}
+
+// httpsProxyAddr returns the host:port net/http dials for an https:// proxy,
+// or "" when proxyURL is not one.
+func httpsProxyAddr(proxyURL string) string {
+	if proxyURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(proxyURL)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" {
+		return ""
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(parsed.Hostname(), port)
+}
+
+// handshakeVerified dials addr and makes a verifying TLS handshake with
+// config, bounded by handshakeTimeout.
+func handshakeVerified(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, config *tls.Config, handshakeTimeout time.Duration) (net.Conn, error) {
+	conn, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	config.InsecureSkipVerify = false
 	handshakeCtx := ctx
 	if handshakeTimeout > 0 {
 		var cancel context.CancelFunc

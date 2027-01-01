@@ -152,3 +152,32 @@ func TestDialVerifiedTLSHandshakeTimeout(t *testing.T) {
 	require.Error(t, err)
 	require.Less(t, time.Since(started), 3*time.Second, "the stalled handshake ends at its timeout, not the caller's deadline")
 }
+
+// TestDialVerifiedProxyTLSUsesTheProxyName checks that the handshake with an
+// https proxy is verified against the proxy's own name, not the target's -sni
+// or @tls-sni: the httptest certificate covers 127.0.0.1, the names do not.
+func TestDialVerifiedProxyTLSUsesTheProxyName(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	base := &tls.Config{RootCAs: roots, ServerName: "target.test"}
+	addr := server.Listener.Addr().String()
+	dial := (&net.Dialer{}).DialContext
+	ctx := context.WithValue(context.Background(), fastdialer.SniName, "other.test")
+
+	_, err := dialVerifiedTLS(ctx, dial, "tcp", addr, base, time.Second)
+	require.Error(t, err, "the target's names are not on the proxy's certificate")
+
+	conn, err := dialVerifiedProxyTLS(ctx, dial, "tcp", addr, base, time.Second)
+	require.NoError(t, err, "the proxy is verified against its own name")
+	_ = conn.Close()
+}
+
+func TestHTTPSProxyAddr(t *testing.T) {
+	require.Equal(t, "proxy.test:443", httpsProxyAddr("https://proxy.test"))
+	require.Equal(t, "proxy.test:8443", httpsProxyAddr("https://user:pass@proxy.test:8443"))
+	require.Empty(t, httpsProxyAddr("http://proxy.test:8080"))
+	require.Empty(t, httpsProxyAddr("socks5://proxy.test:1080"))
+	require.Empty(t, httpsProxyAddr(""))
+}
