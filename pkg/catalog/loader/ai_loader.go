@@ -13,6 +13,7 @@ import (
 	"github.com/alecthomas/chroma/v2/quick"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/projectdiscovery/utils/errkit"
 )
@@ -20,7 +21,8 @@ import (
 var (
 	aiTemplateGeneratorAPIEndpoint = "https://api.projectdiscovery.io/v1/template/ai"
 	// aiTemplateHTTPClient verifies TLS, since the request carries the PDCP API key.
-	aiTemplateHTTPClient = &http.Client{}
+	// the API key must not follow a redirect to another host
+	aiTemplateHTTPClient = &http.Client{CheckRedirect: utils.DropHeadersOnCrossHostRedirect(pdcpauth.ApiKeyHeaderName)}
 	// aiTemplateIDRegex keeps the template file name inside the pdcp directory.
 	aiTemplateIDRegex = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
