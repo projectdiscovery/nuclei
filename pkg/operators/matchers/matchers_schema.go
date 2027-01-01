@@ -79,6 +79,14 @@ var matcherMetadata = []schema.PropertyMetadata{
 		Description: schema.MultiLine("XPath expressions that must match (xpath matcher)"),
 	},
 	{
+		PropName: "iterate-all",
+		Description: schema.MultiLine(
+			"Run the matcher once per element when the part holds a list",
+			"The matcher matches when any element matches",
+		),
+		Example: schema.PropertyExample(true),
+	},
+	{
 		PropName:    "case-insensitive",
 		Description: schema.MultiLine("Perform case-insensitive matching when supported"),
 		Example:     schema.PropertyExample(true),

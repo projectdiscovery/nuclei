@@ -40,6 +40,16 @@ type Matcher struct {
 	Negative bool `yaml:"negative,omitempty" json:"negative,omitempty" jsonschema:"title=negative specifies if match reversed,description=Negative specifies if the match should be reversed. It will only match if the condition is not true"`
 
 	// description: |
+	//   IterateAll runs the matcher once per element when the part holds a
+	//   list (for example a javascript Export of a slice). The matcher
+	//   matches when any element matches, and the matched snippets of every
+	//   matching element are collected. The part must be named explicitly.
+	// values:
+	//   - false
+	//   - true
+	IterateAll bool `yaml:"iterate-all,omitempty" json:"iterate-all,omitempty" jsonschema:"title=iterate all elements of the part,description=Run the matcher once per element of a list part and match when any element matches"`
+
+	// description: |
 	//   Name of the matcher. Name should be lowercase and must not contain
 	//   spaces or underscores (_).
 	// examples:

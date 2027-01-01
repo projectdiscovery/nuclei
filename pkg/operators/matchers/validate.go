@@ -11,7 +11,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
-var commonExpectedFields = []string{"Type", "Condition", "Name", "MatchAll", "Negative", "Internal"}
+var commonExpectedFields = []string{"Type", "Condition", "Name", "MatchAll", "Negative", "Internal", "IterateAll"}
 
 // Validate perform initial validation on the matcher structure
 func (matcher *Matcher) Validate() error {
@@ -39,7 +39,7 @@ func (matcher *Matcher) Validate() error {
 	switch matcher.matcherType {
 	case DSLMatcher:
 		requiredField, valueCount = "dsl", len(matcher.DSL)
-		expectedFields = append(commonExpectedFields, "DSL")
+		expectedFields = append(commonExpectedFields, "DSL", "Part")
 	case StatusMatcher:
 		requiredField, valueCount = "status", len(matcher.Status)
 		expectedFields = append(commonExpectedFields, "Status", "Part")

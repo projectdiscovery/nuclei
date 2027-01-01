@@ -74,6 +74,14 @@ var extractorMetadata = []schema.PropertyMetadata{
 		Example:     schema.PropertyExample(true),
 	},
 	{
+		PropName: "iterate-all",
+		Description: schema.MultiLine(
+			"Run the extractor once per element when the part holds a list",
+			"Each element that extracts something becomes its own result event",
+		),
+		Example: schema.PropertyExample(true),
+	},
+	{
 		PropName:    "case-insensitive",
 		Description: schema.MultiLine("Perform case-insensitive extraction when supported"),
 		Example:     schema.PropertyExample(true),

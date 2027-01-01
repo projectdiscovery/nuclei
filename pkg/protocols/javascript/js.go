@@ -127,13 +127,16 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		compiled := &request.Operators
 		compiled.ExcludeMatchers = options.ExcludeMatchers
 		compiled.TemplateID = options.TemplateID
+		// An iterate-all operator must name its part explicitly, so it is
+		// left without the default here and Compile below rejects the
+		// omission instead of silently iterating the response.
 		for _, matcher := range compiled.Matchers {
-			if matcher.Part == "" && matcher.Type.MatcherType != matchers.DSLMatcher {
+			if matcher.Part == "" && !matcher.IterateAll && matcher.Type.MatcherType != matchers.DSLMatcher {
 				matcher.Part = "response"
 			}
 		}
 		for _, extractor := range compiled.Extractors {
-			if extractor.Part == "" {
+			if extractor.Part == "" && !extractor.IterateAll {
 				extractor.Part = "response"
 			}
 		}

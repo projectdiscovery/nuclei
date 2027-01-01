@@ -54,6 +54,19 @@ func (matcher *Matcher) CompileMatchers() error {
 		return err
 	}
 
+	if matcher.IterateAll {
+		if matcher.Part == "" {
+			return fmt.Errorf("iterate-all matcher requires an explicit part holding the list to iterate")
+		}
+		if matcher.Negative {
+			return fmt.Errorf("iterate-all cannot be combined with a negative matcher: negation would apply per element instead of to the whole list")
+		}
+		switch matcher.matcherType {
+		case StatusMatcher, SizeMatcher, LLMMatcher:
+			return fmt.Errorf("iterate-all is not supported for '%s' matchers", matcher.Type)
+		}
+	}
+
 	// An unknown encoding used to be ignored, so the word kept its encoded form
 	// and could never match the decoded bytes. Only hex is implemented, and a
 	// spelling like HEX or "hex " is a typo, not a request for something else.
