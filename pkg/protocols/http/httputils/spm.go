@@ -3,6 +3,7 @@ package httputils
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	syncutil "github.com/projectdiscovery/utils/sync"
 	"golang.org/x/exp/maps"
@@ -37,6 +38,7 @@ type StopAtFirstMatchHandler[T comparable] struct {
 	results     map[T]struct{}
 	onResult    func(T)
 	stopEnabled bool
+	foundMatch  atomic.Bool
 	maxResults  int
 }
 
@@ -85,6 +87,7 @@ func NewNonBlockingSPMHandler[T comparable](ctx context.Context, maxResults int,
 // existing requests
 func (h *StopAtFirstMatchHandler[T]) Trigger() {
 	if h.stopEnabled {
+		h.foundMatch.Store(true)
 		h.cancel()
 	}
 }
@@ -164,10 +167,7 @@ func (h *StopAtFirstMatchHandler[T]) Cancelled() bool {
 // FoundFirstMatch returns true if first match was found
 // in stop at first match mode
 func (h *StopAtFirstMatchHandler[T]) FoundFirstMatch() bool {
-	if h.ctx.Err() != nil && h.stopEnabled {
-		return true
-	}
-	return false
+	return h.stopEnabled && h.foundMatch.Load()
 }
 
 // Acquire acquires a new work slot. A cancelled handler context returns

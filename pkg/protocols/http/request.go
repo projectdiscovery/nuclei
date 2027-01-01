@@ -379,6 +379,9 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		// ignore any context cancellation and in-transit execution errors
 		return nil
 	}
+	if err := input.Context().Err(); err != nil {
+		return err
+	}
 
 	return requestsError(spmHandler.CombinedResults(), skipped.Load())
 }
@@ -402,11 +405,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 	workerCtx, cancelWorkers := context.WithCancel(input.Context())
 	defer cancelWorkers()
 
-	// The handler's goroutine runs until Wait or until the context passed to
-	// it ends; Cancel does not stop it. Some returns skip Wait, so that context
-	// ends with this function (#8181). It does not derive from the input: with
-	// stop-at-first-match, the handler would report the input's cancellation
-	// as a first match.
+	// The handler's goroutine runs until Wait or until the handler context is
+	// canceled. Some returns skip Wait, so spmCtx ends with this function
+	// (#8181). It stays rooted in context.Background() so input cancellation
+	// flows through workerCtx as a cancellation error rather than through the
+	// handler context.
 	spmCtx, cancelSPM := context.WithCancel(context.Background())
 	defer cancelSPM()
 
@@ -603,8 +606,8 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 			}
 		}
 
-		// break if stop at first match is found
-		if spmHandler.FoundFirstMatch() {
+		// break if stop at first match fired or the handler was cancelled
+		if spmHandler.FoundFirstMatch() || spmHandler.Cancelled() {
 			break
 		}
 
@@ -673,6 +676,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 	if spmHandler.FoundFirstMatch() {
 		// ignore any context cancellation and in-transit execution errors
 		return nil
+	}
+	// A worker cancelled before it sends, or while it waits on the rate limit,
+	// may leave no result behind.
+	if err := input.Context().Err(); err != nil {
+		return err
 	}
 
 	return requestsError(spmHandler.CombinedResults(), skipped.Load())
@@ -883,6 +891,9 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 	if spmHandler.FoundFirstMatch() {
 		// ignore any context cancellation and in-transit execution errors
 		return nil
+	}
+	if err := input.Context().Err(); err != nil {
+		return err
 	}
 
 	return requestsError(spmHandler.CombinedResults(), skipped.Load())

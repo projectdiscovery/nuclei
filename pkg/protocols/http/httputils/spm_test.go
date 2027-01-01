@@ -106,3 +106,57 @@ func TestAcquireHonoursCancelledContextWhenPoolIsFull(t *testing.T) {
 		t.Fatal("Acquire stayed blocked after cancel")
 	}
 }
+
+func TestFoundFirstMatchDistinguishesTriggerFromCancel(t *testing.T) {
+	constructors := map[string]func(context.Context, bool) *StopAtFirstMatchHandler[int]{
+		"blocking": func(ctx context.Context, spm bool) *StopAtFirstMatchHandler[int] {
+			return NewBlockingSPMHandler[int](ctx, 1, 1, spm)
+		},
+		"nonblocking": func(ctx context.Context, spm bool) *StopAtFirstMatchHandler[int] {
+			return NewNonBlockingSPMHandler[int](ctx, 1, spm)
+		},
+	}
+
+	for name, construct := range constructors {
+		t.Run(name+"/cancel", func(t *testing.T) {
+			handler := construct(context.Background(), true)
+			defer handler.Cancel()
+
+			require.False(t, handler.FoundFirstMatch())
+			handler.Cancel()
+			require.True(t, handler.Cancelled())
+			require.False(t, handler.FoundFirstMatch())
+		})
+
+		t.Run(name+"/parent_cancel", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			handler := construct(ctx, true)
+			defer handler.Cancel()
+
+			cancel()
+			require.True(t, handler.Cancelled())
+			require.False(t, handler.FoundFirstMatch())
+		})
+
+		t.Run(name+"/trigger", func(t *testing.T) {
+			handler := construct(context.Background(), true)
+			defer handler.Cancel()
+
+			handler.Trigger()
+			require.True(t, handler.Cancelled())
+			require.True(t, handler.FoundFirstMatch())
+
+			handler.Cancel()
+			require.True(t, handler.FoundFirstMatch())
+		})
+
+		t.Run(name+"/disabled", func(t *testing.T) {
+			handler := construct(context.Background(), false)
+			defer handler.Cancel()
+
+			handler.Trigger()
+			require.False(t, handler.Cancelled())
+			require.False(t, handler.FoundFirstMatch())
+		})
+	}
+}

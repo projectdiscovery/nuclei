@@ -220,8 +220,8 @@ func TestPipelineEndsAtFirstMatchWhileWaitingForBudget(t *testing.T) {
 }
 
 // A pipelined block that waits for body budget still returns the input's
-// cancel as an error, though a stop-at-first-match handler that derives from
-// the input also reports that cancel as a first match (#8256).
+// cancel as an error even though the stop-at-first-match handler's context
+// derives from the input (#8256).
 //
 //nolint:paralleltest // testutils.Init state is shared
 func TestPipelineCancelWhileWaitingForBudget(t *testing.T) {
