@@ -4,7 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/clbanning/mxj/v2"
@@ -25,27 +25,30 @@ func (x *XML) IsType(data string) bool {
 
 // Encode encodes the data into XML format
 func (x *XML) Encode(data KV) (string, error) {
-	var header string
+	var prolog string
 	if value, ok := data.Get("#_xml_header").(string); ok {
-		header = value
+		prolog = value
 	}
 	// encode a copy without the header key, the caller reuses data for the
-	// next fuzzed request and must keep the XML declaration
+	// next fuzzed request and must keep the XML prolog
 	body := make(map[string]interface{}, len(data.Map))
 	for key, value := range data.Map {
 		if key == "#_xml_header" {
 			continue
 		}
-		body[key] = escapeXMLValues(value, strings.HasPrefix(key, "-"))
+		body[key] = escapeXMLValues(value, key == "#attr" || strings.HasPrefix(key, "-"))
 	}
-	marshalled, err := mxj.Map(body).Xml()
-	if err != nil {
-		return "", err
+	var buf strings.Builder
+	buf.WriteString(prolog)
+	rootKeys := make([]string, 0, len(body))
+	for key := range body {
+		rootKeys = append(rootKeys, key)
 	}
-	if header != "" {
-		return fmt.Sprintf("<?%s?>%s", header, string(marshalled)), nil
+	sort.Strings(rootKeys)
+	for _, key := range rootKeys {
+		encodeXMLSeq(&buf, key, body[key])
 	}
-	return string(marshalled), err
+	return buf.String(), nil
 }
 
 // RawXML is a value that Encode writes as is. Fuzzed values use it so that a
@@ -222,7 +225,13 @@ func escapeXMLValues(value interface{}, attribute bool) interface{} {
 	case map[string]interface{}:
 		escaped := make(map[string]interface{}, len(v))
 		for key, item := range v {
-			escaped[key] = escapeXMLValues(item, strings.HasPrefix(key, "-"))
+			// Comments, processing instructions, and directives are not parsed
+			// for entity references in XML and must be preserved verbatim.
+			if key == "#comment" || key == "#procinst" || key == "#directive" {
+				escaped[key] = item
+				continue
+			}
+			escaped[key] = escapeXMLValues(item, attribute || key == "#attr" || strings.HasPrefix(key, "-"))
 		}
 		return escaped
 	case []interface{}:
@@ -236,22 +245,421 @@ func escapeXMLValues(value interface{}, attribute bool) interface{} {
 	}
 }
 
-var xmlHeader = regexp.MustCompile(`\<\?(.*)\?\>`)
+type xmlSeqEntry struct {
+	key    string
+	value  interface{}
+	seq    int
+	hasSeq bool
+}
+
+func xmlEntrySeq(v interface{}) (int, bool) {
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		return 0, false
+	}
+	seq, ok := m["#seq"].(int)
+	return seq, ok
+}
+
+func sortXMLSeqEntries(entries []xmlSeqEntry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].hasSeq != entries[j].hasSeq {
+			return entries[i].hasSeq
+		}
+		if entries[i].hasSeq && entries[i].seq != entries[j].seq {
+			return entries[i].seq < entries[j].seq
+		}
+		return entries[i].key < entries[j].key
+	})
+}
+
+func writeXMLScalar(buf *strings.Builder, v interface{}) {
+	switch val := v.(type) {
+	case string:
+		buf.WriteString(val)
+	case []byte:
+		buf.Write(val)
+	default:
+		fmt.Fprintf(buf, "%v", val)
+	}
+}
+
+// encodeXMLSeq serializes a MapSeq tree without panicking on mixed content
+// (scalar #text alongside child elements) or newly inserted scalar values.
+func encodeXMLSeq(buf *strings.Builder, key string, value interface{}) {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		switch key {
+		case "#comment":
+			buf.WriteString("<!--")
+			if text, ok := v["#text"].(string); ok {
+				buf.WriteString(text)
+			}
+			buf.WriteString("-->")
+			return
+		case "#directive":
+			buf.WriteString("<!")
+			if text, ok := v["#text"].(string); ok {
+				buf.WriteString(text)
+			}
+			buf.WriteByte('>')
+			return
+		case "#procinst":
+			buf.WriteString("<?")
+			if target, ok := v["#target"].(string); ok {
+				buf.WriteString(target)
+			}
+			if inst, ok := v["#inst"].(string); ok && inst != "" {
+				buf.WriteByte(' ')
+				buf.WriteString(inst)
+			}
+			buf.WriteString("?>")
+			return
+		case "#text":
+			if text, ok := v["#text"]; ok && text != nil {
+				writeXMLScalar(buf, text)
+			}
+			return
+		}
+
+		buf.WriteByte('<')
+		buf.WriteString(key)
+
+		if attrs, ok := v["#attr"].(map[string]interface{}); ok && len(attrs) > 0 {
+			attrEntries := make([]xmlSeqEntry, 0, len(attrs))
+			for ak, av := range attrs {
+				seq, hasSeq := xmlEntrySeq(av)
+				attrEntries = append(attrEntries, xmlSeqEntry{key: ak, value: av, seq: seq, hasSeq: hasSeq})
+			}
+			sortXMLSeqEntries(attrEntries)
+			for _, a := range attrEntries {
+				buf.WriteByte(' ')
+				buf.WriteString(a.key)
+				buf.WriteString(`="`)
+				if am, ok := a.value.(map[string]interface{}); ok {
+					if text, exists := am["#text"]; exists && text != nil {
+						writeXMLScalar(buf, text)
+					}
+				} else if a.value != nil {
+					writeXMLScalar(buf, a.value)
+				}
+				buf.WriteByte('"')
+			}
+		}
+
+		children := make([]xmlSeqEntry, 0, len(v))
+		var textVal interface{}
+		hasText := false
+		for ck, cv := range v {
+			if ck == "#attr" || ck == "#seq" {
+				continue
+			}
+			if ck == "#text" {
+				switch cv.(type) {
+				case map[string]interface{}, []interface{}:
+					// Sequenced mixed-content text segments are sorted alongside children.
+				default:
+					textVal = cv
+					hasText = true
+					continue
+				}
+			}
+			if list, ok := cv.([]interface{}); ok {
+				for _, item := range list {
+					seq, hasSeq := xmlEntrySeq(item)
+					children = append(children, xmlSeqEntry{key: ck, value: item, seq: seq, hasSeq: hasSeq})
+				}
+				continue
+			}
+			seq, hasSeq := xmlEntrySeq(cv)
+			children = append(children, xmlSeqEntry{key: ck, value: cv, seq: seq, hasSeq: hasSeq})
+		}
+
+		hasNonEmptyText := hasText && textVal != nil && fmt.Sprintf("%v", textVal) != ""
+		if len(children) == 0 && !hasNonEmptyText {
+			buf.WriteString("/>")
+			return
+		}
+
+		buf.WriteByte('>')
+		sortXMLSeqEntries(children)
+		for _, child := range children {
+			encodeXMLSeq(buf, child.key, child.value)
+		}
+		if hasNonEmptyText {
+			writeXMLScalar(buf, textVal)
+		}
+		buf.WriteString("</")
+		buf.WriteString(key)
+		buf.WriteByte('>')
+	case []interface{}:
+		for _, item := range v {
+			encodeXMLSeq(buf, key, item)
+		}
+	case nil:
+		buf.WriteByte('<')
+		buf.WriteString(key)
+		buf.WriteString("/>")
+	default:
+		if key == "#text" {
+			writeXMLScalar(buf, v)
+			return
+		}
+		buf.WriteByte('<')
+		buf.WriteString(key)
+		buf.WriteByte('>')
+		writeXMLScalar(buf, v)
+		buf.WriteString("</")
+		buf.WriteString(key)
+		buf.WriteByte('>')
+	}
+}
+
+// splitXMLProlog separates leading XML prolog tokens (whitespace, XML
+// declarations, processing instructions, comments, and directives such as
+// DOCTYPE) from the root element so NewMapXmlSeq can decode the root and
+// Encode can restore the prolog verbatim.
+func splitXMLProlog(data string) (string, string) {
+	i := 0
+	n := len(data)
+	if strings.HasPrefix(data, "\xef\xbb\xbf") {
+		i = 3
+	}
+	for i < n {
+		start := i
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+			i++
+		}
+		if i >= n || data[i] != '<' {
+			return "", data
+		}
+		switch {
+		case strings.HasPrefix(data[i:], "<?"):
+			end := strings.Index(data[i+2:], "?>")
+			if end < 0 {
+				return "", data
+			}
+			i += 2 + end + 2
+		case strings.HasPrefix(data[i:], "<!--"):
+			end := strings.Index(data[i+4:], "-->")
+			if end < 0 {
+				return "", data
+			}
+			i += 4 + end + 3
+		case strings.HasPrefix(data[i:], "<!") && !strings.HasPrefix(data[i:], "<![CDATA["):
+			end := findXMLDirectiveEnd(data, i+2)
+			if end < 0 {
+				return "", data
+			}
+			i = end
+		default:
+			if start == 0 && i == 0 {
+				return "", data
+			}
+			return data[:i], data[i:]
+		}
+	}
+	return "", data
+}
+
+func findXMLDirectiveEnd(data string, start int) int {
+	bracketDepth := 0
+	var quote byte
+	for i := start; i < len(data); i++ {
+		if quote == 0 && strings.HasPrefix(data[i:], "<!--") {
+			end := strings.Index(data[i+4:], "-->")
+			if end < 0 {
+				return -1
+			}
+			i += 4 + end + 2
+			continue
+		}
+		c := data[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case '>':
+			if bracketDepth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+type xmlMixedFrame struct {
+	name      string
+	node      map[string]interface{}
+	childIdx  map[string]int
+	nextSeq   int
+	hasChild  bool
+	textNodes []interface{}
+	text      strings.Builder
+	segments  int
+}
+
+func xmlChildName(name xml.Name) string {
+	if name.Space != "" {
+		return name.Space + ":" + name.Local
+	}
+	return name.Local
+}
+
+// preserveMixedContent walks rest with encoding/xml and, for any element that
+// contains both child nodes and non-empty character data, re-sequences its
+// children and stores each text segment with its exact token position so
+// encodeXMLSeq reproduces mixed content in original order.
+func preserveMixedContent(rest string, root map[string]interface{}) {
+	dec := xml.NewDecoder(strings.NewReader(rest))
+	var stack []*xmlMixedFrame
+
+	getChildMap := func(parent map[string]interface{}, key string, idxs map[string]int) map[string]interface{} {
+		val, ok := parent[key]
+		if !ok {
+			return nil
+		}
+		switch c := val.(type) {
+		case map[string]interface{}:
+			return c
+		case []interface{}:
+			idx := idxs[key]
+			if idx < len(c) {
+				idxs[key] = idx + 1
+				if m, ok := c[idx].(map[string]interface{}); ok {
+					return m
+				}
+			}
+		}
+		return nil
+	}
+
+	for {
+		tok, err := dec.RawToken()
+		if err != nil {
+			return
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			name := xmlChildName(t.Name)
+			var node map[string]interface{}
+			if len(stack) == 0 {
+				if m, ok := root[name].(map[string]interface{}); ok {
+					node = m
+				}
+			} else {
+				parent := stack[len(stack)-1]
+				seq := parent.nextSeq
+				parent.nextSeq++
+				parent.hasChild = true
+				if parent.node != nil {
+					node = getChildMap(parent.node, name, parent.childIdx)
+					if node != nil {
+						node["#seq"] = seq
+					}
+				}
+			}
+			stack = append(stack, &xmlMixedFrame{
+				name:     name,
+				node:     node,
+				childIdx: make(map[string]int),
+			})
+		case xml.EndElement:
+			if len(stack) == 0 {
+				return
+			}
+			frame := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if frame.node != nil && frame.hasChild && len(frame.textNodes) > 0 {
+				frame.node["#text"] = frame.textNodes
+			} else if frame.node != nil && !frame.hasChild && frame.segments > 1 {
+				frame.node["#text"] = frame.text.String()
+			}
+		case xml.CharData:
+			if len(stack) == 0 {
+				continue
+			}
+			text := string(t)
+			parent := stack[len(stack)-1]
+			parent.text.WriteString(text)
+			parent.segments++
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.textNodes = append(parent.textNodes, map[string]interface{}{
+				"#seq":  seq,
+				"#text": text,
+			})
+		case xml.Comment:
+			if len(stack) == 0 {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.hasChild = true
+			if parent.node != nil {
+				if m := getChildMap(parent.node, "#comment", parent.childIdx); m != nil {
+					m["#seq"] = seq
+				}
+			}
+		case xml.ProcInst:
+			if len(stack) == 0 {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.hasChild = true
+			if parent.node != nil {
+				if m := getChildMap(parent.node, "#procinst", parent.childIdx); m != nil {
+					m["#seq"] = seq
+				}
+			}
+		case xml.Directive:
+			if len(stack) == 0 {
+				continue
+			}
+			parent := stack[len(stack)-1]
+			seq := parent.nextSeq
+			parent.nextSeq++
+			parent.hasChild = true
+			if parent.node != nil {
+				if m := getChildMap(parent.node, "#directive", parent.childIdx); m != nil {
+					m["#seq"] = seq
+				}
+			}
+		}
+	}
+}
 
 // Decode decodes the data from XML format
 func (x *XML) Decode(data string) (KV, error) {
-	var prefixStr string
-	prefix := xmlHeader.FindAllStringSubmatch(data, -1)
-	if len(prefix) > 0 {
-		prefixStr = prefix[0][1]
-	}
+	// Remove the full prolog before NewMapXmlSeq; otherwise declarations,
+	// comments, directives, or processing instructions before the root cause
+	// NewMapXmlSeq to drop the root element or return "no root key".
+	prolog, rest := splitXMLProlog(data)
 
-	decoded, err := mxj.NewMapXml([]byte(data))
+	decoded, err := mxj.NewMapXmlSeq([]byte(rest))
 	if err != nil {
 		return KV{}, err
 	}
-	decoded["#_xml_header"] = prefixStr
-	return KVMap(decoded), nil
+	preserveMixedContent(rest, map[string]interface{}(decoded))
+	decoded["#_xml_header"] = prolog
+	return KVMap(map[string]interface{}(decoded)), nil
 }
 
 // Name returns the name of the encoder

@@ -50,8 +50,13 @@ func TestDataformatDecodeEncode_XML(t *testing.T) {
 	if fooMap["#text"] != "bar" {
 		t.Fatal("unexpected data for '#text'")
 	}
-	if fooMap["-attr"] != "baz" {
-		t.Fatal("unexpected data for '-attr'")
+	attrMap, ok := fooMap["#attr"].(map[string]interface{})
+	if !ok {
+		t.Fatal("type assertion for '#attr' failed")
+	}
+	attrEntry, ok := attrMap["attr"].(map[string]interface{})
+	if !ok || attrEntry["#text"] != "baz" {
+		t.Fatal("unexpected data for '#attr.attr.#text'")
 	}
 
 	encoded, err := Encode(decoded.Data, decoded.DataFormat)

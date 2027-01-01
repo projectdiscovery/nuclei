@@ -90,12 +90,35 @@ func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 // markup appended to the decoded value such as an analyzer probe, are kept as
 // RawXML with the decoded part escaped. Setting the decoded value back restores
 // the escaped form.
+// XMLTextLeaf returns the leaf #text value from a MapSeq repeated-element or
+// mixed-content slice without exposing #seq map metadata.
+func XMLTextLeaf(value interface{}) (interface{}, bool) {
+	list, ok := value.([]interface{})
+	if !ok || len(list) == 0 {
+		return nil, false
+	}
+	last, ok := list[len(list)-1].(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	text, ok := last["#text"]
+	if !ok {
+		return nil, false
+	}
+	if nested, ok := XMLTextLeaf(text); ok {
+		return nested, true
+	}
+	return text, true
+}
+
 func (v *Value) storedValue(key, value string) interface{} {
 	if v.dataFormat != dataformat.XMLDataFormat {
 		return value
 	}
 	decoded := v.decoded[key]
-	if list, ok := decoded.([]interface{}); ok && len(list) > 0 {
+	if leaf, ok := XMLTextLeaf(decoded); ok {
+		decoded = leaf
+	} else if list, ok := decoded.([]interface{}); ok && len(list) > 0 {
 		decoded = list[len(list)-1]
 	}
 	if decoded == value {
@@ -118,8 +141,16 @@ func (v *Value) Escape(key, value string) string {
 	if v.dataFormat != dataformat.XMLDataFormat {
 		return value
 	}
-	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
-	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+	return dataformat.EscapeXML(value, isXMLAttrKey(key))
+}
+
+func isXMLAttrKey(key string) bool {
+	delim := flatOpts.Delimiter
+	if strings.Contains(key, delim+"#attr"+delim) || strings.HasPrefix(key, "#attr"+delim) {
+		return true
+	}
+	name := key[strings.LastIndex(key, delim)+1:]
+	return strings.HasPrefix(name, "-")
 }
 
 // EscapePayload escapes a payload joined with decoded values unless the payload
@@ -149,6 +180,32 @@ func (v *Value) SetRawParsedValue(key, value string) bool {
 	return v.setParsedValue(key, value, stored)
 }
 
+func replaceXMLTextLeaf(target []interface{}, stored interface{}) ([]interface{}, bool) {
+	if len(target) == 0 {
+		return target, false
+	}
+	last, ok := target[len(target)-1].(map[string]interface{})
+	if !ok {
+		return target, false
+	}
+	text, hasText := last["#text"]
+	if !hasText {
+		return target, false
+	}
+	cloned := slices.Clone(target)
+	copied := maps.Clone(last)
+	if nested, ok := text.([]interface{}); ok {
+		if updated, replaced := replaceXMLTextLeaf(nested, stored); replaced {
+			copied["#text"] = updated
+			cloned[len(cloned)-1] = copied
+			return cloned, true
+		}
+	}
+	copied["#text"] = stored
+	cloned[len(cloned)-1] = copied
+	return cloned, true
+}
+
 func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 	if key == "" {
 		return false
@@ -171,11 +228,15 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 	case []interface{}:
 		// update last value on a copy, the slice is shared with every
 		// clone of this value and with the request it was parsed from
-		v = slices.Clone(v)
-		if len(v) > 0 {
-			v[len(v)-1] = stored
+		if updated, ok := replaceXMLTextLeaf(v, stored); ok {
+			origValue = updated
+		} else {
+			v = slices.Clone(v)
+			if len(v) > 0 {
+				v[len(v)-1] = stored
+			}
+			origValue = v
 		}
-		origValue = v
 	case string, dataformat.RawXML:
 		origValue = stored
 	case json.Number:

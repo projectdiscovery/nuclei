@@ -279,7 +279,7 @@ func TestSetValueAndRebuildEscapesXMLProbe(t *testing.T) {
 	rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{
 		Request:       raw,
 		Component:     body.Clone(),
-		Key:           "r~a",
+		Key:           "r~a~#text",
 		OriginalValue: "x & y",
 	}, "x & y'")
 	require.NoError(t, err)
@@ -290,7 +290,7 @@ func TestSetValueAndRebuildEscapesXMLProbe(t *testing.T) {
 	rebuilt, err = SetValueAndRebuild(fuzz.GeneratedRequest{
 		Request:       raw,
 		Component:     body.Clone(),
-		Key:           "r~a",
+		Key:           "r~a~#text",
 		OriginalValue: "x & y",
 	}, "x & y<z/>")
 	require.NoError(t, err)
@@ -309,7 +309,7 @@ func TestSetValueAndRebuildEscapesXMLProbe(t *testing.T) {
 	rebuilt, err = SetValueAndRebuild(fuzz.GeneratedRequest{
 		Request:       markupRaw,
 		Component:     markupBody.Clone(),
-		Key:           "r~a",
+		Key:           "r~a~#text",
 		OriginalValue: "<b/>",
 	}, "<b/><z/>")
 	require.NoError(t, err)

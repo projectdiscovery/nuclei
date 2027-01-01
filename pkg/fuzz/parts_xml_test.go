@@ -54,7 +54,7 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 				Part:         component.RequestBodyComponent,
 				Type:         item.ruleType,
 				Mode:         "single",
-				Keys:         []string{"r~a"},
+				Keys:         []string{"r~a~#text"},
 				ReplaceRegex: item.replaceRegex,
 				Fuzz:         SliceOrMapSlice{Value: []string{item.payload}},
 			}
@@ -123,7 +123,7 @@ func TestExecuteXMLBodyRestoresRepeatedElement(t *testing.T) {
 		Part: component.RequestBodyComponent,
 		Type: "replace",
 		Mode: "single",
-		Keys: []string{"r~a", "r~c"},
+		Keys: []string{"r~a", "r~c~#text"},
 		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
 	}
 	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
@@ -153,7 +153,7 @@ func TestExecuteXMLBodyRestoresRepeatedElement(t *testing.T) {
 	}
 	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
 		Body: bodyComponent,
-		keys: []string{"r~a", "r~c"},
+		keys: []string{"r~a", "r~c~#text"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{
@@ -199,10 +199,10 @@ func TestExecuteXMLBodyRestoresRepeatedElementOnKV(t *testing.T) {
 	}
 	ordered := &orderedBodyComponent{
 		Body: bodyComponent,
-		keys: []string{"r~a", "r~c"},
+		keys: []string{"r~a", "r~c~#text"},
 	}
 	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "'"}, ordered))
-	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~c", Value: `"`}, ordered))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~c~#text", Value: `"`}, ordered))
 	require.Equal(t, []string{
 		`<r><a>x &amp; y</a><a>'</a><c>1</c></r>`,
 		`<r><a>x &amp; y</a><a>z</a><c>"</c></r>`,
@@ -244,10 +244,158 @@ func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) 
 			return true
 		},
 	}
-	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: `<b/><z/>`}, bodyComponent))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a~#text", Value: `<b/><z/>`}, bodyComponent))
 	require.Equal(t, []string{`<r><a><b/><z/></a><b>1</b></r>`}, got)
 
 	got = nil
-	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "a & b"}, bodyComponent))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a~#text", Value: "a & b"}, bodyComponent))
 	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
+}
+
+func TestExecuteXMLBodyMixedContentKeepsStringValue(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a><b>x</b>after</a></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rule := &Rule{
+		Part:        component.RequestBodyComponent,
+		Type:        "postfix",
+		Mode:        "single",
+		Keys:        []string{"r~a~#text"},
+		ValuesRegex: []string{"^after$"},
+		Fuzz:        SliceOrMapSlice{Value: []string{"P"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	require.NoError(t, rule.executePartComponentOnValues(input, "P", "P", bodyComponent))
+	require.Equal(t, []string{`<r><a><b>x</b>afterP</a></r>`}, got)
+}
+
+func TestExecuteXMLBodyRestoresRepeatedMixedContentElement(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a><b>x</b>one</a><a><b>y</b>two</a><c>1</c></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"r~a", "r~c~#text"},
+		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
+		Body: bodyComponent,
+		keys: []string{"r~a", "r~c~#text"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		`<r><a><b>x</b>one</a><a><b>y</b>'</a><c>1</c></r>`,
+		`<r><a><b>x</b>one</a><a><b>y</b>two</a><c>'</c></r>`,
+	}, got)
+}
+
+func TestExecuteXMLBodyRestoresRepeatedMarkupTextEscaped(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a>1</a><a>&lt;b/&gt;</a><c>2</c></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"r~a", "r~c~#text"},
+		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
+		Body: bodyComponent,
+		keys: []string{"r~a", "r~c~#text"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		`<r><a>1</a><a>'</a><c>2</c></r>`,
+		`<r><a>1</a><a>&lt;b/&gt;</a><c>'</c></r>`,
+	}, got)
+}
+
+func TestBodyXMLRepeatedElementPreservesDecodedPrefixBeforeMarkup(t *testing.T) {
+	const target = "https://example.com/xml"
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(`<r><a>1</a><a>x &amp; y</a><c>2</c></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	require.NoError(t, bodyComponent.SetValue("r~a", "x & y<z/>"))
+	rebuilt, err := bodyComponent.Rebuild()
+	require.NoError(t, err)
+	data, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>1</a><a>x &amp; y<z/></a><c>2</c></r>`, string(data))
 }
