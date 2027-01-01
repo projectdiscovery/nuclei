@@ -232,3 +232,33 @@ func TestDedupeDuplicates(t *testing.T) {
 	require.Nil(t, err, "could not index item")
 	require.False(t, second, "could index duplicate item")
 }
+
+func TestDedupeClear(t *testing.T) {
+	storage, err := New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(storage.Close)
+
+	// Clearing an empty storage must be a safe no-op.
+	storage.Clear()
+
+	events := []*output.ResultEvent{
+		{TemplateID: "tmpl-1", Host: "a.example.com"},
+		{TemplateID: "tmpl-2", Host: "b.example.com"},
+		{TemplateID: "tmpl-3", Host: "c.example.com"},
+		{TemplateID: "tmpl-4", Host: "d.example.com"},
+	}
+
+	for _, event := range events {
+		unique, err := storage.Index(event)
+		require.NoError(t, err)
+		require.True(t, unique)
+	}
+
+	storage.Clear()
+
+	for i, event := range events {
+		unique, err := storage.Index(event)
+		require.NoError(t, err)
+		require.True(t, unique, "event %d must be unique again after Clear", i)
+	}
+}

@@ -55,10 +55,13 @@ func New(dbPath string) (*Storage, error) {
 }
 
 func (s *Storage) Clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	var keys [][]byte
 	iter := s.storage.NewIterator(nil, nil)
 	for iter.Next() {
-		keys = append(keys, iter.Key())
+		keys = append(keys, slices.Clone(iter.Key()))
 	}
 	iter.Release()
 	for _, key := range keys {
