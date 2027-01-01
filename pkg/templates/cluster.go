@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/baseline"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
@@ -424,6 +425,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	}
 	previous := make(map[string]interface{})
 	dynamicValues := make(map[string]interface{})
+	httpRequest, _ := e.requests.(*http.Request)
 
 	// Track if callback was invoked
 	callbackCalled := &atomic.Bool{}
@@ -438,6 +440,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
+			delete(clonedEvent.InternalEvent, baseline.BaselineMatchedKey)
 
 			request := e.operatorRequest(operator)
 			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, request.Match, request.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
@@ -450,6 +453,9 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 				continue
 			}
 			if matched && result != nil {
+				if httpRequest != nil && httpRequest.BaselineMatched(inputItem, operator.operator, request.Match, request.Extract) {
+					clonedEvent.InternalEvent[baseline.BaselineMatchedKey] = true
+				}
 				clonedEvent.OperatorsResult = result
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
 				for _, res := range clonedEvent.Results {
@@ -545,6 +551,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 	// exactly as a single template's executer does. A workflow step drives its
 	// subtemplates through that callback, so logging to a private context would
 	// silently drop every subtemplate of a clustered step.
+	httpRequest, _ := e.requests.(*http.Request)
 	err := e.requests.ExecuteWithResults(inputItem, dynamicValues, nil, func(event *output.InternalWrappedEvent) {
 		if event == nil {
 			// A protocol can report nothing for a response it could not read;
@@ -556,6 +563,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 		}
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
+			delete(clonedEvent.InternalEvent, baseline.BaselineMatchedKey)
 
 			request := e.operatorRequest(operator)
 			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, request.Match, request.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
@@ -563,6 +571,9 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				continue
 			}
 			if matched && result != nil {
+				if httpRequest != nil && httpRequest.BaselineMatched(inputItem, operator.operator, request.Match, request.Extract) {
+					clonedEvent.InternalEvent[baseline.BaselineMatchedKey] = true
+				}
 				clonedEvent.OperatorsResult = result
 				clonedEvent.InternalEvent["template-id"] = operator.templateID
 				clonedEvent.InternalEvent["template-path"] = operator.templatePath
