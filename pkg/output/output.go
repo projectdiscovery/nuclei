@@ -424,6 +424,12 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	event.Response = redactWithSet(event.Response, patterns)
 	event.CURLCommand = redactWithSet(event.CURLCommand, patterns)
 	event.Matched = redactWithSet(event.Matched, patterns)
+	// The target fields carry the input as given, so a credential in the
+	// target query string would otherwise survive in url/path (and in an
+	// error quoting the URL) while matched-at is masked.
+	event.URL = redactWithSet(event.URL, patterns)
+	event.Path = redactWithSet(event.Path, patterns)
+	event.Error = redactWithSet(event.Error, patterns)
 	for _, field := range event.Info.FilledFields(event.TemplateInfo) {
 		*field.Value = redactWithSet(*field.Value, patterns)
 	}

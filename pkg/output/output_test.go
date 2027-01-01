@@ -292,7 +292,6 @@ func (w testWriteCloser) Close() error {
 	return nil
 }
 
-
 func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	w, err := NewStandardWriter(&types.Options{})
 	require.NoError(t, err)
@@ -409,4 +408,27 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
 	}
+}
+
+// The url, host, path and error fields carry the target as given, so a
+// credential in the target query string must be masked there too, not only
+// in matched-at and the raw request.
+func TestStandardWriterRedactsTargetFields(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{MatcherStatus: true, Redact: goflags.StringSlice{"api_key"}})
+	require.NoError(t, err)
+	w.DisableStdout = true
+
+	event := &ResultEvent{
+		URL:     "https://example.com/search?api_key=secret123&q=1",
+		Host:    "example.com",
+		Path:    "/search?api_key=secret123&q=1",
+		Matched: "https://example.com/search?api_key=secret123&q=1",
+		Error:   "GET https://example.com/search?api_key=secret123: connection refused",
+	}
+	require.NoError(t, w.Write(event))
+
+	require.Equal(t, "https://example.com/search?api_key=***&q=1", event.URL)
+	require.Equal(t, "/search?api_key=***&q=1", event.Path)
+	require.Equal(t, "https://example.com/search?api_key=***&q=1", event.Matched)
+	require.NotContains(t, event.Error, "secret123")
 }
