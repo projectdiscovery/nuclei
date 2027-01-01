@@ -171,6 +171,9 @@ func ValidateOptions(options *types.Options) error {
 	if err := validatePlanOptions(options); err != nil {
 		return err
 	}
+	if err := validateVerifyTLS(options); err != nil {
+		return err
+	}
 	if options.AutoTech && options.AutomaticScan {
 		return errors.New("-auto-tech cannot be used with -automatic-scan, which runs only the templates its tags select")
 	}
@@ -684,6 +687,22 @@ func validatePlanOptions(options *types.Options) error {
 		return fmt.Errorf("%s cannot be used with -preflight-portscan, which drops targets after scanning their ports", flag)
 	case options.DASTServer || options.DASTProxy:
 		return fmt.Errorf("%s cannot be used with -dast-server or -dast-proxy, which start a server instead of writing a plan", flag)
+	}
+	return nil
+}
+
+// validateVerifyTLS refuses the options -verify-tls cannot honor: -tlsi
+// dials through utls, whose handshake it does not verify, and a headless
+// browser runs with certificate errors ignored.
+func validateVerifyTLS(options *types.Options) error {
+	if !options.VerifyTLS {
+		return nil
+	}
+	if options.TlsImpersonate {
+		return errors.New("-verify-tls cannot be used with -tlsi: the impersonated tls handshake does not verify the certificate")
+	}
+	if options.Headless {
+		return errors.New("-verify-tls cannot be used with -headless: the browser does not verify the certificate")
 	}
 	return nil
 }

@@ -376,6 +376,11 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if err := request.validate(); err != nil {
 		return errors.Wrap(err, "validation error")
 	}
+	if options.Options != nil && options.Options.VerifyTLS {
+		if err := refuseUnverifiableTLS(request); err != nil {
+			return err
+		}
+	}
 
 	// Analyze connection reuse policy to determine if we can safely reuse connections
 	forceHTTP2 := options.Options != nil && options.Options.ForceAttemptHTTP2
@@ -938,4 +943,21 @@ func (e *Request) sendsRaceCopies() bool {
 // carriesTargetPath reports whether a value interpolates the target's own path.
 func carriesTargetPath(value string) bool {
 	return strings.Contains(value, "{{BaseURL}}") || strings.Contains(value, "{{Path}}")
+}
+
+// errUnverifiableTLS is the compile error of a request -verify-tls cannot cover.
+var errUnverifiableTLS = errors.New("is sent through rawhttp, which cannot verify the tls certificate: not run with -verify-tls")
+
+// refuseUnverifiableTLS refuses unsafe and pipeline requests under
+// -verify-tls. Both go through rawhttp, which takes no TLS configuration and
+// never checks a certificate, and an unsafe request may follow a redirect from
+// http to https, so the scheme of the target does not make it safe either.
+func refuseUnverifiableTLS(request *Request) error {
+	switch {
+	case request.Unsafe:
+		return errors.Wrap(errUnverifiableTLS, "unsafe request")
+	case request.Pipeline:
+		return errors.Wrap(errUnverifiableTLS, "pipeline request")
+	}
+	return nil
 }

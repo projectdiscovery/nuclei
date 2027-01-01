@@ -2,6 +2,8 @@ package utils
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -74,6 +76,39 @@ func ProbeURLWithContext(ctx context.Context, input string, httpxclient *httpx.H
 		}
 
 		return formedURL
+	}
+	return ""
+}
+
+// ProbeVerifiedURLWithContext is the probe under -verify-tls. It tries https
+// only, through client, whose transport verifies the certificate. Falling back
+// to plain http would let whoever answers for the host close port 443 and
+// receive the scan unencrypted, so an input that does not answer https with a
+// certificate that verifies gets no probe result. Redirects are not followed:
+// the https response is enough, and a Location may point to plain http.
+// A failed request is tried up to retries more times (-retries), except a
+// certificate that does not verify, which is final.
+func ProbeVerifiedURLWithContext(ctx context.Context, input string, client *http.Client, retries int) string {
+	noRedirects := *client
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	formedURL := "https://" + normalizeProbeInput(input)
+	for attempt := 0; attempt <= max(retries, 0); attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, formedURL, nil)
+		if err != nil {
+			return ""
+		}
+		req.Header.Set("User-Agent", useragent.PickRandom().Raw)
+		resp, err := noRedirects.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			return formedURL
+		}
+		var unverified *tls.CertificateVerificationError
+		if errors.As(err, &unverified) || ctx.Err() != nil {
+			return ""
+		}
 	}
 	return ""
 }
@@ -156,4 +191,25 @@ func (i *inputLivenessChecker) Close() error {
 func GetInputLivenessChecker(client *httpx.HTTPX) types.InputLivenessProbe {
 	x := &inputLivenessChecker{client: client}
 	return x
+}
+
+type verifiedLivenessChecker struct {
+	client  *http.Client
+	retries int
+}
+
+// ProbeURL probes the URL over https with a verified certificate.
+func (v *verifiedLivenessChecker) ProbeURL(input string) (string, error) {
+	return ProbeVerifiedURLWithContext(context.Background(), input, v.client, v.retries), nil
+}
+
+func (v *verifiedLivenessChecker) Close() error {
+	return nil
+}
+
+// GetVerifiedInputLivenessChecker returns the input liveness checker of
+// -verify-tls, which probes with client and retries (see
+// ProbeVerifiedURLWithContext).
+func GetVerifiedInputLivenessChecker(client *http.Client, retries int) types.InputLivenessProbe {
+	return &verifiedLivenessChecker{client: client, retries: retries}
 }

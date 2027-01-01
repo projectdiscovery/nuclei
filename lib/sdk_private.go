@@ -412,7 +412,15 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 	if len(e.opts.InternalResolversList) > 0 {
 		httpxOptions.Resolvers = e.opts.InternalResolversList
 	}
-	if client, err := httpx.New(&httpxOptions); err != nil {
+	if e.opts.VerifyTLS {
+		// httpx does not verify certificates: probe through the scan's own
+		// client, https only
+		client, err := httpclientpool.Get(e.opts, &httpclientpool.Configuration{}, "")
+		if err != nil {
+			return err
+		}
+		e.httpxClient = nucleiUtils.GetVerifiedInputLivenessChecker(client.HTTPClient, e.opts.Retries)
+	} else if client, err := httpx.New(&httpxOptions); err != nil {
 		return err
 	} else {
 		e.httpxClient = nucleiUtils.GetInputLivenessChecker(client)

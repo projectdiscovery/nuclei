@@ -239,3 +239,10 @@ func TestValidateInteractshCacheOptionsRefusesNegatives(t *testing.T) {
 	err = ValidateOptions(&types.Options{InteractionsPollDuration: -1})
 	require.ErrorContains(t, err, "-interactions-poll-duration cannot be negative")
 }
+
+func TestValidateOptionsVerifyTLS(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{VerifyTLS: true}))
+	require.NoError(t, ValidateOptions(&types.Options{TlsImpersonate: true, Headless: true}), "the checks apply only with -verify-tls")
+	require.ErrorContains(t, ValidateOptions(&types.Options{VerifyTLS: true, TlsImpersonate: true}), "-verify-tls cannot be used with -tlsi")
+	require.ErrorContains(t, ValidateOptions(&types.Options{VerifyTLS: true, Headless: true}), "-verify-tls cannot be used with -headless")
+}
