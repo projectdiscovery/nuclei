@@ -38,6 +38,7 @@ jobs:
             -code -dast -file -headless \
             -enable-self-contained -enable-global-matchers \
             -rate-limit=0 \
+            -disable-adaptive-concurrency \
             -concurrency=250 \
             -headless-concurrency=100 \
             -payload-concurrency=250 \
