@@ -1,8 +1,10 @@
 package dns
 
 import (
+	"context"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/pkg/errors"
@@ -15,8 +17,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
-	"github.com/projectdiscovery/retryabledns"
 	fileutil "github.com/projectdiscovery/utils/file"
+	iputil "github.com/projectdiscovery/utils/ip"
 )
 
 // Request contains a DNS protocol request to be made from a template
@@ -40,7 +42,8 @@ type Request struct {
 	// description: |
 	//   Class is the class of the DNS request.
 	//
-	//   Usually it's enough to just leave it as INET.
+	//   Usually it's enough to just leave it as INET. The first four classes can
+	//   also be written with their two-letter mnemonic: IN, CS, CH and HS.
 	// values:
 	//   - "inet"
 	//   - "csnet"
@@ -48,7 +51,15 @@ type Request struct {
 	//   - "hesiod"
 	//   - "none"
 	//   - "any"
-	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any"`
+	//   - "IN"
+	//   - "CS"
+	//   - "CH"
+	//   - "HS"
+	//   - "in"
+	//   - "cs"
+	//   - "ch"
+	//   - "hs"
+	Class string `yaml:"class,omitempty" json:"class,omitempty" jsonschema:"title=class of DNS request,description=Class is the class of the DNS request,enum=inet,enum=csnet,enum=chaos,enum=hesiod,enum=none,enum=any,enum=IN,enum=CS,enum=CH,enum=HS,enum=in,enum=cs,enum=ch,enum=hs"`
 	// description: |
 	//   Retries is the number of retries for the DNS request
 	// examples:
@@ -87,7 +98,7 @@ type Request struct {
 	generator *generators.PayloadGenerator
 
 	CompiledOperators *operators.Operators `yaml:"-" json:"-"`
-	dnsClient         *retryabledns.Client
+	dnsClient         *dnsclientpool.Client
 	options           *protocols.ExecutorOptions
 
 	// cache any variables that may be needed for operation.
@@ -145,6 +156,11 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		recursion := true
 		request.Recursion = &recursion
 	}
+	if request.Trace && request.TraceMaxRecursion <= 0 {
+		// a trace without a depth queries nothing at all, so default it the way
+		// retries and recursion are defaulted here
+		request.TraceMaxRecursion = 100
+	}
 	// Create a dns client for the class
 	client, err := request.getDnsClient(options, nil)
 	if err != nil {
@@ -159,6 +175,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if err := compiled.Compile(); err != nil {
 			return errors.Wrap(err, "could not compile operators")
 		}
+		// llm operators only evaluate once they hold the scan's client; without
+		// it every llm path returns a negative result instead of an error.
+		protocols.BindLLMOperators(compiled, options)
 		request.CompiledOperators = compiled
 	}
 	request.class = classToInt(request.Class)
@@ -181,7 +200,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 			return errors.Wrap(err, "could not parse payloads")
 		}
 		// default to 20 threads for payload requests
-		request.Threads = options.GetThreadsForNPayloadRequests(request.Requests(), request.Threads)
+		// syncutil.New rejects a pool size below 1, so a -pc below 1 sends one
+		// payload at a time, as http and javascript requests do.
+		request.Threads = max(options.GetThreadsForNPayloadRequests(request.Requests(), request.Threads), 1)
 	}
 	return nil
 }
@@ -202,7 +223,49 @@ func resolverHost(resolver string) string {
 	return r
 }
 
-func (request *Request) getDnsClient(options *protocols.ExecutorOptions, metadata map[string]interface{}) (*retryabledns.Client, error) {
+// pinResolverHost replaces a resolver host name with an address that the
+// network policy allows. The policy check passes when one address of the name
+// is allowed, and the dns client resolves the name again when it dials, so it
+// could otherwise reach a denied address of the same name.
+// The lookup stops after timeout, so a slow system resolver cannot hold the
+// request.
+func pinResolverHost(executionID, resolver, host string, timeout time.Duration) (string, error) {
+	// DoH and DoT resolvers dial through the scan dialer, which checks every
+	// address, and DoT verifies the certificate against the name.
+	if iputil.IsIP(host) || strings.HasPrefix(resolver, "doh:") || strings.HasPrefix(resolver, "dot:") {
+		return resolver, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return "", errors.Wrapf(err, "could not resolve dns resolver %s", resolver)
+	}
+	prefix, address := resolver, ""
+	if index := strings.LastIndex(resolver, host); index != -1 {
+		prefix, address = resolver[:index], resolver[index:]
+	}
+	port := "53"
+	if _, p, err := net.SplitHostPort(address); err == nil && p != "" {
+		port = p
+	}
+	for _, addr := range addrs {
+		if protocolstate.IsHostAllowed(executionID, addr) {
+			return prefix + net.JoinHostPort(addr, port), nil
+		}
+	}
+	return "", errors.Errorf("dns resolver %s is blocked by network policy", resolver)
+}
+
+// resolverLookupTimeout is the scan timeout, or ten seconds when it is not set.
+func resolverLookupTimeout(options *protocols.ExecutorOptions) time.Duration {
+	if options.Options.Timeout > 0 {
+		return time.Duration(options.Options.Timeout) * time.Second
+	}
+	return 10 * time.Second
+}
+
+func (request *Request) getDnsClient(options *protocols.ExecutorOptions, metadata map[string]interface{}) (*dnsclientpool.Client, error) {
 	dnsClientOptions := &dnsclientpool.Configuration{
 		Retries: request.Retries,
 		Proxy:   options.Options.AliveSocksProxy,
@@ -224,7 +287,7 @@ func (request *Request) getDnsClient(options *protocols.ExecutorOptions, metadat
 					// Defer resolution to the per-request runtime path.
 					continue
 				}
-				result, err := render.Render(render.Input{Text: resolver, Values: metadata})
+				result, err := render.Render(render.Input{EvalContext: options.EvalContext(), Text: resolver, Values: metadata})
 				if err != nil {
 					return nil, errors.Wrap(err, "could not resolve resolvers expressions")
 				}
@@ -235,6 +298,11 @@ func (request *Request) getDnsClient(options *protocols.ExecutorOptions, metadat
 				if !protocolstate.IsHostAllowed(options.Options.ExecutionId, host) {
 					return nil, errors.Errorf("dns resolver %s is blocked by network policy", resolver)
 				}
+				pinned, err := pinResolverHost(options.Options.ExecutionId, resolver, host, resolverLookupTimeout(options))
+				if err != nil {
+					return nil, err
+				}
+				resolver = pinned
 			}
 			resolvers = append(resolvers, resolver)
 		}
@@ -324,19 +392,24 @@ func questionTypeToInt(questionType string) uint16 {
 	return question
 }
 
-// classToInt converts a dns class name to its internal representation
+// classToInt converts a dns class name to its internal representation.
+//
+// A class is written either with the long label the template schema documents
+// (inet, csnet, chaos, hesiod, none, any) or with the two-letter mnemonic the
+// RFCs and the DNS libraries use (IN, CS, CH, HS, NONE, ANY), so both spellings
+// reach the query. An omitted class is IN.
 func classToInt(class string) uint16 {
 	class = strings.TrimSpace(strings.ToUpper(class))
 	result := dns.ClassINET
 
 	switch class {
-	case "INET":
+	case "", "IN", "INET":
 		result = dns.ClassINET
-	case "CSNET":
+	case "CS", "CSNET":
 		result = dns.ClassCSNET
-	case "CHAOS":
+	case "CH", "CHAOS":
 		result = dns.ClassCHAOS
-	case "HESIOD":
+	case "HS", "HESIOD":
 		result = dns.ClassHESIOD
 	case "NONE":
 		result = dns.ClassNONE
@@ -348,5 +421,14 @@ func classToInt(class string) uint16 {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
 }

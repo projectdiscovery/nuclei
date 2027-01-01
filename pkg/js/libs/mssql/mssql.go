@@ -9,10 +9,57 @@ import (
 	"net/url"
 	"strings"
 
-	_ "github.com/microsoft/go-mssqldb"
+	gomssql "github.com/microsoft/go-mssqldb"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
+
+// mssqlCustomDialer routes connection dialing through Nuclei's fastdialer.
+// Implementing HostDialer ensures the driver delegates hostname resolution to the dialer
+// rather than using the local OS net.LookupIP, keeping DNS resolution, scan proxies,
+// and dial-time network policies strictly enforced.
+type mssqlCustomDialer struct {
+	executionId string
+	host        string
+}
+
+var _ gomssql.HostDialer = (*mssqlCustomDialer)(nil)
+
+func (d *mssqlCustomDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialers := protocolstate.GetDialersWithId(d.executionId)
+	if dialers == nil {
+		return nil, fmt.Errorf("dialers not initialized for %s", d.executionId)
+	}
+	targetHost, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		targetHost = addr
+	}
+	if !protocolstate.IsHostAllowed(d.executionId, targetHost) {
+		return nil, protocolstate.ErrHostDenied.Msgf(targetHost)
+	}
+	return dialers.Fastdialer.Dial(ctx, network, addr)
+}
+
+func (d *mssqlCustomDialer) HostName() string {
+	return d.host
+}
+
+func openDB(executionId, target string, opts MSSQLOptions) (*sql.DB, error) {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		host = target
+	}
+	connString := mssqlConnString(target, opts)
+	connector, err := gomssql.NewConnector(connString)
+	if err != nil {
+		return nil, err
+	}
+	connector.Dialer = &mssqlCustomDialer{
+		executionId: executionId,
+		host:        host,
+	}
+	return sql.OpenDB(connector), nil
+}
 
 type (
 	// Client is a client for MS SQL database.
@@ -23,9 +70,33 @@ type (
 	// const client = new mssql.MSSQLClient;
 	// ```
 	MSSQLClient struct{}
+
+	// MSSQLOptions defines the connection options for an MS SQL database.
+	// @example
+	// ```javascript
+	// const mssql = require('nuclei/mssql');
+	// const opts = new mssql.MSSQLOptions();
+	// opts.Host = 'acme.com';
+	// opts.Port = 1433;
+	// opts.Username = 'sa';
+	// opts.Password = 'password';
+	// opts.DbName = 'master';
+	// opts.Timeout = 15;
+	// const connected = client.ConnectWithOptions(opts);
+	// ```
+	MSSQLOptions struct {
+		Host     string // Host is the hostname or IP of the MS SQL server.
+		Port     int    // Port is the MS SQL port (usually 1433).
+		Username string // Username is the login name.
+		Password string // Password is the login password.
+		DbName   string // DbName is the database name (default master when using Connect).
+		Timeout  int    // Timeout is the connection timeout in seconds (default 30).
+	}
 )
 
 // Connect connects to MS SQL database using given credentials.
+//
+// Deprecated: prefer ConnectWithOptions for new templates.
 // If connection is successful, it returns true.
 // If connection is unsuccessful, it returns false and error.
 // The connection is closed after the function returns.
@@ -41,6 +112,8 @@ func (c *MSSQLClient) Connect(ctx context.Context, host string, port int, userna
 }
 
 // ConnectWithDB connects to MS SQL database using given credentials and database name.
+//
+// Deprecated: prefer ConnectWithOptions for new templates.
 // If connection is successful, it returns true.
 // If connection is unsuccessful, it returns false and error.
 // The connection is closed after the function returns.
@@ -55,21 +128,45 @@ func (c *MSSQLClient) ConnectWithDB(ctx context.Context, host string, port int, 
 	return memoizedconnect(ctx, executionId, host, port, username, password, dbName)
 }
 
+// ConnectWithOptions connects to MS SQL using the supplied connection options.
+// Prefer this over Connect/ConnectWithDB when setting timeout or database name together.
+// @example
+// ```javascript
+// const mssql = require('nuclei/mssql');
+// const client = new mssql.MSSQLClient;
+// const opts = new mssql.MSSQLOptions();
+// opts.Host = 'acme.com';
+// opts.Port = 1433;
+// opts.Username = 'sa';
+// opts.Password = 'password';
+// opts.DbName = 'master';
+// opts.Timeout = 15;
+// const connected = client.ConnectWithOptions(opts);
+// ```
+func (c *MSSQLClient) ConnectWithOptions(ctx context.Context, opts MSSQLOptions) (bool, error) {
+	executionId := ctx.Value("executionId").(string)
+	return connectWithOptions(ctx, executionId, opts)
+}
+
 // @memo
 func connect(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string) (bool, error) {
-	if host == "" || port <= 0 {
+	return connectWithOptions(ctx, executionId, MSSQLOptions{
+		Host: host, Port: port, Username: username, Password: password, DbName: dbName,
+	})
+}
+
+func connectWithOptions(ctx context.Context, executionId string, opts MSSQLOptions) (bool, error) {
+	if opts.Host == "" || opts.Port <= 0 {
 		return false, fmt.Errorf("invalid host or port")
 	}
-	if !protocolstate.IsHostAllowed(executionId, host) {
+	if !protocolstate.IsHostAllowed(executionId, opts.Host) {
 		// host is not valid according to network policy
-		return false, protocolstate.ErrHostDenied.Msgf(host)
+		return false, protocolstate.ErrHostDenied.Msgf(opts.Host)
 	}
 
-	target := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	target := net.JoinHostPort(opts.Host, fmt.Sprintf("%d", opts.Port))
 
-	connString := mssqlConnString(target, username, password, dbName)
-
-	db, err := sql.Open("sqlserver", connString)
+	db, err := openDB(executionId, target, opts)
 	if err != nil {
 		return false, err
 	}
@@ -79,21 +176,48 @@ func connect(ctx context.Context, executionId string, host string, port int, use
 
 	_, err = db.ExecContext(ctx, "select 1")
 	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "connect: connection refused"):
-			fallthrough
-		case strings.Contains(err.Error(), "no pg_hba.conf entry for host"):
-			fallthrough
-		case strings.Contains(err.Error(), "network unreachable"):
-			fallthrough
-		case strings.Contains(err.Error(), "reset"):
-			fallthrough
-		case strings.Contains(err.Error(), "i/o timeout"):
+		if isNetworkError(err) {
 			return false, err
 		}
 		return false, nil
 	}
 	return true, nil
+}
+
+// isNetworkError reports whether an error indicates a network, dialer,
+// timeout, or policy failure as opposed to a server-side authentication rejection.
+func isNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	errStr := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"connection refused",
+		"actively refused",
+		"port closed",
+		"unable to open tcp connection",
+		"network unreachable",
+		"connection reset",
+		"i/o timeout",
+		"connection timed out",
+		"context canceled",
+		"deadline exceeded",
+		"dialers not initialized",
+		"network policy",
+		"host denied",
+	} {
+		if strings.Contains(errStr, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsMssql checks if the given host is running MS SQL database.
@@ -156,9 +280,9 @@ func (c *MSSQLClient) ExecuteQuery(ctx context.Context, host string, port int, u
 	}
 
 	target := net.JoinHostPort(host, fmt.Sprintf("%d", port))
-	connString := mssqlConnString(target, username, password, dbName)
-
-	db, err := sql.Open("sqlserver", connString)
+	db, err := openDB(executionId, target, MSSQLOptions{
+		Username: username, Password: password, DbName: dbName,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +300,9 @@ func (c *MSSQLClient) ExecuteQuery(ctx context.Context, host string, port int, u
 
 	data, err := utils.UnmarshalSQLRows(rows)
 	if err != nil {
+		if errors.Is(err, utils.ErrSQLRowsIncomplete) {
+			return nil, err
+		}
 		if data != nil && len(data.Rows) > 0 {
 			return data, nil
 		}
@@ -184,10 +311,18 @@ func (c *MSSQLClient) ExecuteQuery(ctx context.Context, host string, port int, u
 	return data, nil
 }
 
-func mssqlConnString(target, username, password, dbName string) string {
-	return fmt.Sprintf("sqlserver://%s:%s@%s?database=%s&connection+timeout=30",
-		url.PathEscape(username),
-		url.PathEscape(password),
-		target,
-		url.QueryEscape(dbName))
+func mssqlConnString(target string, opts MSSQLOptions) string {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 30
+	}
+	// PathEscape leaves ':' alone, so "a:b" as a user name was read as user "a"
+	// with password "b:...". UserPassword escapes the user info properly.
+	u := url.URL{
+		Scheme:   "sqlserver",
+		User:     url.UserPassword(opts.Username, opts.Password),
+		Host:     target,
+		RawQuery: fmt.Sprintf("database=%s&connection+timeout=%d", url.QueryEscape(opts.DbName), timeout),
+	}
+	return u.String()
 }

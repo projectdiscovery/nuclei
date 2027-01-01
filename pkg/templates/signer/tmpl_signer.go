@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"os"
 	"strings"
 	"sync"
@@ -36,6 +37,35 @@ func ExtractSignatureAndContent(data []byte) (signature, content []byte) {
 	}
 	content = bytes.TrimSpace(content)
 	return signature, content
+}
+
+// TrailingSignature returns the signature when data ends with one: the last
+// non-empty line starts with the signature pattern and carries a hex digest with
+// an optional fragment. A template can quote the marker text in its own content,
+// so a marker anywhere else is not a signature and is reported as none.
+func TrailingSignature(data []byte) []byte {
+	trimmed := bytes.TrimSpace(data)
+	line := trimmed
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx != -1 {
+		line = bytes.TrimSpace(trimmed[idx+1:])
+	}
+	digest, found := bytes.CutPrefix(line, []byte(SignaturePatternV2))
+	if !found {
+		digest, found = bytes.CutPrefix(line, []byte(SignaturePattern))
+	}
+	if !found {
+		return nil
+	}
+	if idx := bytes.IndexByte(digest, ':'); idx != -1 {
+		digest = digest[:idx]
+	}
+	if len(digest) == 0 {
+		return nil
+	}
+	if _, err := hex.DecodeString(string(digest)); err != nil {
+		return nil
+	}
+	return line
 }
 
 // SignableTemplate is a template that can be signed
@@ -101,6 +131,14 @@ func publicKeyFragment(publicKey *ecdsa.PublicKey) (string, error) {
 
 // Sign signs the given template with the template signer and returns the signature
 func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error) {
+	if t.isRetired() {
+		return "", errRetiredKey
+	}
+
+	if t.IsProjectDiscovery() {
+		return t.signProjectDiscovery(data, tmpl)
+	}
+
 	existingSignature, content := ExtractSignatureAndContent(data)
 	content = normalizeTemplateContentForSignature(content)
 
@@ -111,6 +149,11 @@ func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error
 	}
 
 	if tmpl.HasCodeProtocol() || hasJavascript {
+		// Only ProjectDiscovery writes v2 signatures.
+		if signatureLineV2.Match(data) {
+			return "", errResign
+		}
+
 		if len(existingSignature) > 0 {
 			arr := strings.SplitN(string(existingSignature), ":", 3)
 			if len(arr) == 2 {
@@ -171,6 +214,14 @@ func (t *TemplateSigner) sign(data []byte) (string, error) {
 
 // Verify verifies the given template with the template signer
 func (t *TemplateSigner) Verify(data []byte, tmpl SignableTemplate) (bool, error) {
+	if t.isRetired() {
+		return false, errRetiredKey
+	}
+
+	if t.IsProjectDiscovery() {
+		return t.verifyProjectDiscovery(data, tmpl)
+	}
+
 	signature, content := ExtractSignatureAndContent(data)
 	if len(signature) == 0 {
 		return false, errors.New("no signature found")
@@ -274,10 +325,12 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		handler.UserCert = cert
 		handler.PrivateKey = privateKey
 	} else {
-		err = handler.ReadCert(CertEnvVarName, config.DefaultConfig.GetKeysDir())
-		if err == nil {
-			err = handler.ReadPrivateKey(PrivateKeyEnvName, config.DefaultConfig.GetKeysDir())
-		}
+		err = readKeyFiles(handler, config.DefaultConfig.GetKeysDir())
+	}
+
+	if err != nil && !SkipGeneratingKeys && !shouldRegenerateKeys(err) {
+		// an oversized key or cert file is not a missing one: never replace it
+		return nil, err
 	}
 
 	if err != nil && !SkipGeneratingKeys {
@@ -305,19 +358,31 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		return nil, err
 	}
 
-	return &TemplateSigner{
+	// A signer whose key does not belong to its certificate signs with one key
+	// and is verified with the other, so every signature it writes fails to
+	// verify while the signing itself reports success.
+	if err := handler.ValidateKeyPair(); err != nil {
+		return nil, err
+	}
+
+	templateSigner := &TemplateSigner{
 		handler: handler,
-	}, nil
+	}
+	if templateSigner.isRetired() {
+		return nil, errRetiredKey
+	}
+
+	return templateSigner, nil
 }
 
 // NewTemplateSignerFromFiles creates a new signer for signing templates
 func NewTemplateSignerFromFiles(cert, privKey string) (*TemplateSigner, error) {
-	certData, err := os.ReadFile(cert)
+	certData, err := boundedread.ReadFile(cert, boundedread.MaxKeyFileSize)
 	if err != nil {
 		return nil, err
 	}
 
-	privKeyData, err := os.ReadFile(privKey)
+	privKeyData, err := boundedread.ReadFile(privKey, boundedread.MaxKeyFileSize)
 	if err != nil {
 		return nil, err
 	}
@@ -343,4 +408,23 @@ func NewTemplateSigVerifier(cert []byte) (*TemplateSigner, error) {
 	return &TemplateSigner{
 		handler: handler,
 	}, nil
+}
+
+// shouldRegenerateKeys reports whether a failure to read the user key pair
+// should lead to generating new keys. An oversized file exists on disk, so
+// generating keys would overwrite it.
+// readKeyFiles reads the certificate and the private key. Both files are
+// always checked, so an oversized private key is reported even when the
+// certificate is missing and is never overwritten by key regeneration.
+func readKeyFiles(handler *KeyHandler, dir string) error {
+	err := handler.ReadCert(CertEnvVarName, dir)
+	keyErr := handler.ReadPrivateKey(PrivateKeyEnvName, dir)
+	if err == nil || !shouldRegenerateKeys(keyErr) {
+		return keyErr
+	}
+	return err
+}
+
+func shouldRegenerateKeys(err error) bool {
+	return !errors.Is(err, boundedread.ErrTooLarge)
 }

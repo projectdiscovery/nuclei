@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
@@ -23,6 +26,17 @@ import (
 )
 
 const DefaultTemplateLoadingConcurrency = 50
+
+// Values of Options.ExecutionOrder.
+const (
+	// ExecutionOrderPath runs templates in the order they were loaded, which is
+	// sorted by path.
+	ExecutionOrderPath = "path"
+	// ExecutionOrderTiered runs clusters and fingerprinting first and the
+	// noisiest templates (CVEs, intrusive) last, so a target that blocks the
+	// scanner does so after the cheap checks have run.
+	ExecutionOrderTiered = "tiered"
+)
 
 var (
 	// ErrNoMoreRequests is internal error to indicate that generator has no more requests to generate
@@ -86,6 +100,13 @@ type Options struct {
 	InteractshURL string
 	// Interactsh Authorization header value for self-hosted servers
 	InteractshToken string
+	// InteractshCorrelationID, InteractshDomain and InteractshFeed select feed
+	// mode: interaction URLs come from a registration another program owns
+	// (its correlation id, under its domain) and its interactions are read from
+	// the feed file that program appends to, so nuclei registers with no server.
+	InteractshCorrelationID string
+	InteractshDomain        string
+	InteractshFeed          string
 	// Target URLs/Domains to scan using a template
 	Targets goflags.StringSlice
 	// ExcludeTargets URLs/Domains to exclude from scanning
@@ -102,6 +123,8 @@ type Options struct {
 	ListDslSignatures bool
 	// List of HTTP(s)/SOCKS5 proxy to use (comma separated or file input)
 	Proxy goflags.StringSlice
+	// ReplayProxy re-sends the requests that produced a finding through this proxy
+	ReplayProxy string
 	// AliveProxy is the alive proxy to use
 	AliveHttpProxy string
 	// AliveSocksProxy is the alive socks proxy to use
@@ -138,6 +161,9 @@ type Options struct {
 	BulkSize int
 	// TemplateThreads is the number of templates executed in parallel
 	TemplateThreads int
+	// TemplateThreadsAuto is set when -c was not given and TemplateThreads was
+	// filled in by ResolveTemplateThreads.
+	TemplateThreadsAuto bool
 	// HeadlessBulkSize is the of targets analyzed in parallel for each headless template
 	HeadlessBulkSize int
 	// HeadlessTemplateThreads is the number of headless templates executed in parallel
@@ -208,18 +234,68 @@ type Options struct {
 	// PreflightPortScan enables a preflight resolve + TCP portscan and filters targets
 	// before running templates. Disabled by default.
 	PreflightPortScan bool
+	// DisableServicePlacement turns off skipping JS templates whose only
+	// protocol libraries cannot speak HTTP (SMB, SSH, MySQL, ...) on an input
+	// port that answered HTTP. Placement is on by default.
+	DisableServicePlacement bool
+	// DisableAdaptiveConcurrency turns off the per-endpoint limit that adapts
+	// in-flight requests to each endpoint's latency and errors. On by default.
+	DisableAdaptiveConcurrency bool
+	// HostBackoff slows a host down when it signals it is being overloaded
+	// (429, a run of 403s, or transport failures) instead of scanning it at full
+	// rate until it blocks the scanner. Opt-in, since it changes scan pacing.
+	HostBackoff bool
+	// HostBackoffMax caps the per-host backoff delay.
+	HostBackoffMax time.Duration
+	// AutoCalibrate drops HTTP matches whose response is the page the host
+	// serves for any missing path. Opt-in, since it sends a few probes per host
+	// that has a match.
+	AutoCalibrate bool
+	// MaxURLsPerPattern caps how many targets sharing one structural shape
+	// (/user/1, /user/2, ...) are scanned. Zero, the default, scans every
+	// target: dropping one means never scanning it.
+	MaxURLsPerPattern int
+	// DisableURLNormalization keeps every target exactly as supplied, instead of
+	// collapsing URLs that address the same resource (host case, fragment,
+	// default port, trailing slash, tracking parameters) before deduplication.
+	DisableURLNormalization bool
 	// PerHostRateLimit enables per-host rate limiting for HTTP requests.
 	// When enabled, each host gets its own rate limiter and global rate limit becomes unlimited.
 	// Disabled by default.
 	PerHostRateLimit bool
+	// PerHostRateLimitPoolSize bounds the number of remembered HTTP host
+	// limiters. Zero uses the default bounded pool. A negative value retains
+	// every host for the lifetime of the scan protocol state; embedders should
+	// use that mode only when they provide bounded scan-lifetime cleanup.
+	PerHostRateLimitPoolSize int
+	// EnableHTTPCache enables HTTP caching (RFC 9111) for requests
+	//
+	// NOTE(dwisiswant0): this is experimental and might be enabled by default
+	// in the future releases.
+	EnableHTTPCache bool
 	// LeaveDefaultPorts skips normalization of default ports
 	LeaveDefaultPorts bool
 	// AutomaticScan enables automatic tech based template execution
 	AutomaticScan bool
+	// AutoTech runs the tech templates first and skips, on each target, the
+	// templates bound to products they did not detect there.
+	AutoTech bool
 	// Silent suppresses any extra text and only writes found URLs on screen.
 	Silent bool
 	// Validate validates the templates passed to nuclei.
 	Validate bool
+	// PlanFile is where the work a scan would do is written as JSON lines;
+	// nuclei exits after writing it, without sending requests.
+	PlanFile string
+	// RunPlanFile is a plan whose entries the scan runs, skipping those its
+	// done log lists as finished.
+	RunPlanFile string
+	// StoreEvents is where the scan writes the event of every request, as
+	// JSON lines, for -replay.
+	StoreEvents string
+	// ReplayFile is a corpus written by -store-events whose events the
+	// templates are run over, without sending requests.
+	ReplayFile string
 	// NoStrictSyntax disables strict syntax check on nuclei templates (allows custom key-value pairs).
 	NoStrictSyntax bool
 	// Verbose flag indicates whether to show verbose output or not
@@ -227,12 +303,18 @@ type Options struct {
 	VerboseVerbose bool
 	// ShowVarDump displays variable dump
 	ShowVarDump bool
+	// LogUnresolved enables per-request warnings when a request is skipped because
+	// template variables could not be resolved. By default those skips are counted
+	// and summarized once at the end of the scan instead of flooding the log.
+	LogUnresolved bool
 	// VarDumpLimit limits the number of characters displayed in var dump
 	VarDumpLimit int
 	// No-Color disables the colored output.
 	NoColor bool
 	// UpdateTemplates updates the templates installed at startup (also used by cloud to update datasources)
 	UpdateTemplates bool
+	// UpdateTemplatesChannel is the nuclei-templates update channel (stable or latest)
+	UpdateTemplatesChannel string
 	// JSON writes json line output to files
 	JSONL bool
 	// JSONRequests writes requests/responses for matches in JSON output
@@ -248,10 +330,14 @@ type Options struct {
 	JSONExport string
 	// JSONLExport is the file to export JSONL output format to
 	JSONLExport string
+	// CSVExport is the file to export CSV output format to
+	CSVExport string
 	// PDFExport is the file to export PDF output format to
 	PDFExport string
 	// Redact redacts given keys in
 	Redact goflags.StringSlice
+	// NoRedact disables the built-in redaction of credential headers in output
+	NoRedact bool
 	// EnableProgressBar enables progress bar
 	EnableProgressBar bool
 	// TemplateDisplay displays the template contents
@@ -325,10 +411,18 @@ type Options struct {
 	SourceIP string
 	// AttackType overrides template level attack-type configuration
 	AttackType string
+	// PayloadRandomOrder iterates payload combinations in a random order
+	// instead of the sequential order of the payload sets
+	PayloadRandomOrder bool
 	// ResponseReadSize is the maximum size of response to read
 	ResponseReadSize int
 	// ResponseSaveSize is the maximum size of response to save
 	ResponseSaveSize int
+	// RequestSaveSize is the maximum request body kept in saved output and
+	// debug dumps. Matchers see the full request. 0 keeps the whole body.
+	RequestSaveSize int
+	// MaxRequestBodyInFlight bounds request-body bytes in flight; 0 disables it.
+	MaxRequestBodyInFlight int
 	// Health Check
 	HealthCheck bool
 	// Time to wait between each input read operation before closing the stream
@@ -395,6 +489,10 @@ type Options struct {
 	AzureTemplateDisableDownload bool
 	// Scan Strategy (auto,hosts-spray,templates-spray)
 	ScanStrategy string
+	// ExecutionOrder is the order templates are dispatched in: tiered (the
+	// default, also when empty), which runs cheap fingerprinting before noisy
+	// checks, or path, which runs them in template path order.
+	ExecutionOrder string
 	// Fuzzing Type overrides template level fuzzing-type configuration
 	FuzzingType string
 	// Fuzzing Mode overrides template level fuzzing-mode configuration
@@ -423,6 +521,22 @@ type Options struct {
 	EnableGlobalMatchersTemplates bool
 	// EnableFileTemplates enables file templates
 	EnableFileTemplates bool
+	// EnableLLM enables llm matchers and extractors (semantic matching)
+	EnableLLM bool
+	// LLMProvider selects a preset endpoint for llm matching
+	LLMProvider string
+	// LLMBaseURL is any OpenAI-compatible endpoint for llm matching, local included
+	LLMBaseURL string
+	// LLMModel is the model used for llm matching
+	LLMModel string
+	// LLMTimeout bounds a single llm call, in seconds
+	LLMTimeout int
+	// LLMMaxCalls caps llm calls for the whole scan (0 = unlimited)
+	LLMMaxCalls int
+	// LLMConcurrency caps in-flight llm calls
+	LLMConcurrency int
+	// LLMCache enables caching of llm responses within a scan
+	LLMCache bool
 	// Disables cloud upload
 	EnableCloudUpload bool
 	// ScanID is the scan ID to use for cloud upload
@@ -437,7 +551,7 @@ type Options struct {
 	JsConcurrency int
 	// SecretsFile is file containing secrets for nuclei
 	SecretsFile goflags.StringSlice
-	// PreFetchSecrets pre-fetches the secrets from the auth provider
+	// PreFetchSecrets is ignored: secrets are always prefetched before the scan starts.
 	PreFetchSecrets bool
 	// FormatUseRequiredOnly only uses required fields when generating requests
 	FormatUseRequiredOnly bool
@@ -463,6 +577,12 @@ type Options struct {
 	DASTServerAddress string
 	// DASTReport enables dast report server & final report generation
 	DASTReport bool
+	// DASTProxy is the flag to start nuclei as an intercepting dast proxy
+	DASTProxy bool
+	// DASTProxyAddress is the listen address for the dast proxy
+	DASTProxyAddress string
+	// DASTProxyAuth is the user:pass credential pair required by the dast proxy
+	DASTProxyAuth string
 	// Scope contains a list of regexes for in-scope URLS
 	Scope goflags.StringSlice
 	// OutOfScope contains a list of regexes for out-scope URLS
@@ -491,8 +611,63 @@ type Options struct {
 	timeouts *Timeouts
 	// m is a mutex to protect timeouts from concurrent access
 	m sync.Mutex
+	// templateThreadsProvider is private so Options remains safe for integrations
+	// that serialize its exported configuration fields.
+	templateThreadsProvider func() int
+	// templateThreadAcquire and templateThreadRelease optionally enforce a
+	// concurrency budget shared by multiple embedded Nuclei engines.
+	templateThreadAcquire func(context.Context) error
+	templateThreadRelease func()
 }
 
+// SetTemplateThreadsProvider configures a dynamic template concurrency source.
+// The provider is consulted while an execution schedules templates, allowing an
+// embedding application to redistribute a fixed concurrency budget as peer
+// executions start and finish. It must be safe for concurrent use.
+func (options *Options) SetTemplateThreadsProvider(provider func() int) {
+	options.templateThreadsProvider = provider
+}
+
+// CurrentTemplateThreads returns the dynamic template concurrency when the
+// configured provider returns a positive value, or TemplateThreads otherwise.
+func (options *Options) CurrentTemplateThreads() int {
+	if options.templateThreadsProvider != nil {
+		if current := options.templateThreadsProvider(); current > 0 {
+			return current
+		}
+	}
+	return options.TemplateThreads
+}
+
+// SetTemplateThreadsLimiter configures an optional concurrency limiter shared
+// by embedding applications across multiple Nuclei engines. A successful
+// acquire must have a matching release. Both callbacks must be concurrency-safe.
+func (options *Options) SetTemplateThreadsLimiter(acquire func(context.Context) error, release func()) {
+	if acquire == nil || release == nil {
+		options.templateThreadAcquire = nil
+		options.templateThreadRelease = nil
+		return
+	}
+	options.templateThreadAcquire = acquire
+	options.templateThreadRelease = release
+}
+
+// AcquireTemplateThread reserves one shared template-execution slot.
+func (options *Options) AcquireTemplateThread(ctx context.Context) error {
+	if options.templateThreadAcquire == nil {
+		return nil
+	}
+	return options.templateThreadAcquire(ctx)
+}
+
+// ReleaseTemplateThread releases one shared template-execution slot.
+func (options *Options) ReleaseTemplateThread() {
+	if options.templateThreadRelease != nil {
+		options.templateThreadRelease()
+	}
+}
+
+// Copy returns a copy of the options.
 func (options *Options) Copy() *Options {
 	optCopy := &Options{
 		Tags:                           options.Tags,
@@ -520,12 +695,16 @@ func (options *Options) Copy() *Options {
 		ProjectPath:                    options.ProjectPath,
 		InteractshURL:                  options.InteractshURL,
 		InteractshToken:                options.InteractshToken,
+		InteractshCorrelationID:        options.InteractshCorrelationID,
+		InteractshDomain:               options.InteractshDomain,
+		InteractshFeed:                 options.InteractshFeed,
 		Targets:                        options.Targets,
 		ExcludeTargets:                 options.ExcludeTargets,
 		TargetsFilePath:                options.TargetsFilePath,
 		Resume:                         options.Resume,
 		Output:                         options.Output,
 		ProxyInternal:                  options.ProxyInternal,
+		ReplayProxy:                    options.ReplayProxy,
 		ListDslSignatures:              options.ListDslSignatures,
 		Proxy:                          options.Proxy,
 		AliveHttpProxy:                 options.AliveHttpProxy,
@@ -546,6 +725,26 @@ func (options *Options) Copy() *Options {
 		NoHostErrors:                   options.NoHostErrors,
 		BulkSize:                       options.BulkSize,
 		TemplateThreads:                options.TemplateThreads,
+		TemplateThreadsAuto:            options.TemplateThreadsAuto,
+		CDPEndpoint:                    options.CDPEndpoint,
+		HostBackoff:                    options.HostBackoff,
+		HostBackoffMax:                 options.HostBackoffMax,
+		MaxURLsPerPattern:              options.MaxURLsPerPattern,
+		DisableURLNormalization:        options.DisableURLNormalization,
+		EnableLLM:                      options.EnableLLM,
+		LLMProvider:                    options.LLMProvider,
+		LLMBaseURL:                     options.LLMBaseURL,
+		LLMModel:                       options.LLMModel,
+		LLMTimeout:                     options.LLMTimeout,
+		LLMMaxCalls:                    options.LLMMaxCalls,
+		LLMConcurrency:                 options.LLMConcurrency,
+		LLMCache:                       options.LLMCache,
+		VarsTextTemplating:             options.VarsTextTemplating,
+		VarsFilePaths:                  options.VarsFilePaths,
+		TemplateLoadingConcurrency:     options.TemplateLoadingConcurrency,
+		templateThreadsProvider:        options.templateThreadsProvider,
+		templateThreadAcquire:          options.templateThreadAcquire,
+		templateThreadRelease:          options.templateThreadRelease,
 		HeadlessBulkSize:               options.HeadlessBulkSize,
 		HeadlessTemplateThreads:        options.HeadlessTemplateThreads,
 		Timeout:                        options.Timeout,
@@ -578,17 +777,27 @@ func (options *Options) Copy() *Options {
 		DisableHTTPProbe:               options.DisableHTTPProbe,
 		PreflightPortScan:              options.PreflightPortScan,
 		PerHostRateLimit:               options.PerHostRateLimit,
+		PerHostRateLimitPoolSize:       options.PerHostRateLimitPoolSize,
+		EnableHTTPCache:                options.EnableHTTPCache,
+		AutoCalibrate:                  options.AutoCalibrate,
 		LeaveDefaultPorts:              options.LeaveDefaultPorts,
 		AutomaticScan:                  options.AutomaticScan,
+		AutoTech:                       options.AutoTech,
 		Silent:                         options.Silent,
 		Validate:                       options.Validate,
+		PlanFile:                       options.PlanFile,
+		RunPlanFile:                    options.RunPlanFile,
+		StoreEvents:                    options.StoreEvents,
+		ReplayFile:                     options.ReplayFile,
 		NoStrictSyntax:                 options.NoStrictSyntax,
 		Verbose:                        options.Verbose,
 		VerboseVerbose:                 options.VerboseVerbose,
 		ShowVarDump:                    options.ShowVarDump,
+		LogUnresolved:                  options.LogUnresolved,
 		VarDumpLimit:                   options.VarDumpLimit,
 		NoColor:                        options.NoColor,
 		UpdateTemplates:                options.UpdateTemplates,
+		UpdateTemplatesChannel:         options.UpdateTemplatesChannel,
 		JSONL:                          options.JSONL,
 		JSONRequests:                   options.JSONRequests,
 		OmitRawRequests:                options.OmitRawRequests,
@@ -596,14 +805,18 @@ func (options *Options) Copy() *Options {
 		OmitTemplate:                   options.OmitTemplate,
 		JSONExport:                     options.JSONExport,
 		JSONLExport:                    options.JSONLExport,
+		CSVExport:                      options.CSVExport,
 		PDFExport:                      options.PDFExport,
 		Redact:                         options.Redact,
+		NoRedact:                       options.NoRedact,
 		EnableProgressBar:              options.EnableProgressBar,
 		TemplateDisplay:                options.TemplateDisplay,
 		TemplateList:                   options.TemplateList,
 		TagList:                        options.TagList,
 		HangMonitor:                    options.HangMonitor,
 		Stdin:                          options.Stdin,
+		DisableServicePlacement:        options.DisableServicePlacement,
+		DisableAdaptiveConcurrency:     options.DisableAdaptiveConcurrency,
 		StopAtFirstMatch:               options.StopAtFirstMatch,
 		HoneypotDetection:              options.HoneypotDetection,
 		HoneypotThreshold:              options.HoneypotThreshold,
@@ -634,8 +847,11 @@ func (options *Options) Copy() *Options {
 		Interface:                      options.Interface,
 		SourceIP:                       options.SourceIP,
 		AttackType:                     options.AttackType,
+		PayloadRandomOrder:             options.PayloadRandomOrder,
 		ResponseReadSize:               options.ResponseReadSize,
 		ResponseSaveSize:               options.ResponseSaveSize,
+		RequestSaveSize:                options.RequestSaveSize,
+		MaxRequestBodyInFlight:         options.MaxRequestBodyInFlight,
 		HealthCheck:                    options.HealthCheck,
 		InputReadTimeout:               options.InputReadTimeout,
 		DisableStdin:                   options.DisableStdin,
@@ -669,6 +885,7 @@ func (options *Options) Copy() *Options {
 		AzureServiceURL:                options.AzureServiceURL,
 		AzureTemplateDisableDownload:   options.AzureTemplateDisableDownload,
 		ScanStrategy:                   options.ScanStrategy,
+		ExecutionOrder:                 options.ExecutionOrder,
 		FuzzingType:                    options.FuzzingType,
 		FuzzingMode:                    options.FuzzingMode,
 		TlsImpersonate:                 options.TlsImpersonate,
@@ -700,6 +917,9 @@ func (options *Options) Copy() *Options {
 		DASTServerToken:                options.DASTServerToken,
 		DASTServerAddress:              options.DASTServerAddress,
 		DASTReport:                     options.DASTReport,
+		DASTProxy:                      options.DASTProxy,
+		DASTProxyAddress:               options.DASTProxyAddress,
+		DASTProxyAuth:                  options.DASTProxyAuth,
 		Scope:                          options.Scope,
 		OutOfScope:                     options.OutOfScope,
 		HttpApiEndpoint:                options.HttpApiEndpoint,
@@ -805,6 +1025,31 @@ func (options *Options) HasClientCertificates() bool {
 	return options.ClientCertFile != "" || options.ClientCAFile != "" || options.ClientKeyFile != ""
 }
 
+// AdaptiveTemplateThreads is the template concurrency used when adaptive
+// concurrency is on and -c was not set. Each endpoint's own limit then decides
+// what the target receives, so more ready templates only keep endpoints busy.
+// Without the endpoint limit this value overloads slow targets and loses
+// findings, so it applies only while adaptive concurrency is on.
+const AdaptiveTemplateThreads = 100
+
+// DefaultTemplateThreads is the template concurrency without adaptive
+// concurrency.
+const DefaultTemplateThreads = 25
+
+// ResolveTemplateThreads fills in -c when it was not set (0). Any explicit
+// value is kept. Without adaptive concurrency the historical default applies,
+// because a higher value overloads slow targets and loses findings.
+func (options *Options) ResolveTemplateThreads() {
+	if options.TemplateThreads > 0 {
+		return
+	}
+	options.TemplateThreadsAuto = true
+	options.TemplateThreads = DefaultTemplateThreads
+	if !options.DisableAdaptiveConcurrency {
+		options.TemplateThreads = AdaptiveTemplateThreads
+	}
+}
+
 // DefaultOptions returns default options for nuclei
 func DefaultOptions() *Options {
 	return &Options{
@@ -822,9 +1067,21 @@ func DefaultOptions() *Options {
 		MaxHostError:               30,
 		ResponseReadSize:           10 * unitutils.Mega,
 		ResponseSaveSize:           unitutils.Mega,
+		RequestSaveSize:            32 * unitutils.Kilo,
 		ExecutionId:                xid.New().String(),
-		Logger:                     &gologger.Logger{},
+		Logger:                     newDefaultLogger(),
 	}
+}
+
+// newDefaultLogger returns a logger that writes like gologger's default one.
+// Its level stays at the zero value, so it prints nothing until a caller raises
+// it, as the SDK does for its verbosity options. A bare gologger.Logger has no
+// formatter or writer and panics on the first message once its level is raised.
+func newDefaultLogger() *gologger.Logger {
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(writer.NewCLI())
+	return logger
 }
 
 func (options *Options) ShouldUseHostError() bool {
@@ -872,6 +1129,13 @@ func (options *Options) defaultLoadHelperFile(helperFile, templatePath string, c
 			return nil, errkit.Newf("access to helper file %v denied (hard link)", helperFile)
 		}
 		helperFile = absPath
+	}
+	info, err := os.Stat(helperFile)
+	if err != nil {
+		return nil, errkit.Wrapf(err, "could not stat file %v", helperFile)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errkit.Newf("helper file %v is not a regular file", helperFile)
 	}
 	f, err := os.Open(helperFile)
 	if err != nil {

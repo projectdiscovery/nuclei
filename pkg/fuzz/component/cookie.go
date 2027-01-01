@@ -3,9 +3,10 @@ package component
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
@@ -52,6 +53,9 @@ func (c *Cookie) Parse(req *retryablehttp.Request) (bool, error) {
 // Iterate iterates through the component
 func (c *Cookie) Iterate(callback func(key string, value interface{}) error) (err error) {
 	c.value.parsed.Iterate(func(key string, value any) bool {
+		if isIgnoredCookieKey(key) {
+			return true
+		}
 		if errx := callback(key, value); errx != nil {
 			err = errx
 			return false
@@ -59,6 +63,22 @@ func (c *Cookie) Iterate(callback func(key string, value interface{}) error) (er
 		return true
 	})
 	return
+}
+
+// isIgnoredCookieKey reports whether a cookie is in the default ignore list.
+// The lists are stored in lowercase and the match ignores case, since
+// fingerprint sources such as wappalyzergo lowercase cookie names.
+func isIgnoredCookieKey(key string) bool {
+	key = strings.ToLower(key)
+	if _, ok := defaultIgnoredCookieKeys[key]; ok {
+		return true
+	}
+	for _, prefix := range defaultIgnoredCookiePrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetValue sets a value in the component
@@ -85,14 +105,17 @@ func (c *Cookie) Rebuild() (*retryablehttp.Request, error) {
 	cloned := c.req.Clone(context.Background())
 
 	cloned.Header.Del("Cookie")
+	var fields []string
 	c.value.parsed.Iterate(func(key string, value any) bool {
-		cookie := &http.Cookie{
-			Name:  key,
-			Value: fmt.Sprint(value), // Assume the value is always a string for cookies
-		}
-		cloned.AddCookie(cookie)
+		fields = append(fields, key+"="+fmt.Sprint(value)) // Assume the value is always a string for cookies
 		return true
 	})
+	// Cookie.String sanitizes bytes that can be intentional fuzzing payloads.
+	// Header validation still applies when the HTTP transport sends the request.
+	if len(fields) > 0 {
+		cloned.Header.Set("Cookie", strings.Join(fields, "; "))
+	}
+	httputil.SetCookieFields(cloned.Request, fields)
 	return cloned, nil
 }
 

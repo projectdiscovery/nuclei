@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -43,27 +44,36 @@ func (a *AWSOptions) Validate() error {
 type AWSSigner struct {
 	creds   *aws.Credentials
 	signer  *v4.Signer
-	options *AWSOptions
+	options AWSOptions
 }
 
 // SignHTTP
 func (a *AWSSigner) SignHTTP(ctx context.Context, request *http.Request) error {
+	opts := a.options
 	if region, ok := ctx.Value(SignerArg("region")).(string); ok && region != "" {
-		a.options.Region = region
+		opts.Region = region
 	}
 	if service, ok := ctx.Value(SignerArg("service")).(string); ok && service != "" {
-		a.options.Service = service
+		opts.Service = service
 	}
-	if err := a.options.Validate(); err != nil {
+	if err := opts.Validate(); err != nil {
 		return err
 	}
-	// contentHash is sha256 hash of response body
+	// contentHash is sha256 hash of request body
 	contentHash := a.getPayloadHash(request)
-	if err := a.signer.SignHTTP(ctx, *a.creds, request, contentHash, a.options.Service, a.options.Region, time.Now()); err != nil {
+	if request.Header == nil {
+		request.Header = make(http.Header)
+	}
+	for k := range request.Header {
+		if strings.EqualFold(k, "x-amz-content-sha256") {
+			delete(request.Header, k)
+		}
+	}
+	// set x-amz-content-sha256 before signing so it is included in SignedHeaders
+	request.Header.Set("x-amz-content-sha256", contentHash)
+	if err := a.signer.SignHTTP(ctx, *a.creds, request, contentHash, opts.Service, opts.Region, time.Now()); err != nil {
 		return errkit.Wrap(err, "failed to sign http request using aws v4 signer")
 	}
-	// add x-amz-content-sha256 header to request
-	request.Header.Set("x-amz-content-sha256", contentHash)
 	return nil
 }
 
@@ -92,7 +102,7 @@ func NewAwsSigner(opts *AWSOptions) (*AWSSigner, error) {
 	}
 	return &AWSSigner{
 		creds:   &awscred,
-		options: opts,
+		options: *opts,
 		signer:  v4.NewSigner(),
 	}, nil
 }
@@ -113,9 +123,13 @@ func NewAwsSignerFromConfig(opts *AWSOptions) (*AWSSigner, error) {
 	if err != nil {
 		return nil, err
 	}
+	var optsCopy AWSOptions
+	if opts != nil {
+		optsCopy = *opts
+	}
 	return &AWSSigner{
 		creds:   &awscred,
-		options: opts,
+		options: optsCopy,
 		signer: v4.NewSigner(func(signer *v4.SignerOptions) {
 			// signer.DisableURIPathEscaping = true
 		}),

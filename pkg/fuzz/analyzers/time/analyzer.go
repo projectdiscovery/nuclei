@@ -1,6 +1,7 @@
 package time
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http/httptrace"
@@ -115,27 +116,15 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 		replaced := strings.ReplaceAll(gr.OriginalPayload, "[SLEEPTIME]", strconv.Itoa(delay))
 		replaced = a.ApplyInitialTransformation(replaced, options.AnalyzerParameters)
 
-		if err := gr.Component.SetValue(gr.Key, replaced); err != nil {
-			return 0, errors.Wrap(err, "could not set value in component")
-		}
-
-		rebuilt, err := gr.Component.Rebuild()
+		rebuilt, err := analyzers.SetValueAndRebuild(gr, replaced)
 		if err != nil {
-			return 0, errors.Wrap(err, "could not rebuild request")
-		}
-
-		// copy headers from the original request since Rebuild() only
-		// carries headers present at parse time, not post-parse injections
-		for k, vs := range gr.Request.Header {
-			if gr.Component.Name() == "header" && k == gr.Key {
-				continue
-			}
-			rebuilt.Header[k] = vs
+			return 0, errors.Wrap(err, "could not rebuild request with value")
 		}
 
 		gologger.Verbose().Msgf("[%s] Sending request with %d delay for: %s", a.Name(), delay, rebuilt.String())
 
-		timeTaken, err := doHTTPRequestWithTimeTracing(rebuilt, options.HttpClient)
+		options.RateLimit()
+		timeTaken, err := doHTTPRequestWithTimeTracing(rebuilt, options.HttpClient, options.ProbeTimeout)
 		if err != nil {
 			return 0, errors.Wrap(err, "could not do request with time tracing")
 		}
@@ -185,7 +174,12 @@ func getBaselineDelay(reqSender timeDelayRequestSender) (float64, error) {
 }
 
 // doHTTPRequestWithTimeTracing does a http request with time tracing
-func doHTTPRequestWithTimeTracing(req *retryablehttp.Request, httpclient *retryablehttp.Client) (float64, error) {
+//
+// A probe is rebuilt from the original request, so its context is not the
+// request's and nothing bounds it unless this does: the client may carry no
+// timeout, and the body drain below waits for a response body that may never
+// end.
+func doHTTPRequestWithTimeTracing(req *retryablehttp.Request, httpclient *retryablehttp.Client, timeout time.Duration) (float64, error) {
 	var serverTime time.Duration
 	var wroteRequest time.Time
 
@@ -197,13 +191,22 @@ func doHTTPRequestWithTimeTracing(req *retryablehttp.Request, httpclient *retrya
 			serverTime = time.Since(wroteRequest)
 		},
 	}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	ctx := req.Context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 	resp, err := httpclient.Do(req)
 	if err != nil {
 		return 0, errors.Wrap(err, "could not do request")
 	}
+	defer func() { _ = resp.Body.Close() }()
 
-	_, err = io.ReadAll(resp.Body)
+	// Drain (bounded) so the connection can be reused; we only care about the
+	// time-to-first-byte captured by the trace, not the body contents.
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, analyzers.MaxResponseBodyBytes))
 	if err != nil {
 		return 0, errors.Wrap(err, "could not read response body")
 	}

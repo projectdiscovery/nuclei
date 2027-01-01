@@ -19,5 +19,5 @@ func (request *Request) TmplClusterKey() uint64 {
 
 // IsClusterable returns true if the request is eligible to be clustered.
 func (request *Request) IsClusterable() bool {
-	return len(request.Resolvers) <= 0 && !request.Trace && request.ID == ""
+	return len(request.Resolvers) <= 0 && len(request.Payloads) == 0 && !request.Trace && request.ID == ""
 }

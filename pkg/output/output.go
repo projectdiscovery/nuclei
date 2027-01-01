@@ -1,6 +1,7 @@
 package output
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	stderrors "errors"
 	"fmt"
@@ -15,27 +16,27 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
 
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/interactsh/pkg/server"
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/internal/colorizer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/honeypotdetector"
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	osutils "github.com/projectdiscovery/utils/os"
 	unitutils "github.com/projectdiscovery/utils/unit"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
@@ -71,6 +72,7 @@ type StandardWriter struct {
 	timestamp             bool
 	noMetadata            bool
 	matcherStatus         bool
+	responseSaveSize      int
 	honeypotDetector      *honeypotdetector.Detector
 	suppressHoneypot      bool
 	honeypotThreshold     int
@@ -86,11 +88,20 @@ type StandardWriter struct {
 	DisableStdout         bool
 	AddNewLinesOutputFile bool // by default this is only done for stdout
 	KeysToRedact          []string
+	// NoRedact skips the default credential keys; KeysToRedact still apply.
+	NoRedact bool
 
-	// redactPatterns caches the compiled credential-redaction regexes so they
+	// redactSet caches the compiled credential-redaction regexes so they
 	// are not recompiled on every Write call.
 	redactPatternsOnce sync.Once
-	redactPatterns     []*regexp.Regexp
+	redactSet          compiledRedaction
+	// userRedactSet holds only KeysToRedact, for javascript sources
+	userRedactOnce sync.Once
+	userRedactSet  compiledRedaction
+
+	// templatePaths remembers where each template lives, so a scan resolves
+	// a template's relative path once instead of once per result.
+	templatePaths templatePathCache
 
 	// JSONLogRequestHook is a hook that can be used to log request/response
 	// when using custom server code with output
@@ -124,6 +135,10 @@ type InternalWrappedEvent struct {
 	// Only applicable if interactsh is used
 	// This is used to avoid duplicate successful interactsh events
 	InteractshMatched atomic.Bool
+	// CatchAll reports whether the response is the page the host serves for
+	// any missing path. It probes the host on first call, so it is only asked
+	// once a template matched. Nil when calibration is off or does not apply.
+	CatchAll func() bool
 }
 
 func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
@@ -132,7 +147,19 @@ func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
 		Results:         nil,
 		OperatorsResult: nil,
 		UsesInteractsh:  iwe.UsesInteractsh,
+		CatchAll:        iwe.CatchAll,
 	}
+}
+
+// IsGlobalMatch reports whether the event comes from a global matcher. The
+// event can be registered with interactsh, which updates InternalEvent under
+// the event lock, so the lookup takes the read lock.
+func (iwe *InternalWrappedEvent) IsGlobalMatch() bool {
+	iwe.RLock()
+	defer iwe.RUnlock()
+
+	isGlobal, _ := iwe.InternalEvent["global-matchers"].(bool)
+	return isGlobal
 }
 
 func (iwe *InternalWrappedEvent) HasOperatorResult() bool {
@@ -175,6 +202,10 @@ type ResultEvent struct {
 	MatcherName string `json:"matcher-name,omitempty"`
 	// ExtractorName is the name of the extractor matched if any.
 	ExtractorName string `json:"extractor-name,omitempty"`
+	// LLM records the model verdict behind this finding, present only when an
+	// llm matcher produced it. An llm verdict is not reproducible the way a
+	// pattern match is, so the finding carries what it takes to audit it.
+	LLM *matchers.LLMAudit `json:"llm,omitempty"`
 	// Type is the type of the result event.
 	Type string `json:"type"`
 	// Host is the host input on which match was found.
@@ -202,7 +233,7 @@ type ResultEvent struct {
 	// Timestamp is the time the result was found at.
 	Timestamp time.Time `json:"timestamp"`
 	// Interaction is the full details of interactsh interaction.
-	Interaction *server.Interaction `json:"interaction,omitempty"`
+	Interaction *interactshTypes.Interaction `json:"interaction,omitempty"`
 	// CURLCommand is an optional curl command to reproduce the request
 	// Only applicable if the report is for HTTP.
 	CURLCommand string `json:"curl-command,omitempty"`
@@ -232,6 +263,31 @@ type ResultEvent struct {
 	FileToIndexPosition map[string]int `json:"-"`
 	TemplateVerifier    string         `json:"-"`
 	Error               string         `json:"error,omitempty"`
+	// TemplateInfo is the info as the template wrote it, kept only when
+	// placeholders changed the text. The changed fields can carry response data,
+	// so they are redacted like the raw request and response. It is bookkeeping,
+	// so no exporter writes it; mongo serializes with bson tags, not json ones.
+	TemplateInfo *model.Info `json:"-" bson:"-"`
+}
+
+// MarshalJSON encodes the event with every map nested in Metadata keyed by
+// strings. Metadata can hold javascript args decoded from template YAML, and a
+// .nan or .inf there decodes to a float the encoder rejects, so those become
+// text instead of failing the whole result.
+//
+// Info.Metadata is left alone here: Info.MarshalJSON runs the same conversion,
+// and going through it keeps the key-collision check instead of collapsing 1
+// and 1.0 before it is reached.
+func (r ResultEvent) MarshalJSON() ([]byte, error) {
+	// resultEvent has the fields of ResultEvent but not this method, so marshaling it does not recurse.
+	type resultEvent ResultEvent
+	encoded := resultEvent(r)
+	metadata, err := types.ToJSONMap(r.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	encoded.Metadata = metadata
+	return json.Marshal(encoded)
 }
 
 type IssueTrackerMetadata struct {
@@ -283,6 +339,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		jsonReqResp:       !options.OmitRawRequests,
 		noMetadata:        options.NoMeta,
 		matcherStatus:     options.MatcherStatus,
+		responseSaveSize:  options.ResponseSaveSize,
 		timestamp:         options.Timestamp,
 		suppressHoneypot:  options.SuppressHoneypotResults,
 		honeypotThreshold: options.HoneypotThreshold,
@@ -296,6 +353,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		storeResponseDir:  options.StoreResponseDir,
 		omitTemplate:      options.OmitTemplate,
 		KeysToRedact:      options.Redact,
+		NoRedact:          options.NoRedact,
 	}
 
 	if v := os.Getenv("DISABLE_STDOUT"); v == "true" || v == "1" {
@@ -348,17 +406,30 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	// Enrich the result event with extra metadata on the template-path and url.
 	if event.TemplatePath != "" {
-		event.Template, event.TemplateURL = utils.TemplatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), event.TemplateVerifier)
+		event.Template, event.TemplateURL = w.templatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), types.ToString(event.TemplateVerifier))
 	}
 
 	// redact the default credential-bearing keys in addition to any
 	// user-supplied -redact keys. patterns are compiled once and cached to
 	// avoid recompiling regexes on every event in the write hot path.
 	patterns := w.redactionPatterns()
-	event.Request = redactWithPatterns(event.Request, patterns)
-	event.Response = redactWithPatterns(event.Response, patterns)
-	event.CURLCommand = redactWithPatterns(event.CURLCommand, patterns)
-	event.Matched = redactWithPatterns(event.Matched, patterns)
+	// a javascript result's request is the template's own script, not
+	// traffic: the default keys only corrupt the shown code (e.g. a variable
+	// named cookie), so only keys the user asked to redact apply to it
+	if event.Type != "javascript" {
+		event.Request = redactWithSet(event.Request, patterns)
+	} else {
+		event.Request = redactWithSet(event.Request, w.userRedactionPatterns())
+	}
+	event.Response = redactWithSet(event.Response, patterns)
+	event.CURLCommand = redactWithSet(event.CURLCommand, patterns)
+	event.Matched = redactWithSet(event.Matched, patterns)
+	for _, field := range event.Info.FilledFields(event.TemplateInfo) {
+		*field.Value = redactWithSet(*field.Value, patterns)
+	}
+	if w.responseSaveSize > 0 && len(event.Response) > w.responseSaveSize && event.Type == "http" {
+		event.Response = TruncateResponse(event.Response, w.responseSaveSize)
+	}
 
 	event.Timestamp = time.Now()
 
@@ -399,8 +470,8 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	return nil
 }
 
-// defaultRedactKeys are header and parameter names that are always redacted
-// from output regardless of the -redact flag.
+// defaultRedactKeys are header and parameter names that are redacted from
+// output regardless of the -redact flag, unless -no-redact is set.
 var defaultRedactKeys = []string{
 	"Authorization",
 	"Proxy-Authorization",
@@ -409,38 +480,158 @@ var defaultRedactKeys = []string{
 	"X-Api-Key",
 }
 
-// defaultRedactPatterns are the precompiled regexes for defaultRedactKeys.
-var defaultRedactPatterns = compileRedactPatterns(defaultRedactKeys)
+// cookieHeaderValue is the value of one Cookie or Set-Cookie header, stopping
+// at a quote so a curl -H 'Cookie: ...' does not swallow the rest of the line.
+var cookieHeaderValue = regexp.MustCompile(`(?i)((?:Cookie|Set-Cookie)\s*:\s*)([^"'\r\n]*)`)
+
+// compiledRedaction holds the three shapes a key can take. A header value is
+// masked to the end of the line. Inside a cookie header, key=value stops at
+// the next cookie delimiter so neighbouring cookies stay. A query value keeps
+// an embedded ';' and runs to '&', a quote, or whitespace.
+type compiledRedaction struct {
+	headers []*regexp.Regexp
+	cookies []*regexp.Regexp
+	queries []*regexp.Regexp
+	// keysLower is the lowercase form of each key, parallel to the three
+	// pattern slices, for the literal-presence fast path in redactWithSet.
+	keysLower []string
+	// keysBytes is keysLower as bytes, so the fast path can search a
+	// lowercased buffer without converting a string per key per result.
+	keysBytes [][]byte
+}
+
+func (c compiledRedaction) empty() bool {
+	return len(c.headers) == 0 && len(c.cookies) == 0 && len(c.queries) == 0
+}
 
 // compileRedactPatterns builds the credential-redaction regexes for the given keys.
-func compileRedactPatterns(keys []string) []*regexp.Regexp {
-	patterns := make([]*regexp.Regexp, 0, len(keys))
+func compileRedactPatterns(keys []string) compiledRedaction {
+	var set compiledRedaction
 	for _, key := range keys {
-		patterns = append(patterns, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*[:=]\s*["']?)[^"'\r\n&]+(["'\r\n]?)`, regexp.QuoteMeta(key))))
+		quoted := regexp.QuoteMeta(key)
+		set.headers = append(set.headers, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*:\s*["']?)([^"'&\r\n]+)(["'\r\n]|$)`, quoted)))
+		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
+		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
+		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keysBytes = append(set.keysBytes, []byte(strings.ToLower(key)))
 	}
-	return patterns
+	return set
 }
 
-// redactionPatterns returns the cached set of redaction patterns for this
-// writer (default keys plus any user-supplied -redact keys), compiling them on
-// first use.
-func (w *StandardWriter) redactionPatterns() []*regexp.Regexp {
+// redactionPatterns returns the cached redaction set for this writer (default
+// keys unless -no-redact is set, plus any user-supplied -redact keys).
+func (w *StandardWriter) redactionPatterns() compiledRedaction {
 	w.redactPatternsOnce.Do(func() {
-		if len(w.KeysToRedact) == 0 {
-			w.redactPatterns = defaultRedactPatterns
-			return
+		keys := make([]string, 0, len(defaultRedactKeys)+len(w.KeysToRedact))
+		if !w.NoRedact {
+			keys = append(keys, defaultRedactKeys...)
 		}
-		patterns := make([]*regexp.Regexp, 0, len(defaultRedactPatterns)+len(w.KeysToRedact))
-		patterns = append(patterns, defaultRedactPatterns...)
-		patterns = append(patterns, compileRedactPatterns(w.KeysToRedact)...)
-		w.redactPatterns = patterns
+		keys = append(keys, w.KeysToRedact...)
+		w.redactSet = compileRedactPatterns(keys)
 	})
-	return w.redactPatterns
+	return w.redactSet
 }
 
-func redactWithPatterns(data string, patterns []*regexp.Regexp) string {
+// userRedactionPatterns returns the compiled KeysToRedact alone.
+func (w *StandardWriter) userRedactionPatterns() compiledRedaction {
+	w.userRedactOnce.Do(func() {
+		w.userRedactSet = compileRedactPatterns(w.KeysToRedact)
+	})
+	return w.userRedactSet
+}
+
+func redactKeys(data string, keys []string) string {
+	return redactWithSet(data, compileRedactPatterns(keys))
+}
+
+func redactWithSet(data string, set compiledRedaction) string {
+	if data == "" || set.empty() {
+		return data
+	}
+	// Fast path: every redaction match begins with the key's literal text, so
+	// a key whose lowercase form is absent from the lowercased data can never
+	// match, and its regexes do not have to scan at all. One lowercase pass
+	// plus a strings.Contains per key runs at memcpy speed, while each
+	// case-insensitive regex pass costs ~3ms per 60KB of response, so a
+	// response without credential-shaped text — nearly all of them — skips
+	// essentially all redaction work. Lowercasing is not full case folding:
+	// some non-ASCII letters share a fold class without sharing a lowercase
+	// form (final sigma ς vs σ, long s ſ vs 's', and others), so keys with
+	// non-ASCII characters always run their regexes. Among ASCII letters only
+	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
+	// present whenever ſ appears in the data.
+
+	// The presence flags live on the stack for the handful of default keys a
+	// writer normally carries, so a result that needs no redaction allocates
+	// nothing at all to find that out. A writer with more -redact keys than
+	// that allocates them instead; the stack array is only sliced when the
+	// count fits inside it.
+	var stackFlags [32]bool
+	var present []bool
+	if len(set.keysLower) <= len(stackFlags) {
+		present = stackFlags[:len(set.keysLower)]
+	} else {
+		present = make([]bool, len(set.keysLower))
+	}
+	if !set.markPresent(data, present) {
+		return data
+	}
+	data = applyRedact(data, filterPresent(set.headers, present))
+	if cookiePatterns := filterPresent(set.cookies, present); len(cookiePatterns) > 0 {
+		data = cookieHeaderValue.ReplaceAllStringFunc(data, func(match string) string {
+			parts := cookieHeaderValue.FindStringSubmatch(match)
+			if len(parts) != 3 {
+				return match
+			}
+			return parts[1] + applyRedact(parts[2], cookiePatterns)
+		})
+	}
+	return redactOutsideCookieValues(data, filterPresent(set.queries, present))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// filterPresent drops the patterns whose keys the fast path proved absent.
+func filterPresent(patterns []*regexp.Regexp, present []bool) []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for i, pattern := range patterns {
+		if present[i] {
+			out = append(out, pattern)
+		}
+	}
+	return out
+}
+
+func redactOutsideCookieValues(data string, patterns []*regexp.Regexp) string {
+	if len(patterns) == 0 {
+		return data
+	}
+	locs := cookieHeaderValue.FindAllStringSubmatchIndex(data, -1)
+	if len(locs) == 0 {
+		return applyRedact(data, patterns)
+	}
+	var b strings.Builder
+	prev := 0
+	for _, loc := range locs {
+		valueStart, valueEnd := loc[4], loc[5]
+		b.WriteString(applyRedact(data[prev:valueStart], patterns))
+		b.WriteString(data[valueStart:valueEnd])
+		prev = valueEnd
+	}
+	b.WriteString(applyRedact(data[prev:], patterns))
+	return b.String()
+}
+
+func applyRedact(data string, patterns []*regexp.Regexp) string {
 	for _, pattern := range patterns {
-		data = pattern.ReplaceAllString(data, `$1***$2`)
+		data = pattern.ReplaceAllString(data, `$1***$3`)
 	}
 	return data
 }
@@ -505,7 +696,12 @@ func getJSONLogRequestFromError(templatePath, input, requestType string, request
 				port = "443"
 			}
 		}
-		request.Address += ":" + port
+		if port != "" {
+			if strings.Contains(request.Address, ":") {
+				request.Address = "[" + request.Address + "]"
+			}
+			request.Address += ":" + port
+		}
 	}
 	errX := errkit.FromError(requestErr)
 	if errX == nil {
@@ -572,12 +768,18 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// if no results were found, manually create a failure event
 	event := wrappedEvent.InternalEvent
 
-	templatePath, templateURL := utils.TemplatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
+	templatePath, templateURL := w.templatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
 	var templateInfo model.Info
 	if event["template-info"] != nil {
 		templateInfo = event["template-info"].(model.Info)
 	}
 	fields := protocolUtils.GetJsonFieldsFromURL(types.ToString(event["host"]))
+	// -rss limits the saved response of an http failure, as truncateResponse
+	// does for an http match
+	response := types.ToString(event["response"])
+	if w.responseSaveSize > 0 && len(response) > w.responseSaveSize && types.ToString(event["type"]) == "http" {
+		response = TruncateResponse(response, w.responseSaveSize)
+	}
 	if types.ToString(event["ip"]) != "" {
 		fields.Ip = types.ToString(event["ip"])
 	}
@@ -586,22 +788,23 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	}
 
 	data := &ResultEvent{
-		Template:      templatePath,
-		TemplateURL:   templateURL,
-		TemplateID:    types.ToString(event["template-id"]),
-		TemplatePath:  types.ToString(event["template-path"]),
-		Info:          templateInfo,
-		Type:          types.ToString(event["type"]),
-		Host:          fields.Host,
-		Path:          fields.Path,
-		Port:          fields.Port,
-		Scheme:        fields.Scheme,
-		URL:           fields.URL,
-		IP:            fields.Ip,
-		Request:       types.ToString(event["request"]),
-		Response:      types.ToString(event["response"]),
-		MatcherStatus: false,
-		Timestamp:     time.Now(),
+		Template:         templatePath,
+		TemplateURL:      templateURL,
+		TemplateID:       types.ToString(event["template-id"]),
+		TemplatePath:     types.ToString(event["template-path"]),
+		TemplateVerifier: types.ToString(event["template-verifier"]),
+		Info:             templateInfo,
+		Type:             types.ToString(event["type"]),
+		Host:             fields.Host,
+		Path:             fields.Path,
+		Port:             fields.Port,
+		Scheme:           fields.Scheme,
+		URL:              fields.URL,
+		IP:               fields.Ip,
+		Request:          types.ToString(event["request"]),
+		Response:         response,
+		MatcherStatus:    false,
+		Timestamp:        time.Now(),
 		//FIXME: this is workaround to encode the template when no results were found
 		TemplateEncoded: w.encodeTemplate(types.ToString(event["template-path"])),
 		Error:           types.ToString(event["error"]),
@@ -619,28 +822,95 @@ func (w *StandardWriter) encodeTemplate(templatePath string) string {
 	return ""
 }
 
-func sanitizeFileName(fileName string) string {
-	fileName = strings.ReplaceAll(fileName, "http:", "")
-	fileName = strings.ReplaceAll(fileName, "https:", "")
-	fileName = strings.ReplaceAll(fileName, "/", "_")
-	fileName = strings.ReplaceAll(fileName, "\\", "_")
-	fileName = strings.ReplaceAll(fileName, "-", "_")
-	fileName = strings.ReplaceAll(fileName, ".", "_")
-	if osutils.IsWindows() {
-		fileName = strings.ReplaceAll(fileName, ":", "_")
+// TruncateResponse slices response to limit, or returns it whole when limit is
+// not positive. If limit lands inside a multi-byte UTF-8 code point in a valid
+// text response, it backs up so JSON serialization does not replace incomplete
+// bytes with U+FFFD. For binary responses, it retains the byte limit.
+func TruncateResponse(response string, limit int) string {
+	if limit <= 0 || len(response) <= limit {
+		return response
 	}
-	fileName = strings.TrimPrefix(fileName, "__")
-	return fileName
+	if !utf8.RuneStart(response[limit]) {
+		for start := limit - 1; start >= 0 && start >= limit-3; start-- {
+			if utf8.RuneStart(response[start]) {
+				// an invalid byte has size 1, so it never reaches past limit
+				if _, size := utf8.DecodeRuneInString(response[start:]); start+size > limit {
+					return response[:start]
+				}
+				break
+			}
+		}
+	}
+	return response[:limit]
+}
+
+// maxStoredNameBytes bounds the readable part of a stored response file name.
+// The name sits under a protocol subfolder inside the store directory, so it
+// stays well inside the 255-byte limit of one path element.
+const maxStoredNameBytes = 120
+
+// unsafeFileNameChars cannot appear in a file name on every platform the CLI
+// ships for. They are replaced on all of them, so a scan writes the same layout
+// wherever it ran.
+const unsafeFileNameChars = `/\:*?"<>|`
+
+// sanitizeFileName turns a host and a template id into one path element.
+//
+// A dot and a dash are kept: foo-bar.example.com and foo.bar.example.com are
+// two hosts, and folding both to foo_bar_example_com put the responses of one
+// into the file of the other. A character a file name cannot hold becomes an
+// underscore, and a name that is too long is cut on a character boundary and
+// marked with a digest of the whole input, so two long names that share a
+// prefix stay apart.
+func sanitizeFileName(fileName string) string {
+	original := fileName
+	fileName = strings.TrimPrefix(fileName, "https://")
+	fileName = strings.TrimPrefix(fileName, "http://")
+
+	var builder strings.Builder
+	builder.Grow(len(fileName))
+	replaced := false
+	for _, char := range fileName {
+		if char < 0x20 || char == 0x7f || strings.ContainsRune(unsafeFileNameChars, char) {
+			builder.WriteRune('_')
+			replaced = true
+			continue
+		}
+		builder.WriteRune(char)
+	}
+
+	name := strings.Trim(builder.String(), ". ")
+	if name == "" {
+		return "host_" + shortDigest(original)
+	}
+	// A name that had characters replaced carries a digest of the name it came
+	// from: example.com:8080 and example.com_8080 are two hosts, and replacing
+	// the colon with an underscore would otherwise write the responses of both
+	// into one file. A name that needed no replacement keeps its plain,
+	// readable form.
+	if len(name) > maxStoredNameBytes {
+		cut := maxStoredNameBytes
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		return name[:cut] + "_" + shortDigest(original)
+	}
+	if replaced {
+		return name + "_" + shortDigest(original)
+	}
+	return name
+}
+
+// shortDigest returns eight hexadecimal characters of the sha256 of value.
+func shortDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum[:4])
 }
 func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string, data string) {
 	if w.storeResponse {
-		if len(host) > 60 {
-			host = host[:57] + "..."
-		}
-		if len(templateID) > 100 {
-			templateID = templateID[:97] + "..."
-		}
-
+		// the name is bounded and marked by sanitizeFileName: cutting the
+		// host and the id here split multi-byte characters and could not
+		// keep two long names apart
 		filename := sanitizeFileName(fmt.Sprintf("%s_%s", host, templateID))
 		subFolder := filepath.Join(w.storeResponseDir, sanitizeFileName(eventType))
 		if !fileutil.FolderExists(subFolder) {

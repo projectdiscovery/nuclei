@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"net/http/cookiejar"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/gologger"
@@ -27,33 +28,102 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 
 	// we can know the nesting level only at runtime, so the best we can do here is increase template threads by one unit in case it's equal to 1 to allow
 	// at least one subtemplate to go through, which it's idempotent to one in-flight template as the parent one is in an idle state
-	templateThreads := w.Options.Options.TemplateThreads
+	templateThreads := max(w.Options.Options.TemplateThreads, 1)
 	if templateThreads == 1 {
 		templateThreads++
 	}
-	swg, _ := syncutil.New(syncutil.WithSize(templateThreads))
 
+	swg := newPool(templateThreads)
+
+	// Root steps run one after another, and each waits for its own branch
+	// before it returns, so the tree is finished when the loop is.
 	for _, template := range w.Workflows {
+		if template == nil {
+			continue
+		}
+		// A cancelled scan starts no further step. Each one would set up its own
+		// context and report a step warning for work the operator stopped.
+		if ctx.Context().Err() != nil {
+			break
+		}
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
-		if err := e.runWorkflowStep(template, newCtx, results, swg, w); err != nil {
+		extracted := newStepExtracts()
+		// Root steps do not own a waitgroup slot.
+		err := e.runWorkflowStep(template, newCtx, results, swg, nil, extracted)
+		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
 		}
+		promoteStepExtracts(ctx.Input, extracted)
 	}
-
-	swg.Wait()
 
 	return results.Load()
 }
 
+// promoteStepExtracts carries what a step extracted into the workflow store: a
+// later step references those names, and the workflow shares one execution
+// environment. Only what the step extracted is carried, not every key its input
+// holds: a protocol also writes things like the resolved base URL into that
+// input, and those belong to the step that sent the request, not to the store
+// every later step reads.
+func promoteStepExtracts(shared *contextargs.Context, extracted *stepExtracts) {
+	written := extracted.snapshot()
+	var staleAliases []string
+	for key, value := range written {
+		staleAliases = append(staleAliases, staleExtractAliases(shared, key, value)...)
+	}
+	shared.ReplaceValues(written, staleAliases)
+}
+
+// slotRelease returns a func that gives back one swg slot. It is safe to call
+// from several goroutines and several times; only the first call releases.
+func slotRelease(swg *syncutil.AdaptiveWaitGroup) func() {
+	var once sync.Once
+	return func() {
+		once.Do(swg.Done)
+	}
+}
+
 // runWorkflowStep runs a workflow step for the workflow. It executes the workflow
 // in a recursive manner running all subtemplates and matchers.
-func (e *Engine) runWorkflowStep(template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool, swg *syncutil.AdaptiveWaitGroup, w *workflows.Workflow) error {
+//
+// releaseSlot, when non-nil, releases the AdaptiveWaitGroup slot held by the
+// goroutine that is running this step. It must be called before this step
+// blocks on swg.AddWithContext for child steps; otherwise every in-flight
+// parent can hold a slot while waiting for another, which deadlocks when the
+// number of matching nested steps reaches TemplateThreads (see #8074).
+//
+// extracted records the values this step wrote into its own input, which is what
+// the workflow store receives when the step returns.
+//
+//nolint:cyclop,funlen,gocognit // a step's executers, matchers and child steps share its match result and slot
+func (e *Engine) runWorkflowStep(
+	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
+	swg *syncutil.AdaptiveWaitGroup, releaseSlot func(),
+	extracted *stepExtracts,
+) error {
+	if template == nil {
+		return nil
+	}
+	// A step's branch finishes before the next step starts, so the next step
+	// sees the cookies and host errors the branch left behind. Subtemplates in
+	// one branch still run in parallel with each other.
+	var children sync.WaitGroup
+	defer children.Wait()
+
 	var firstMatched bool
+	// parentMatched records that the step's own template matched, which is what
+	// runs the step's own subtemplates; firstMatched stays what the workflow
+	// reports as its result.
+	var parentMatched bool
 	var err error
 	var mainErr error
+	matcherMode := template.ConfiguredMatchers || len(template.Matchers) > 0
 
-	if len(template.Matchers) == 0 {
+	if !matcherMode {
 		for _, executer := range template.Executers {
+			if executer == nil || executer.Executer == nil {
+				continue
+			}
 			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
 
@@ -68,35 +138,30 @@ func (e *Engine) runWorkflowStep(template *workflows.WorkflowTemplate, ctx *scan
 					}
 
 					if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
-						for k, v := range result.OperatorsResult.Extracts {
-							// normalize items:
-							switch len(v) {
-							case 0, 1:
-								// - key:[item] => key: item
-								ctx.Input.Set(k, v[0])
-							default:
-								// - key:[item_0, ..., item_n] => key0:item_0, keyn:item_n
-								for vIdx, vVal := range v {
-									normalizedKIdx := fmt.Sprintf("%s%d", k, vIdx)
-									ctx.Input.Set(normalizedKIdx, vVal)
-								}
-								// also add the original name with full slice
-								ctx.Input.Set(k, v)
-							}
-						}
+						extracted.record(setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts))
 					}
 				}
 				_, err = executer.Executer.ExecuteWithResults(ctx)
 			} else {
+				// The extracts of a step belong to the workflow, not only to the
+				// step's subtemplates: a later step referencing one of them reads
+				// it from the step input.
+				ctx.OnResult = func(result *output.InternalWrappedEvent) {
+					if result == nil || result.OperatorsResult == nil || result.OperatorsResult.Extracts == nil {
+						return
+					}
+					extracted.record(setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts))
+				}
+
 				var matched bool
 				matched, err = executer.Executer.Execute(ctx)
 				if matched {
 					firstMatched = true
 				}
 			}
-			if w.Options.HostErrorsCache != nil {
-				w.Options.HostErrorsCache.MarkFailedOrRemove(w.Options.ProtocolType.String(), ctx.Input, err)
-			}
+			// Each request records its own result in the host errors cache. A
+			// step can return nil when all its requests failed, and recording
+			// that nil would clear the host after every step (#8177).
 			if err != nil {
 				if len(template.Executers) == 1 {
 					mainErr = err
@@ -107,11 +172,14 @@ func (e *Engine) runWorkflowStep(template *workflows.WorkflowTemplate, ctx *scan
 			}
 		}
 	}
-	if len(template.Subtemplates) == 0 {
+	if !matcherMode && len(template.Subtemplates) == 0 {
 		results.CompareAndSwap(false, firstMatched)
 	}
-	if len(template.Matchers) > 0 {
+	if matcherMode && len(template.Matchers) > 0 {
 		for _, executer := range template.Executers {
+			if executer == nil || executer.Executer == nil {
+				continue
+			}
 			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
 
@@ -119,31 +187,57 @@ func (e *Engine) runWorkflowStep(template *workflows.WorkflowTemplate, ctx *scan
 				if event.OperatorsResult == nil {
 					return
 				}
+				if len(event.Results) > 0 {
+					parentMatched = true
+				}
 
 				if event.OperatorsResult.Extracts != nil {
-					for k, v := range event.OperatorsResult.Extracts {
-						ctx.Input.Set(k, v)
-					}
+					extracted.record(setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts))
 				}
 
 				for _, matcher := range template.Matchers {
-					if !matcher.Match(event.OperatorsResult) {
+					if matcher == nil || !matcher.Match(event.OperatorsResult) {
 						continue
 					}
 
+					// Free this step's slot before blocking on child acquires.
+					if releaseSlot != nil {
+						releaseSlot()
+					}
 					for _, subtemplate := range matcher.Subtemplates {
-						swg.Add()
+						if subtemplate == nil {
+							continue
+						}
+						if err := swg.AddWithContext(ctx.Context()); err != nil {
+							return
+						}
+						// The input is cloned here, on the goroutine that reports this
+						// match, and not inside the child: a step reports one result
+						// per response, so the next response would overwrite the
+						// extracts of this one before the child read them, and the
+						// subtemplate would see the values of whichever response
+						// came last.
+						subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+						// Protocols read these values from the template context, which
+						// is keyed by template and target: without a scan of its own,
+						// every child of this matcher would share one context and read
+						// the value of whichever match merged into it last.
+						subCtx.Input.MetaInput.SeparateScan()
 
-						go func(subtemplate *workflows.WorkflowTemplate) {
-							defer swg.Done()
+						children.Go(func() {
+							release := slotRelease(swg)
+							defer release()
 
-							// create a new context with the same input but with unset callbacks
-							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
-							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
-							if err := e.runWorkflowStep(subtemplate, subCtx, results, swg, w); err != nil {
-								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, err)
+							// A subtemplate's extracts stay in its own input: the
+							// workflow store receives the extracts of the step the
+							// workflow declares, and a child that recorded into this
+							// step's tracker would leak them to the next step, with
+							// the value depending on whether the child finished first.
+							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
+							if stepErr != nil {
+								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 							}
-						}(subtemplate)
+						})
 					}
 				}
 			}
@@ -157,20 +251,37 @@ func (e *Engine) runWorkflowStep(template *workflows.WorkflowTemplate, ctx *scan
 				continue
 			}
 		}
-		return mainErr
 	}
-	if len(template.Subtemplates) > 0 && firstMatched {
+	// A step's own subtemplates run when its template matched. Workflow
+	// matchers only add their own subtemplates; they don't gate these.
+	if len(template.Subtemplates) > 0 && (firstMatched || parentMatched) {
+		// Free this step's slot before blocking on child acquires so nested
+		// matching steps cannot exhaust TemplateThreads and deadlock (#8074).
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		for _, subtemplate := range template.Subtemplates {
-			swg.Add()
+			if subtemplate == nil {
+				continue
+			}
+			if err := swg.AddWithContext(ctx.Context()); err != nil {
+				return err
+			}
+			children.Go(func() {
+				release := slotRelease(swg)
+				defer release()
 
-			go func(template *workflows.WorkflowTemplate) {
-				// create a new context with the same input but with unset callbacks
+				// Clone the input: sibling subtemplates run in parallel and
+				// write their extracts into it.
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
-				if err := e.runWorkflowStep(template, subCtx, results, swg, w); err != nil {
-					gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
+				subCtx.Input.MetaInput.SeparateScan()
+
+				// The child keeps its extracts in its cloned input, as above.
+				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release, nil)
+				if stepErr != nil {
+					gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 				}
-				swg.Done()
-			}(subtemplate)
+			})
 		}
 	}
 	return mainErr
@@ -187,4 +298,154 @@ func (e *Engine) syncWorkflowInputToTemplateCtx(executer *workflows.ProtocolExec
 	}
 
 	executer.Options.GetTemplateCtx(input.MetaInput).Merge(workflowValues)
+}
+
+// setWorkflowExtracts propagates the extracts of a workflow step to the step
+// input so the subtemplates started by that step resolve them the same way
+// whether the step matched through an operator or through a workflow matcher:
+//
+//   - key: [item] => key: item
+//   - key: [item_0, ..., item_n] => key0: item_0, ..., keyn: item_n, and the
+//     original name keeps the full slice for further indexing.
+//
+// Extracts without values are skipped: a scalar cannot be rendered from them
+// and there is nothing to index.
+// It returns the values it wrote, which the step hands to the workflow store.
+func setWorkflowExtracts(input *contextargs.Context, extracts map[string][]string) map[string]interface{} {
+	if input == nil {
+		return nil
+	}
+	written := make(map[string]interface{}, len(extracts))
+	for k, v := range extracts {
+		switch len(v) {
+		case 0:
+			continue
+		case 1:
+			input.Set(k, v[0])
+			written[k] = v[0]
+		default:
+			for vIdx, vVal := range v {
+				alias := fmt.Sprintf("%s%d", k, vIdx)
+				input.Set(alias, vVal)
+				written[alias] = vVal
+			}
+			input.Set(k, v)
+			written[k] = v
+		}
+	}
+	return written
+}
+
+// stepExtracts records what a step wrote into its own input. The workflow store
+// receives these values and nothing else from that input.
+type stepExtracts struct {
+	mu     sync.Mutex
+	values map[string]interface{}
+	// aliasOwner names the extract that wrote each numeric alias, so a value
+	// that replaces another one prunes only the aliases it left behind and not
+	// an extract of that name written after it.
+	aliasOwner map[string]string
+}
+
+func newStepExtracts() *stepExtracts {
+	return &stepExtracts{values: make(map[string]interface{}), aliasOwner: make(map[string]string)}
+}
+
+func (s *stepExtracts) record(written map[string]interface{}) {
+	if s == nil || len(written) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// the aliases this call writes and the extract each one belongs to
+	aliases := make(map[string]string, len(written))
+	for key, value := range written {
+		values, ok := value.([]string)
+		if !ok {
+			continue
+		}
+		for index := range values {
+			aliases[fmt.Sprintf("%s%d", key, index)] = key
+		}
+	}
+	for key, value := range written {
+		s.pruneAliases(key, value)
+	}
+	for key, value := range written {
+		s.values[key] = value
+		s.aliasOwner[key] = key
+		if owner, ok := aliases[key]; ok {
+			s.aliasOwner[key] = owner
+		}
+	}
+}
+
+// pruneAliases drops the numeric aliases an earlier record of key left in the
+// tracker and this value does not cover. A step can record the same extract
+// twice (two executers, two requests): the second write of paths: [gamma] must
+// not leave paths1 from the earlier paths: [alpha, beta] behind, or promotion
+// publishes a value the workflow no longer holds. An alias another extract has
+// written since then belongs to that extract and stays.
+func (s *stepExtracts) pruneAliases(key string, value interface{}) {
+	previous, ok := s.values[key]
+	if !ok {
+		return
+	}
+	previousValues, ok := previous.([]string)
+	if !ok {
+		return
+	}
+	written := 0
+	if values, ok := value.([]string); ok {
+		written = len(values)
+	}
+	for index := written; index < len(previousValues); index++ {
+		alias := fmt.Sprintf("%s%d", key, index)
+		if owner, taken := s.aliasOwner[alias]; taken && owner != key {
+			continue
+		}
+		delete(s.values, alias)
+		delete(s.aliasOwner, alias)
+	}
+}
+
+func (s *stepExtracts) snapshot() map[string]interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]interface{}, len(s.values))
+	for key, value := range s.values {
+		out[key] = value
+	}
+	return out
+}
+
+// staleExtractAliases returns the numeric aliases an earlier write of key left
+// behind and this one no longer covers: a key: [a, b] extract also writes key0
+// and key1, so a later step writing key: [c] must not leave key1 behind for a
+// step that references it. Only the aliases the value being replaced accounts
+// for are returned, so a workflow variable that merely looks like an alias of
+// another name is left alone.
+func staleExtractAliases(shared *contextargs.Context, key string, value interface{}) []string {
+	previous, ok := shared.Get(key)
+	if !ok {
+		return nil
+	}
+	previousValues, ok := previous.([]string)
+	if !ok {
+		return nil
+	}
+
+	written := 0
+	if values, ok := value.([]string); ok {
+		written = len(values)
+	}
+	if written >= len(previousValues) {
+		return nil
+	}
+
+	stale := make([]string, 0, len(previousValues)-written)
+	for index := written; index < len(previousValues); index++ {
+		stale = append(stale, fmt.Sprintf("%s%d", key, index))
+	}
+	return stale
 }

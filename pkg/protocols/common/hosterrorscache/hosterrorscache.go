@@ -13,9 +13,11 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
+	"golang.org/x/net/idna"
 )
 
 // CacheInterface defines the signature of the hosterrorscache so that
@@ -40,10 +42,13 @@ var (
 // It uses an LRU cache internally for skipping unresponsive hosts
 // that remain so for a duration.
 type Cache struct {
-	MaxHostError  int
-	verbose       bool
-	failedTargets gcache.Cache[string, *cacheItem]
-	TrackError    []string
+	MaxHostError    int
+	verbose         bool
+	maxHostsCount   int
+	failedTargets   gcache.Cache[string, *cacheItem]
+	failedTargetsMu sync.RWMutex
+	TrackError      []string
+	closed          atomic.Bool
 }
 
 type cacheItem struct {
@@ -58,13 +63,27 @@ const DefaultMaxHostsCount = 10000
 
 // New returns a new host max errors cache
 func New(maxHostError, maxHostsCount int, trackError []string) *Cache {
-	gc := gcache.New[string, *cacheItem](maxHostsCount).ARC().Build()
-
 	return &Cache{
-		failedTargets: gc,
 		MaxHostError:  maxHostError,
+		maxHostsCount: maxHostsCount,
 		TrackError:    trackError,
 	}
+}
+
+func (c *Cache) getFailedTargets(create bool) gcache.Cache[string, *cacheItem] {
+	c.failedTargetsMu.RLock()
+	cache := c.failedTargets
+	c.failedTargetsMu.RUnlock()
+	if cache != nil || !create || c.closed.Load() {
+		return cache
+	}
+
+	c.failedTargetsMu.Lock()
+	defer c.failedTargetsMu.Unlock()
+	if c.failedTargets == nil && !c.closed.Load() {
+		c.failedTargets = gcache.New[string, *cacheItem](c.maxHostsCount).ARC().Build()
+	}
+	return c.failedTargets
 }
 
 // SetVerbose sets the cache to log at verbose level
@@ -74,50 +93,40 @@ func (c *Cache) SetVerbose(verbose bool) {
 
 // Close closes the host errors cache
 func (c *Cache) Close() {
-	if config.DefaultConfig.IsDebugArgEnabled(config.DebugArgHostErrorStats) {
-		items := c.failedTargets.GetALL(false)
+	if !c.closed.CompareAndSwap(false, true) {
+		return
+	}
+	c.failedTargetsMu.Lock()
+	cache := c.failedTargets
+	c.failedTargets = nil
+	c.failedTargetsMu.Unlock()
+	if cache != nil && config.DefaultConfig.IsDebugArgEnabled(config.DebugArgHostErrorStats) {
+		items := cache.GetALL(false)
 		for k, val := range items {
 			gologger.Info().Label("MaxHostErrorStats").Msgf("Host: %s, Errors: %d", k, val.errors.Load())
 		}
 	}
-	c.failedTargets.Purge()
+	// The cache owns no background resource. Purge rebuilds an empty ARC with
+	// the original capacity, which allocates several megabytes immediately
+	// before callers discard a closed cache. Releasing the reference lets the
+	// garbage collector reclaim both entries and storage without replacement.
 }
 
 // NormalizeCacheValue processes the input value and returns a normalized cache
-// value.
+// value. It is the bucket one host's errors are counted in, and a full bucket
+// drops that host for the rest of the scan, so it keeps the trailing dot the
+// shared per-host normalizer folds away: a fully qualified name is resolved
+// without the search domains, so with system-resolvers and a search domain the
+// two spellings can be different endpoints. A throttle can share a bucket with
+// the other spelling, a permanent skip cannot.
 func (c *Cache) NormalizeCacheValue(value string) string {
-	var normalizedValue = value
-
-	u, err := url.ParseRequestURI(value)
-	if err != nil || u.Host == "" {
-		if strings.Contains(value, ":") {
-			return normalizedValue
-		}
-		u, err2 := url.ParseRequestURI("https://" + value)
-		if err2 != nil {
-			return normalizedValue
-		}
-
-		normalizedValue = u.Host
-	} else {
-		port := u.Port()
-		if port == "" {
-			switch u.Scheme {
-			case "https":
-				normalizedValue = net.JoinHostPort(u.Host, "443")
-			case "http":
-				normalizedValue = net.JoinHostPort(u.Host, "80")
-			}
-		} else {
-			normalizedValue = u.Host
-		}
-	}
-
-	return normalizedValue
+	return hostratelimit.NormalizeHostPortExact(value)
 }
 
-// ErrUnresponsiveHost is returned when a host is unresponsive
-// var ErrUnresponsiveHost = errors.New("skipping as host is unresponsive")
+// ErrUnresponsiveHost reports that a request was not sent because the
+// address it goes to was found unresponsive. Its message is the error the
+// engine writes for a target it skips for the same reason.
+var ErrUnresponsiveHost = errors.New("host was skipped as it was found unresponsive")
 
 // Check returns true if a host should be skipped as it has been
 // unresponsive for a certain number of times.
@@ -127,9 +136,13 @@ func (c *Cache) NormalizeCacheValue(value string) string {
 //   - Host:port type
 //   - host type
 func (c *Cache) Check(protoType string, ctx *contextargs.Context) bool {
+	failedTargets := c.getFailedTargets(false)
+	if failedTargets == nil {
+		return false
+	}
 	finalValue := c.GetKeyFromContext(ctx, nil)
 
-	cache, err := c.failedTargets.GetIFPresent(finalValue)
+	cache, err := failedTargets.GetIFPresent(finalValue)
 	if err != nil {
 		return false
 	}
@@ -156,8 +169,12 @@ func (c *Cache) Check(protoType string, ctx *contextargs.Context) bool {
 
 // Remove removes a host from the cache
 func (c *Cache) Remove(ctx *contextargs.Context) {
+	failedTargets := c.getFailedTargets(false)
+	if failedTargets == nil {
+		return
+	}
 	key := c.GetKeyFromContext(ctx, nil)
-	_ = c.failedTargets.Remove(key) // remove even the cache is not present
+	_ = failedTargets.Remove(key) // remove even the cache is not present
 }
 
 // MarkFailed marks a host as failed previously
@@ -224,7 +241,11 @@ func (c *Cache) MarkFailedOrRemove(protoType string, ctx *contextargs.Context, e
 	}
 
 	cacheKey := c.GetKeyFromContext(ctx, err)
-	cache, cacheErr := c.failedTargets.GetIFPresent(cacheKey)
+	failedTargets := c.getFailedTargets(true)
+	if failedTargets == nil {
+		return
+	}
+	cache, cacheErr := failedTargets.GetIFPresent(cacheKey)
 	if errors.Is(cacheErr, gcache.KeyNotFoundError) {
 		cache = &cacheItem{errors: atomic.Int32{}}
 	}
@@ -239,7 +260,7 @@ func (c *Cache) MarkFailedOrRemove(protoType string, ctx *contextargs.Context, e
 	cache.cause = err
 	cache.errors.Add(1)
 
-	_ = c.failedTargets.Set(cacheKey, cache)
+	_ = failedTargets.Set(cacheKey, cache)
 }
 
 // IsPermanentErr returns true if the error is permanent for the host.
@@ -252,8 +273,12 @@ func (c *Cache) IsPermanentErr(ctx *contextargs.Context, err error) bool {
 		return true
 	}
 
+	failedTargets := c.getFailedTargets(false)
+	if failedTargets == nil {
+		return false
+	}
 	cacheKey := c.GetKeyFromContext(ctx, err)
-	cache, cacheErr := c.failedTargets.GetIFPresent(cacheKey)
+	cache, cacheErr := failedTargets.GetIFPresent(cacheKey)
 	if cacheErr != nil {
 		return false
 	}
@@ -278,14 +303,143 @@ func (c *Cache) GetKeyFromContext(ctx *contextargs.Context, err error) string {
 		if v := errkit.GetAttrValue(err, "address"); v.Any() != nil {
 			address = v.String()
 		}
+		if address == "" {
+			if _, host, port, ok := parseURLErrorTarget(err); ok {
+				address = net.JoinHostPort(host, port)
+			}
+		}
 	}
 
 	if address == "" {
 		address = ctx.MetaInput.Address()
+	} else if ctx != nil && ctx.MetaInput != nil && ctx.MetaInput.CustomIP != "" {
+		address = pinnedAddress(ctx.MetaInput, address)
 	}
 
 	finalValue := c.NormalizeCacheValue(address)
 	return finalValue
+}
+
+// TargetContextForError returns a context whose target matches the endpoint
+// carried by err (the "address" attribute if set, otherwise a wrapped
+// *url.Error) when it points to a different address than ctx. This keeps
+// custom CacheInterface implementations that read ctx.MetaInput.Address()
+// directly from attributing redirect dial failures to the original target.
+func TargetContextForError(ctx *contextargs.Context, err error) *contextargs.Context {
+	if err == nil || ctx == nil || ctx.MetaInput == nil {
+		return ctx
+	}
+
+	scheme, host, port, ok := resolveErrorTarget(err)
+	if !ok {
+		return ctx
+	}
+
+	return targetContextForEndpoint(ctx, scheme, host, port)
+}
+
+// TargetContextForURL returns a context whose target matches rawURL when it
+// points to a different HTTP/HTTPS endpoint than ctx.
+func TargetContextForURL(ctx *contextargs.Context, rawURL string) *contextargs.Context {
+	if ctx == nil || ctx.MetaInput == nil || rawURL == "" {
+		return ctx
+	}
+
+	scheme, host, port, ok := parseHTTPURLTarget(rawURL)
+	if !ok {
+		return ctx
+	}
+
+	return targetContextForEndpoint(ctx, scheme, host, port)
+}
+
+func targetContextForEndpoint(ctx *contextargs.Context, scheme, host, port string) *contextargs.Context {
+	addr := net.JoinHostPort(host, port)
+	sameHost := strings.EqualFold(asciiHost(host), asciiHost(ctx.MetaInput.Hostname()))
+	if ctx.MetaInput.CustomIP != "" && sameHost {
+		addr = net.JoinHostPort(ctx.MetaInput.CustomIP, port)
+	}
+	if addr == ctx.MetaInput.Address() {
+		return ctx
+	}
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = scheme + "://" + net.JoinHostPort(host, port)
+	if sameHost {
+		meta.CustomIP = ctx.MetaInput.CustomIP
+	}
+	return contextargs.NewWithMetaInput(ctx.Context(), meta)
+}
+
+// resolveErrorTarget extracts the authoritative endpoint from err, giving the
+// transport's "address" attribute precedence over any wrapped *url.Error.
+func resolveErrorTarget(err error) (scheme, host, port string, ok bool) {
+	if v := errkit.GetAttrValue(err, "address"); v.Any() != nil {
+		if addr := v.String(); addr != "" {
+			if h, p, splitErr := net.SplitHostPort(addr); splitErr == nil && h != "" && p != "" {
+				s := "http"
+				if p == "443" {
+					s = "https"
+				}
+				return s, h, p, true
+			}
+		}
+	}
+
+	return parseURLErrorTarget(err)
+}
+
+// parseURLErrorTarget extracts scheme, hostname, and port from a wrapped
+// *url.Error when it identifies an HTTP/HTTPS endpoint.
+func parseURLErrorTarget(err error) (scheme, host, port string, ok bool) {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) || urlErr.URL == "" {
+		return "", "", "", false
+	}
+
+	return parseHTTPURLTarget(urlErr.URL)
+}
+
+func parseHTTPURLTarget(rawURL string) (scheme, host, port string, ok bool) {
+	parsed, parseErr := url.Parse(rawURL)
+	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", "", "", false
+	}
+
+	host = parsed.Hostname()
+	if host == "" {
+		return "", "", "", false
+	}
+
+	port = parsed.Port()
+	if port == "" {
+		if parsed.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+
+	return parsed.Scheme, host, port, true
+}
+
+// pinnedAddress maps the address of a failed dial to a pinned target, which
+// fastdialer reports with the hostname in ASCII form, to the pinned ip that
+// Check keys the target by. Addresses of other hosts are returned as is.
+func pinnedAddress(input *contextargs.MetaInput, address string) string {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || !strings.EqualFold(asciiHost(host), asciiHost(input.Hostname())) {
+		return address
+	}
+	return net.JoinHostPort(input.CustomIP, port)
+}
+
+// asciiHost returns the ASCII form of an internationalized hostname.
+func asciiHost(host string) string {
+	if ascii, err := idna.ToASCII(host); err == nil {
+		return ascii
+	}
+	return host
 }
 
 var reCheckError = regexp.MustCompile(`(no address found for host|could not resolve host|connection refused|connection reset by peer|could not connect to any address found for host|timeout awaiting response headers|i/o timeout)`)

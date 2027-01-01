@@ -14,6 +14,10 @@ import (
 type MultiPartForm struct {
 	boundary      string
 	filesMetadata map[string]FileMetadata
+	// fileParts holds the metadata of every file of a field in the order
+	// they were decoded, so repeated file fields keep their own filename
+	// and content type when encoded again
+	fileParts map[string][]FileMetadata
 }
 
 type FileMetadata struct {
@@ -39,6 +43,8 @@ func (m *MultiPartForm) SetFileMetadata(fieldName string, metadata FileMetadata)
 	}
 
 	m.filesMetadata[fieldName] = metadata
+	// an explicit metadata replaces what was decoded for this field
+	delete(m.fileParts, fieldName)
 }
 
 // GetFileMetadata gets the file metadata for a given field name
@@ -73,12 +79,18 @@ func (m *MultiPartForm) Encode(data KV) (string, error) {
 
 		if fileMetadata, ok := m.filesMetadata[key]; ok {
 			if filesArray, isArray := value.([]any); isArray {
-				for _, file := range filesArray {
+				parts := m.fileParts[key]
+				for i, file := range filesArray {
+					metadata := fileMetadata
+					if len(parts) == len(filesArray) {
+						metadata = parts[i]
+					}
+
 					h := make(textproto.MIMEHeader)
 					h.Set("Content-Disposition",
 						fmt.Sprintf(`form-data; name=%q; filename=%q`,
-							key, fileMetadata.Filename))
-					h.Set("Content-Type", fileMetadata.ContentType)
+							key, metadata.Filename))
+					h.Set("Content-Type", metadata.ContentType)
 
 					if fw, err = w.CreatePart(h); err != nil {
 						Itererr = err
@@ -163,63 +175,73 @@ func (m *MultiPartForm) Decode(data string) (KV, error) {
 		return KV{}, fmt.Errorf("boundary not set, call ParseBoundary first")
 	}
 
-	// Create a buffer from the string data
-	b := bytes.NewBufferString(data)
-	r := multipart.NewReader(b, m.boundary)
-
-	form, err := r.ReadForm(32 << 20) // 32MB is the max memory used to parse the form
-	if err != nil {
-		return KV{}, err
-	}
-	defer func() {
-		_ = form.RemoveAll()
-	}()
-
-	result := mapsutil.NewOrderedMap[string, any]()
-	for key, values := range form.Value {
-		if len(values) > 1 {
-			result.Set(key, values)
-		} else {
-			result.Set(key, values[0])
-		}
-	}
+	r := multipart.NewReader(bytes.NewBufferString(data), m.boundary)
 
 	if m.filesMetadata == nil {
 		m.filesMetadata = make(map[string]FileMetadata)
 	}
+	m.fileParts = make(map[string][]FileMetadata)
 
-	for key, files := range form.File {
-		fileContents := []interface{}{}
-		var fileMetadataList []FileMetadata
+	// read the parts one by one so fields keep the order of the request
+	// instead of the random order of a Go map
+	var order []string
+	values := make(map[string][]string)
+	files := make(map[string][]any)
+	fileParts := make(map[string][]FileMetadata)
 
-		for _, fileHeader := range files {
-			file, err := fileHeader.Open()
-			if err != nil {
-				return KV{}, err
-			}
-
-			buffer := new(bytes.Buffer)
-			if _, err := buffer.ReadFrom(file); err != nil {
-				_ = file.Close()
-
-				return KV{}, err
-			}
-			_ = file.Close()
-
-			fileContents = append(fileContents, buffer.String())
-
-			fileMetadataList = append(fileMetadataList, FileMetadata{
-				ContentType: fileHeader.Header.Get("Content-Type"),
-				Filename:    fileHeader.Filename,
-			})
+	for {
+		part, err := r.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return KV{}, err
 		}
 
-		result.Set(key, fileContents)
+		key := part.FormName()
+		if key == "" {
+			_ = part.Close()
+			continue
+		}
 
-		// NOTE(dwisiswant0): store the first file's metadata instead of the
-		// last one
-		if len(fileMetadataList) > 0 {
-			m.filesMetadata[key] = fileMetadataList[0]
+		content, err := io.ReadAll(part)
+		_ = part.Close()
+		if err != nil {
+			return KV{}, err
+		}
+
+		if _, seen := values[key]; !seen {
+			if _, seen = files[key]; !seen {
+				order = append(order, key)
+			}
+		}
+
+		if part.FileName() != "" {
+			files[key] = append(files[key], string(content))
+			fileParts[key] = append(fileParts[key], FileMetadata{
+				ContentType: part.Header.Get("Content-Type"),
+				Filename:    part.FileName(),
+			})
+			continue
+		}
+		values[key] = append(values[key], string(content))
+	}
+
+	result := mapsutil.NewOrderedMap[string, any]()
+	for _, key := range order {
+		// a field that carries files is a file field
+		if contents, ok := files[key]; ok {
+			result.Set(key, contents)
+			m.fileParts[key] = fileParts[key]
+			// NOTE(dwisiswant0): store the first file's metadata instead of the
+			// last one
+			m.filesMetadata[key] = fileParts[key][0]
+			continue
+		}
+		if len(values[key]) > 1 {
+			result.Set(key, values[key])
+		} else {
+			result.Set(key, values[key][0])
 		}
 	}
 	return KVOrderedMap(&result), nil

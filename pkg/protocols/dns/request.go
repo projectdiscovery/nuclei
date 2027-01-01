@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -20,7 +21,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/retryabledns"
@@ -48,12 +51,19 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	scope := request.options.NewVariablesScope(vars, metadata, optionVars)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		vars = generators.MergeMaps(vars, metadata, optionVars, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	} else {
 		vars = generators.MergeMaps(vars, metadata, optionVars)
+	}
+	if request.options.Flow != "" {
+		vars = generators.MergeMaps(vars, metadata)
 	}
 	vars = generators.MergeMaps(vars, variablesMap, request.options.Constants)
 
@@ -69,6 +79,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 		var multiErr error
 		m := &sync.Mutex{}
 
+	payloadLoop:
 		for {
 			value, ok := iterator.Value()
 			if !ok {
@@ -77,7 +88,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 
 			select {
 			case <-input.Context().Done():
-				return input.Context().Err()
+				break payloadLoop
 			default:
 			}
 
@@ -89,7 +100,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}
 
 			value = generators.MergeMaps(vars, value)
-			swg.Add()
+			if err := swg.AddWithContext(input.Context()); err != nil {
+				break payloadLoop
+			}
 			go func(newVars map[string]interface{}) {
 				defer swg.Done()
 				if err := request.execute(input, domain, metadata, previous, newVars, callback); err != nil {
@@ -100,6 +113,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}(value)
 		}
 		swg.Wait()
+		if err := input.Context().Err(); err != nil {
+			return err
+		}
 		if multiErr != nil {
 			return multiErr
 		}
@@ -108,6 +124,21 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 		return request.execute(input, domain, metadata, previous, value, callback)
 	}
 	return nil
+}
+
+// query sends the dns request and returns the answer.
+//
+// The resolver client takes no context, so the query runs on a goroutine of its
+// own and the request returns as soon as the scan ends, instead of waiting out
+// the dns timeout of a resolver that never answers. Each attempt is still
+// bounded by that timeout, so the goroutine ends within retries times the
+// timeout, and its answer is dropped.
+func (request *Request) query(ctx context.Context, client *dnsclientpool.Client, msg *dns.Msg) (*dns.Msg, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return traceCallWithContext(ctx, func() (*dns.Msg, error) { return client.Do(msg) })
 }
 
 func (request *Request) execute(input *contextargs.Context, domain string, metadata, previous output.InternalEvent, vars map[string]interface{}, callback protocols.OutputEventCallback) error {
@@ -134,7 +165,11 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 		// to resolve. See https://github.com/projectdiscovery/nuclei/issues/7374.
 		resolverVars := generators.MergeMaps(vars, metadata)
 		if dnsClient, varErr = request.getDnsClient(request.options, resolverVars); varErr != nil {
-			gologger.Warning().Msgf("[%s] Could not make dns request for %s: %v\n", request.options.TemplateID, domain, varErr)
+			if unresolvedvars.Is(varErr) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, domain, varErr)
+			} else {
+				gologger.Warning().Msgf("[%s] Could not make dns request for %s: %v\n", request.options.TemplateID, domain, varErr)
+			}
 			return nil
 		}
 	}
@@ -148,7 +183,7 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 
 	requestString := compiledRequest.String()
 	if varErr := expressions.ContainsUnresolvedVariables(requestString); varErr != nil {
-		gologger.Warning().Msgf("[%s] Could not make dns request for %s: %v\n", request.options.TemplateID, question, varErr)
+		unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, question, varErr)
 		return nil
 	}
 	if request.options.Options.Debug || request.options.Options.DebugRequests || request.options.Options.StoreResponse {
@@ -162,13 +197,22 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 		}
 	}
 
-	request.options.RateLimitTake()
+	// per host means per queried domain: resolvers are shared by every target
+	if err := request.options.RateLimitTakeContext(input.Context(), question); err != nil {
+		request.options.Output.Request(request.options.TemplatePath, domain, request.Type().String(), err)
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errors.Wrap(err, "could not take rate limit")
+	}
 
 	// Send the request to the target servers
 	timeStart := time.Now()
-	response, err := dnsClient.Do(compiledRequest)
+	response, err := request.query(input.Context(), dnsClient, compiledRequest)
 	duration := time.Since(timeStart)
 	if err != nil {
+		// a cancelled scan is not a failed request.
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return ctxErr
+		}
 		request.options.Output.Request(request.options.TemplatePath, domain, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
 	} else {
@@ -184,7 +228,12 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 	// perform trace if necessary (excluded from duration — only the query RTT is measured)
 	var traceData *retryabledns.TraceData
 	if request.Trace {
-		traceData, err = request.dnsClient.Trace(domain, request.question, request.TraceMaxRecursion)
+		// trace the name the request asks for, not the input host: a template
+		// can query another name, and the response above belongs to question.
+		traceData, err = trace(input.Context(), request.options.Options.ExecutionId, request.options.Options, dnsClient, question, request.question, request.class, request.TraceMaxRecursion)
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			request.options.Output.Request(request.options.TemplatePath, domain, "dns", err)
 		}

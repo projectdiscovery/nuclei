@@ -60,6 +60,7 @@ func (e *Exporter) Export(event *output.ResultEvent) error {
 	if e.options.OmitRaw {
 		row.Request = ""
 		row.Response = ""
+		row.CURLCommand = ""
 	} else {
 		if len(row.Request) > maxRawLen {
 			row.Request = row.Request[:maxRawLen] + "\n[truncated]"

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	grpc_testing "google.golang.org/grpc/interop/grpc_testing"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -122,6 +123,26 @@ func TestInvokeHealthCheckViaReflection(t *testing.T) {
 
 	resp := client.Invoke(healthMethod, `{"service":""}`)
 	require.Contains(t, resp, "SERVING")
+}
+
+func TestInvokeHealthCheckKeepsTheIndentedJSONFormat(t *testing.T) {
+	addr := startHealthServer(t)
+	executionID := initExec(t, &types.Options{})
+
+	client, err := newRuntimeClient(t, executionID, addr, Options{Plaintext: true})
+	require.NoError(t, err)
+
+	// protojson returns compact JSON and adds a space after a comma only some
+	// of the time, so a template that word-matches `"status": "SERVING"` would
+	// match on one build and miss on the next. The formatter re-indents; this
+	// pins the exact bytes Invoke returns.
+	require.Equal(t, "{\n  \"status\": \"SERVING\"\n}", client.Invoke(healthMethod, `{"service":""}`))
+}
+
+func TestFormatMessageSeparatesFieldsWithOneSpace(t *testing.T) {
+	got, err := formatMessage(&grpc_testing.SimpleResponse{Username: "u", OauthScope: "s"}, descriptorResolver{})
+	require.NoError(t, err)
+	require.Equal(t, "{\n  \"payload\": null,\n  \"username\": \"u\",\n  \"oauthScope\": \"s\",\n  \"serverId\": \"\",\n  \"grpclbRouteType\": \"GRPCLB_ROUTE_TYPE_UNKNOWN\",\n  \"hostname\": \"\"\n}", got)
 }
 
 func TestInvokeWithEmptyMessageDefaultsToObject(t *testing.T) {

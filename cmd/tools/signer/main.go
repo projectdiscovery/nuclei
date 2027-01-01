@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"flag"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"os"
 	"path/filepath"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -26,15 +28,17 @@ var (
 )
 
 var (
-	template string
-	cert     string
-	privKey  string
+	template       string
+	cert           string
+	privKey        string
+	noStrictSyntax bool
 )
 
 func main() {
 	flag.StringVar(&template, "template", "", "template to sign (file only)")
 	flag.StringVar(&cert, "cert", defaultCertFile, "certificate file")
 	flag.StringVar(&privKey, "priv-key", defaultPrivKey, "private key file")
+	flag.BoolVar(&noStrictSyntax, "nss", false, "sign a template holding fields the strict reader refuses")
 	flag.Parse()
 
 	config.DefaultConfig.LogAllEvents = true
@@ -52,7 +56,7 @@ func main() {
 	if err != nil {
 		gologger.Fatal().Msgf("failed to create signer: %s", err)
 	}
-	certData, err := os.ReadFile(cert)
+	certData, err := boundedread.ReadFile(cert, boundedread.MaxKeyFileSize)
 	if err != nil {
 		gologger.Fatal().Msgf("failed to read certificate file %s: %s", cert, err)
 	}
@@ -80,7 +84,11 @@ func main() {
 	gologger.Info().Msgf("Signature: %s", sig)
 	gologger.Info().Msgf("Content Hash (SHA256): %s\n", hex.EncodeToString(hash[:]))
 
-	execOpts := defaultExecutorOpts(template)
+	execOpts, err := defaultExecutorOpts(template)
+	if err != nil {
+		gologger.Fatal().Msgf("failed to initialize signer: %s", err)
+	}
+	defer protocolinit.Close(execOpts.Options.ExecutionId)
 
 	tmpl, err := templates.Parse(template, nil, execOpts)
 	if err != nil {
@@ -118,10 +126,18 @@ func main() {
 	gologger.Info().Msgf("✓ Template signed & verified successfully")
 }
 
-func defaultExecutorOpts(templatePath string) *protocols.ExecutorOptions {
+func defaultExecutorOpts(templatePath string) (*protocols.ExecutorOptions, error) {
 	// use parsed options when initializing signer instead of default options
 	options := types.DefaultOptions()
+	options.NoStrictSyntax = noStrictSyntax
 	templates.UseOptionsForSigner(options)
+	// Reading a template compiles its requests, and every protocol pool a compile
+	// reaches is registered against the execution id. A scan does this in its
+	// runner; the signer has to do it too, or an http template fails to parse
+	// with "could not get dialer: dialers not initialized".
+	if err := protocolinit.Init(options); err != nil {
+		return nil, err
+	}
 	catalog := disk.NewCatalog(filepath.Dir(templatePath))
 	executerOpts := &protocols.ExecutorOptions{
 		Catalog:      catalog,
@@ -129,5 +145,5 @@ func defaultExecutorOpts(templatePath string) *protocols.ExecutorOptions {
 		TemplatePath: templatePath,
 		Parser:       templates.NewParser(),
 	}
-	return executerOpts
+	return executerOpts, nil
 }

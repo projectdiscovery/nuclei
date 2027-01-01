@@ -3,6 +3,7 @@ package smtp
 import (
 	"bufio"
 	"bytes"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"net/textproto"
 	"strings"
 )
@@ -61,16 +62,20 @@ func (s *SMTPMessage) Subject(sub string) *SMTPMessage {
 	return s
 }
 
-// Body adds the message body to the message
+// Body adds the message body (a string or bytes) to the message
 // @example
 // ```javascript
 // const smtp = require('nuclei/smtp');
 // const message = new smtp.SMTPMessage();
 // message.Body('hello');
 // ```
-func (s *SMTPMessage) Body(msg []byte) *SMTPMessage {
-	s.msg = msg
-	return s
+func (s *SMTPMessage) Body(msg jsutils.BytesLike) (*SMTPMessage, error) {
+	raw, err := jsutils.ToBytes(msg)
+	if err != nil {
+		return nil, err
+	}
+	s.msg = raw
+	return s, nil
 }
 
 // Auth when called authenticates using username and password before sending the message

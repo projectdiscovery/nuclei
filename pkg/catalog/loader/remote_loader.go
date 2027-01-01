@@ -3,17 +3,14 @@ package loader
 import (
 	"bufio"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 
 	"github.com/pkg/errors"
 
-	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
-	"github.com/projectdiscovery/retryablehttp-go"
 	sliceutil "github.com/projectdiscovery/utils/slice"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 	syncutil "github.com/projectdiscovery/utils/sync"
 )
 
@@ -83,13 +80,17 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 	if err := validateRemoteTemplateURL(URL, remoteTemplateDomainList); err != nil {
 		return RemoteContent{Error: err}
 	}
-	if strings.HasPrefix(URL, "http") && stringsutil.HasSuffixAny(URL, extensions.YAML) {
+	if isTemplateFileURL(URL) {
 		return RemoteContent{
 			Content: []string{URL},
 			Type:    contentType,
 		}
 	}
-	response, err := retryablehttp.DefaultClient().Get(URL)
+	effectiveDomains := config.EffectiveRemoteTemplateDomains(remoteTemplateDomainList)
+	client := utils.NewRemoteHTTPClient(func(target string) error {
+		return config.ValidateRemoteTemplateURL(target, effectiveDomains)
+	})
+	response, err := client.Get(URL)
 	if err != nil {
 		return RemoteContent{Error: err}
 	}
@@ -116,7 +117,7 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 	}
 
 	if err := scanner.Err(); err != nil {
-		return RemoteContent{Error: errors.Wrap(err, "get \"%s\"")}
+		return RemoteContent{Error: errors.Wrapf(err, "get %q", URL)}
 	}
 
 	return RemoteContent{
@@ -125,13 +126,12 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 	}
 }
 
+// isTemplateFileURL reports whether rawURL points to a template file based on
+// the URL path extension (ignoring query strings and fragments).
+func isTemplateFileURL(rawURL string) bool {
+	return config.IsRemoteTemplateURL(rawURL)
+}
+
 func validateRemoteTemplateURL(inputURL string, remoteTemplateDomainList []string) error {
-	parsedURL, err := url.Parse(inputURL)
-	if err != nil {
-		return err
-	}
-	if !utils.StringSliceContains(remoteTemplateDomainList, parsedURL.Host) {
-		return errors.Errorf("Remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
-	}
-	return nil
+	return config.ValidateRemoteTemplateURL(inputURL, remoteTemplateDomainList)
 }

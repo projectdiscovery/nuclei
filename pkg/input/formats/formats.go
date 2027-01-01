@@ -1,7 +1,10 @@
 package formats
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"io"
 	"os"
 	"strings"
@@ -12,7 +15,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ParseReqRespCallback is a callback function for discovered raw requests
+// ParseReqRespCallback is a callback function for discovered raw requests.
+// It returns false to ask the format to stop parsing.
 type ParseReqRespCallback func(rr *types.RequestResponse) bool
 
 // InputFormatOptions contains options for the input
@@ -35,6 +39,23 @@ type InputFormatOptions struct {
 	VarsTextTemplating bool
 	// VarsFilePaths is the path to the file containing variables
 	VarsFilePaths []string
+}
+
+// byteOrderMark is a UTF-8 BOM, written at the start of files saved as
+// "UTF-8 with BOM" by Windows editors.
+var byteOrderMark = []byte("\ufeff")
+
+// SkipByteOrderMark returns a reader that ignores a single leading UTF-8
+// byte order mark. A BOM anywhere else stays: inside a JSON string it is a
+// legitimate character. Parsers built on encoding/json or sonic reject or,
+// worse, silently end the stream at a BOM, so a BOM-saved input must not
+// reach them.
+func SkipByteOrderMark(input io.Reader) io.Reader {
+	buffered := bufio.NewReader(input)
+	if peek, err := buffered.Peek(len(byteOrderMark)); err == nil && bytes.Equal(peek, byteOrderMark) {
+		_, _ = buffered.Discard(len(byteOrderMark))
+	}
+	return buffered
 }
 
 // Format is an interface implemented by all input formats
@@ -80,7 +101,7 @@ func ReadOpenAPIVarDumpFile() (*OpenAPIParamsCfgFile, error) {
 	if !fileutil.FileExists(DefaultVarDumpFileName) {
 		return nil, ErrNoVarsDumpFile
 	}
-	bin, err := os.ReadFile(DefaultVarDumpFileName)
+	bin, err := boundedread.ReadFile(DefaultVarDumpFileName, boundedread.MaxSpecFileSize)
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,27 @@ export class SSHClient {
     
 
     /**
+    * ConnectWithOptions tries to connect using the provided SSHOptions.
+    * Prefer this over Connect/ConnectWithKey when setting timeout, client version,
+    * or combining password and private key auth.
+    * @example
+    * ```javascript
+    * const ssh = require('nuclei/ssh');
+    * const client = new ssh.SSHClient();
+    * const opts = new ssh.SSHOptions();
+    * opts.Host = 'acme.com';
+    * opts.Port = 22;
+    * opts.User = 'username';
+    * opts.Password = 'password';
+    * const connected = client.ConnectWithOptions(opts);
+    * ```
+    */
+    public ConnectWithOptions(opts: SSHOptions): boolean | null {
+        return null;
+    }
+    
+
+    /**
     * Connect tries to connect to provided host and port
     * with provided username and password with ssh.
     * Returns state of connection and error. If error is not nil,
@@ -40,7 +61,7 @@ export class SSHClient {
     * const connected = client.Connect('acme.com', 22, 'username', 'password');
     * ```
     */
-    public Connect(host: string, port: number, username: string): boolean | null {
+    public Connect(host: string, port: number, username: string, password: string): boolean | null {
         return null;
     }
     
@@ -58,7 +79,7 @@ export class SSHClient {
     * const connected = client.ConnectWithKey('acme.com', 22, 'username', privateKey);
     * ```
     */
-    public ConnectWithKey(host: string, port: number, username: string): boolean | null {
+    public ConnectWithKey(host: string, port: number, username: string, key: string): boolean | null {
         return null;
     }
     
@@ -78,7 +99,7 @@ export class SSHClient {
     * log(to_json(info));
     * ```
     */
-    public ConnectSSHInfoMode(host: string, port: number): HandshakeLog | null | null {
+    public ConnectSSHInfoMode(host: string, port: number): HandshakeLog | null {
         return null;
     }
     
@@ -106,7 +127,8 @@ export class SSHClient {
     /**
     * Close closes the SSH connection and destroys the client
     * Returns the success state and error. If error is not nil,
-    * state will be false
+    * state will be false. Close does nothing and returns true
+    * if no connection is open.
     * @example
     * ```javascript
     * const ssh = require('nuclei/ssh');
@@ -120,6 +142,41 @@ export class SSHClient {
     }
     
 
+}
+
+
+
+/**
+ * SSHOptions represents configuration options for an SSH connection.
+ * Use ConnectWithOptions when you need protocol-specific knobs beyond
+ * username/password (timeout, client version, private key).
+ * @example
+ * ```javascript
+ * const ssh = require('nuclei/ssh');
+ * const opts = new ssh.SSHOptions();
+ * opts.Host = 'acme.com';
+ * opts.Port = 22;
+ * opts.User = 'username';
+ * opts.Password = 'password';
+ * opts.Timeout = 15;
+ * opts.ClientVersion = 'SSH-2.0-OpenSSH_8.9';
+ * ```
+ */
+export interface SSHOptions {
+    
+    Host?: string,
+    
+    Port?: number,
+    
+    User?: string,
+    
+    Password?: string,
+    
+    PrivateKey?: string,
+    
+    Timeout?: number,
+    
+    ClientVersion?: string,
 }
 
 
@@ -159,13 +216,13 @@ export interface DirectionAlgorithms {
  */
 export interface EndpointId {
     
-    SoftwareVersion?: string,
-    
-    Comment?: string,
-    
     Raw?: string,
     
     ProtoVersion?: string,
+    
+    SoftwareVersion?: string,
+    
+    Comment?: string,
 }
 
 
@@ -179,15 +236,15 @@ export interface HandshakeLog {
     
     UserAuth?: string[],
     
-    ServerID?: EndpointId,
-    
-    ClientID?: EndpointId,
-    
     ServerKex?: KexInitMsg,
     
     ClientKex?: KexInitMsg,
     
     AlgorithmSelection?: Algorithms,
+    
+    ServerID?: EndpointId,
+    
+    ClientID?: EndpointId,
 }
 
 
@@ -197,27 +254,25 @@ export interface HandshakeLog {
  */
 export interface KexInitMsg {
     
-    KexAlgos?: string[],
-    
-    CiphersClientServer?: string[],
-    
-    MACsServerClient?: string[],
-    
-    LanguagesClientServer?: string[],
-    
-    CompressionClientServer?: string[],
-    
-    CompressionServerClient?: string[],
-    
-    Reserved?: number,
-    
-    MACsClientServer?: string[],
-    
     /**
     * fixed size array of length: [16]
     */
     
     Cookie?: Uint8Array,
+    
+    KexAlgos?: string[],
+    
+    CiphersClientServer?: string[],
+    
+    MACsClientServer?: string[],
+    
+    MACsServerClient?: string[],
+    
+    CompressionClientServer?: string[],
+    
+    CompressionServerClient?: string[],
+    
+    LanguagesClientServer?: string[],
     
     ServerHostKeyAlgos?: string[],
     
@@ -226,5 +281,7 @@ export interface KexInitMsg {
     LanguagesServerClient?: string[],
     
     FirstKexFollows?: boolean,
+    
+    Reserved?: number,
 }
 

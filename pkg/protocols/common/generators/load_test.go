@@ -88,13 +88,34 @@ func TestLoadPayloads_InterfaceSlice(t *testing.T) {
 }
 
 func TestLoadPayloadsFromFile_SkipsEmpty(t *testing.T) {
-	g := newTestGenerator()
 	rc := io.NopCloser(strings.NewReader("a\n\n\n b \n"))
-	lines, err := g.loadPayloadsFromFile(rc)
+	lines, err := readPayloadLines(rc)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
 	if len(lines) != 2 || lines[0] != "a" || lines[1] != " b " {
+		t.Fatalf("unexpected: %#v", lines)
+	}
+}
+
+func TestLoadPayloadsFromFile_StripsByteOrderMark(t *testing.T) {
+	rc := io.NopCloser(strings.NewReader("\ufeffone\ntwo\n"))
+	lines, err := readPayloadLines(rc)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(lines) != 2 || lines[0] != "one" || lines[1] != "two" {
+		t.Fatalf("unexpected: %#v", lines)
+	}
+}
+
+func TestLoadPayloadsFromFile_KeepsLaterByteOrderMark(t *testing.T) {
+	rc := io.NopCloser(strings.NewReader("\ufeffone\n\ufefftwo\nthree\n"))
+	lines, err := readPayloadLines(rc)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(lines) != 3 || lines[0] != "one" || lines[1] != "\ufefftwo" || lines[2] != "three" {
 		t.Fatalf("unexpected: %#v", lines)
 	}
 }

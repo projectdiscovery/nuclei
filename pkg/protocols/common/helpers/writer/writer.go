@@ -7,6 +7,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
+	"go.uber.org/multierr"
 )
 
 // WriteResult is a helper for writing results to the output
@@ -21,10 +22,18 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 	for _, result := range data.Results {
 		var suppressed bool
 		if err := out.Write(result); err != nil {
-			if stderrors.Is(err, output.ErrHoneypotSuppressed) {
-				suppressed = true
-			} else {
-				gologger.Warning().Msgf("Could not write output event: %s\n", err)
+			// A suppression alone is expected. Other errors, even when they
+			// come with a suppression from a multi writer, are real failures.
+			var writeErrs []error
+			for _, e := range multierr.Errors(err) {
+				if stderrors.Is(e, output.ErrHoneypotSuppressed) {
+					suppressed = true
+				} else {
+					writeErrs = append(writeErrs, e)
+				}
+			}
+			if len(writeErrs) > 0 {
+				gologger.Warning().Msgf("Could not write output event: %s\n", multierr.Combine(writeErrs...))
 			}
 		}
 

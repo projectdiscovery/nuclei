@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
@@ -76,8 +77,14 @@ type GeneratedRequest struct {
 
 	// Key is the key for the request
 	Key string
+	// FuzzedKeys contains the keys under test, including multiple mode.
+	FuzzedKeys []string
 	// Value is the value for the request
 	Value string
+	// DecodedValue is Value as the target sees it once percent-escapes are
+	// decoded, for matching against reflections in responses. Value stays
+	// escaped so the request can be replayed.
+	DecodedValue string
 	// OriginalValue is the original value for the request
 	OriginalValue string
 	// OriginalPayload is the original payload for the request
@@ -96,6 +103,12 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 	if input.BaseRequest == nil && input.Input.MetaInput.ReqResp == nil {
 		return errkit.Newf("rule not applicable: both base request and reqresp are nil for %v", input.Input.MetaInput.Input)
 	}
+	// a rule with unresolved variables can never build a request, so it is
+	// skipped and counted like any other request with unresolved variables
+	if rule.unresolvedErr != nil {
+		unresolvedvars.Skip(rule.options.Progress, rule.options.Options, rule.options.TemplateID, input.Input.MetaInput.Input, rule.unresolvedErr)
+		return nil
+	}
 
 	var finalComponentList []component.Component
 	// match rule part with component name
@@ -104,8 +117,11 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 		if rule.Part != componentName && !sliceutil.Contains(rule.Parts, componentName) && rule.partType != requestPartType {
 			continue
 		}
-		component := component.New(componentName)
-		discovered, err := component.Parse(input.BaseRequest)
+		comp := component.New(componentName)
+		if pathComp, ok := comp.(*component.Path); ok && input.Input != nil && input.Input.MetaInput != nil && input.Input.MetaInput.ReqResp != nil {
+			pathComp.SetPathParams(input.Input.MetaInput.ReqResp.PathParams)
+		}
+		discovered, err := comp.Parse(input.BaseRequest)
 		if err != nil {
 			gologger.Verbose().Msgf("Could not parse component %s: %s\n", componentName, err)
 			continue
@@ -115,30 +131,30 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 		}
 
 		// check rule applicable on this component
-		if !rule.checkRuleApplicableOnComponent(component) {
+		if !rule.checkRuleApplicableOnComponent(comp) {
 			continue
 		}
 		// Debugging display for fuzz points
 		if input.DisplayFuzzPoints {
 			displayDebugFuzzPoints[componentName] = make(map[string]string)
-			_ = component.Iterate(func(key string, value interface{}) error {
+			_ = comp.Iterate(func(key string, value interface{}) error {
 				displayDebugFuzzPoints[componentName][key] = fmt.Sprintf("%v", value)
 				return nil
 			})
 		}
 
 		if rule.options.FuzzStatsDB != nil {
-			_ = component.Iterate(func(key string, value interface{}) error {
+			_ = comp.Iterate(func(key string, _ interface{}) error {
 				rule.options.FuzzStatsDB.RecordComponentEvent(fuzzStats.ComponentEvent{
 					URL:           input.Input.MetaInput.Target(),
 					ComponentType: componentName,
-					ComponentName: fmt.Sprintf("%v", value),
+					ComponentName: key,
 				})
 				return nil
 			})
 		}
 
-		finalComponentList = append(finalComponentList, component)
+		finalComponentList = append(finalComponentList, comp)
 	}
 	if len(displayDebugFuzzPoints) > 0 {
 		marshalled, _ := json.MarshalIndent(displayDebugFuzzPoints, "", "  ")
@@ -153,23 +169,14 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 	baseInteractURLs := append([]string(nil), input.InteractURLs...)
 	if rule.generator == nil {
 		for _, component := range finalComponentList {
-			var dataKeys map[string]struct{}
-
 			optionVars := rule.options.Options.Vars.AsMap()
 			constants := rule.options.Constants
 			dataValues := rule.options.NewVariablesScope(baseValues, optionVars, constants)
-			// get vars from variables while replacing interactsh urls
+			// Render variables once, allocating their interactsh URLs. The
+			// output may contain runtime data, so it is never rendered again.
 			evaluation := rule.options.Variables.EvaluateWithInteractshScope(dataValues, rule.options.Interactsh)
-			evaluatedValues, interactURLs := evaluation.Values, evaluation.InteractURLs
-			input.Values, dataKeys = mergeFuzzValueLayers(
-				fuzzValueLayer{values: evaluatedValues, kind: fuzzValueTemplate},
-				fuzzValueLayer{values: baseValues, kind: fuzzValueData},
-				fuzzValueLayer{values: optionVars, kind: fuzzValueData},
-				fuzzValueLayer{values: constants, kind: fuzzValueData},
-			)
-			// Replace template-text interactsh markers without evaluating runtime values.
-			input.Values, interactURLs = rule.evaluateVarsWithInteractsh(input.Values, interactURLs, dataKeys)
-			input.InteractURLs = mergeInteractURLs(baseInteractURLs, interactURLs)
+			input.Values = generators.MergeMaps(evaluation.Values, baseValues, optionVars, constants)
+			input.InteractURLs = mergeInteractURLs(baseInteractURLs, evaluation.InteractURLs)
 
 			err := rule.executeRuleValues(input, component)
 			if err != nil {
@@ -238,15 +245,17 @@ func (rule *Rule) prepareGeneratorValues(values, baseValues map[string]interface
 	evaluation := rule.options.Variables.EvaluateWithInteractshScope(evaluationValues, rule.options.Interactsh)
 	evaluatedValues, interactURLs := evaluation.Values, evaluation.InteractURLs
 	inputValues, dataKeys := mergeFuzzValueLayers(
+		fuzzValueLayer{values: evaluatedValues, kind: fuzzValueData},
 		fuzzValueLayer{values: values, kind: fuzzValueTemplate},
-		fuzzValueLayer{values: evaluatedValues, kind: fuzzValueTemplate},
 		fuzzValueLayer{values: baseValues, kind: fuzzValueData},
 		fuzzValueLayer{values: optionVars, kind: fuzzValueData},
 		fuzzValueLayer{values: constants, kind: fuzzValueData},
 	)
 
 	// Generator values are template-authored payload definitions until this
-	// render. Runtime/base, CLI option, and constant values remain data.
+	// render. Rendered variables, runtime/base, CLI option, and constant
+	// values remain data. Payloads layer over variables so a payload that
+	// shares a variable's name is still rendered.
 	return rule.evaluateVarsWithInteractsh(inputValues, interactURLs, dataKeys)
 }
 
@@ -309,8 +318,9 @@ func (rule *Rule) evaluateVars(input string) (string, error) {
 	}
 
 	result, err := render.Render(render.Input{
-		Text:   input,
-		Values: data,
+		EvalContext: rule.options.EvalContext(),
+		Text:        input,
+		Values:      data,
 	})
 	if err != nil {
 		return input, err
@@ -323,7 +333,7 @@ func (rule *Rule) evaluateVars(input string) (string, error) {
 func (rule *Rule) evaluateVarsWithInteractsh(data map[string]interface{}, interactshUrls []string, dataKeys map[string]struct{}) (map[string]interface{}, []string) {
 	// Check if Interactsh options are configured
 	if rule.options.Interactsh != nil {
-		data = maps.Clone(data)
+		rendered := maps.Clone(data)
 
 		interactshUrlsMap := make(map[string]struct{})
 		for _, url := range interactshUrls {
@@ -332,20 +342,22 @@ func (rule *Rule) evaluateVarsWithInteractsh(data map[string]interface{}, intera
 
 		interactshUrls = mapsutil.GetKeys(interactshUrlsMap)
 
-		// Iterate through template-text data to replace Interactsh URL markers.
+		// Render each template-text value against the unrendered input, so
+		// the result does not depend on map iteration order.
 		for k, v := range data {
 			if _, ok := dataKeys[k]; ok {
 				continue
 			}
 
 			got, err := render.Render(render.Input{
+				EvalContext:  rule.options.EvalContext(),
 				Text:         fmt.Sprint(v),
 				Values:       data,
 				Interactsh:   rule.options.Interactsh,
 				InteractURLs: interactshUrls,
 			})
 			if err == nil {
-				data[k] = got.Text
+				rendered[k] = got.Text
 				for _, url := range got.InteractURLs {
 					if _, ok := interactshUrlsMap[url]; ok {
 						continue
@@ -356,6 +368,8 @@ func (rule *Rule) evaluateVarsWithInteractsh(data map[string]interface{}, intera
 				}
 			}
 		}
+
+		data = rendered
 	}
 
 	return data, interactshUrls
@@ -412,6 +426,7 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 
 		// if mode is multiple now build and execute it
 		if rule.modeType == multipleModeType {
+			var fuzzedKeys []string
 			rule.Fuzz.KV.Iterate(func(key, value string) bool {
 				var evaluated string
 				var err error
@@ -423,9 +438,11 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 					return false
 				}
 
-				if err := ruleComponent.SetValue(key, evaluated); err != nil {
+				evaluated = escapePayload(ruleComponent, key, evaluated)
+				if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 					return true
 				}
+				fuzzedKeys = append(fuzzedKeys, key)
 
 				return true
 			})
@@ -439,7 +456,7 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 				return err
 			}
 
-			if gotErr := rule.execWithInput(input, req, input.InteractURLs, ruleComponent, "", "", "", "", "", ""); gotErr != nil {
+			if gotErr := rule.execWithInput(input, req, input.InteractURLs, ruleComponent, "", "", "", "", "", "", fuzzedKeys...); gotErr != nil {
 				return gotErr
 			}
 		}
@@ -453,6 +470,8 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 
 // Compile compiles a fuzzing rule and initializes it for operation
 func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *protocols.ExecutorOptions) error {
+	// a recompiled rule must not keep the result of an earlier compile
+	rule.unresolvedErr = nil
 	// If a payload generator is specified from base request, use it
 	// for payload values.
 	if generator != nil {
@@ -475,6 +494,20 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 			return errors.Errorf("invalid part value specified: %s", rule.Part)
 		} else {
 			rule.partType = valueType
+		}
+	}
+	// A name in the parts list is checked the same way a name in part is.
+	// An unchecked name compiles, matches no component, and the rule then
+	// fuzzes nothing at all, which looks exactly like a target with no fuzz
+	// points. "request" in the list means every part, the same as it does on
+	// its own, because it is not the name of any component.
+	for _, part := range rule.Parts {
+		valueType, ok := stringToPartType[part]
+		if !ok {
+			return errors.Errorf("invalid part value specified: %s", part)
+		}
+		if valueType == requestPartType {
+			rule.partType = requestPartType
 		}
 	}
 	if rule.Part == "" && len(rule.Parts) == 0 {
@@ -500,7 +533,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, key := range rule.Keys {
 		evaluatedKey, err := rule.evaluateVars(key)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate key")
+			if err := rule.compileVarsError(err, "could not evaluate key"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		rule.keysMap[strings.ToLower(evaluatedKey)] = struct{}{}
@@ -510,7 +546,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, value := range rule.ValuesRegex {
 		evaluatedValue, err := rule.evaluateVars(value)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate value regex")
+			if err := rule.compileVarsError(err, "could not evaluate value regex"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		compiled, err := regexp.Compile(evaluatedValue)
@@ -525,7 +564,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, value := range rule.KeysRegex {
 		evaluatedValue, err := rule.evaluateVars(value)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate key regex")
+			if err := rule.compileVarsError(err, "could not evaluate key regex"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		compiled, err := regexp.Compile(evaluatedValue)
@@ -538,7 +580,7 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 
 	if rule.ruleType != replaceRegexRuleType {
 		if rule.ReplaceRegex != "" {
-			return errors.Errorf("replace-regex is only applicable for replace and replace-regex rule types")
+			return errors.Errorf("replace-regex is only applicable for the replace-regex rule type")
 		}
 	} else {
 		if rule.ReplaceRegex == "" {
@@ -547,16 +589,32 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 
 		evalReplaceRegex, err := rule.evaluateVars(rule.ReplaceRegex)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate replace regex")
-		}
+			if err := rule.compileVarsError(err, "could not evaluate replace regex"); err != nil {
+				return err
+			}
+		} else {
+			compiled, err := regexp.Compile(evalReplaceRegex)
+			if err != nil {
+				return errors.Wrap(err, "could not compile replace regex")
+			}
 
-		compiled, err := regexp.Compile(evalReplaceRegex)
-		if err != nil {
-			return errors.Wrap(err, "could not compile replace regex")
+			rule.replaceRegex = compiled
 		}
-
-		rule.replaceRegex = compiled
 	}
 
 	return nil
+}
+
+// compileVarsError returns the error for a rule value that failed to evaluate
+// at compile time. Unresolved variables fail validation, while scans keep the
+// rule and skip and count every execution instead.
+func (rule *Rule) compileVarsError(err error, message string) error {
+	if unresolvedvars.Is(err) {
+		if rule.options != nil && rule.options.Options != nil && rule.options.Options.Validate {
+			return errors.Wrap(err, message)
+		}
+		rule.unresolvedErr = errors.Wrap(err, message)
+		return nil
+	}
+	return errors.Wrap(err, message)
 }

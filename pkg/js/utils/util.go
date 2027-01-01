@@ -2,7 +2,13 @@ package utils
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 )
+
+// ErrSQLRowsIncomplete is returned by UnmarshalSQLRows when iterating over the
+// result set failed, so the rows returned are only part of the result.
+var ErrSQLRowsIncomplete = errors.New("sql result set incomplete")
 
 // SQLResult holds the result of a SQL query.
 //
@@ -85,6 +91,12 @@ func UnmarshalSQLRows(rows *sql.Rows) (*SQLResult, error) {
 			masterData[v.Name()] = scanArgs[i]
 		}
 		result.Rows = append(result.Rows, masterData)
+	}
+	// rows.Next returns false on an iteration error too, such as a dropped
+	// connection or an expired context. Report it rather than returning the
+	// rows read so far as a complete result.
+	if err := rows.Err(); err != nil {
+		return result, fmt.Errorf("%w: %w", ErrSQLRowsIncomplete, err)
 	}
 	return result, nil
 }

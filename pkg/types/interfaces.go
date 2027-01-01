@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -170,4 +171,72 @@ func ToStringMap(i interface{}) map[string]interface{} {
 	default:
 		return nil
 	}
+}
+
+// ToJSONValue returns a copy of value in which every map[interface{}]interface{}
+// nested in maps and slices becomes a map[string]interface{} keyed by the
+// fmt.Sprint form of its keys. Template YAML decodes nested maps with
+// interface keys, which the JSON encoder rejects. Two keys sharing a
+// fmt.Sprint form, such as 1 and 1.0, return an error.
+//
+// A NaN or an infinity becomes text: template metadata is YAML, where .nan and
+// .inf decode to a float the JSON encoder rejects, and one such value would
+// otherwise fail the encoding of the whole result.
+func ToJSONValue(value interface{}) (interface{}, error) {
+	switch typed := value.(type) {
+	case map[interface{}]interface{}:
+		converted := make(map[string]interface{}, len(typed))
+		for key, item := range typed {
+			name := fmt.Sprint(key)
+			if _, exists := converted[name]; exists {
+				return nil, fmt.Errorf("map key %q collides after string conversion", name)
+			}
+			encoded, err := ToJSONValue(item)
+			if err != nil {
+				return nil, err
+			}
+			converted[name] = encoded
+		}
+		return converted, nil
+	case map[string]interface{}:
+		return ToJSONMap(typed)
+	case []interface{}:
+		converted := make([]interface{}, len(typed))
+		for i, item := range typed {
+			encoded, err := ToJSONValue(item)
+			if err != nil {
+				return nil, err
+			}
+			converted[i] = encoded
+		}
+		return converted, nil
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return strconv.FormatFloat(typed, 'g', -1, 64), nil
+		}
+		return typed, nil
+	case float32:
+		if math.IsNaN(float64(typed)) || math.IsInf(float64(typed), 0) {
+			return strconv.FormatFloat(float64(typed), 'g', -1, 64), nil
+		}
+		return typed, nil
+	default:
+		return value, nil
+	}
+}
+
+// ToJSONMap applies ToJSONValue to every value of m, returning nil for a nil m.
+func ToJSONMap(m map[string]interface{}) (map[string]interface{}, error) {
+	if m == nil {
+		return nil, nil
+	}
+	converted := make(map[string]interface{}, len(m))
+	for key, item := range m {
+		encoded, err := ToJSONValue(item)
+		if err != nil {
+			return nil, err
+		}
+		converted[key] = encoded
+	}
+	return converted, nil
 }

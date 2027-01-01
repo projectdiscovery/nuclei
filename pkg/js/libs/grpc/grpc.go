@@ -192,7 +192,9 @@ func (c *Client) DescribeSymbol(symbol string) string {
 
 // Invoke calls a unary gRPC method with a JSON request and returns the JSON
 // response. The method must be in 'package.Service/Method' or
-// 'package.Service.Method' form. An empty message is treated as '{}'.
+// 'package.Service.Method' form. An empty message is treated as '{}'. One
+// request message is sent per call, so a client-streaming method receives a
+// single message.
 // @example
 // ```javascript
 // const grpc = require('nuclei/grpc');

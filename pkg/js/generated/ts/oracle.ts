@@ -1,6 +1,19 @@
 
 
 /**
+ * IsOracle checks if a host is running an Oracle server
+ * @example
+ * ```javascript
+ * const oracle = require('nuclei/oracle');
+ * const isOracle = oracle.IsOracle('acme.com', 1521);
+ * log(toJSON(isOracle));
+ * ```
+ */
+export function IsOracle(host: string, port: number): IsOracleResponse | null {
+    return null;
+}
+
+/**
  * IsOracleResponse is the response from the IsOracle function.
  * this is returned by IsOracle function.
  * @example
@@ -42,6 +55,13 @@ export class OracleClient {
     }
 
     /**
+     * ConnectWithOptions connects to Oracle using the supplied connection options.
+     */
+    public ConnectWithOptions(opts: OracleOptions): boolean | null {
+        return null;
+    }
+
+    /**
      * ConnectWithDSN connects to an Oracle database using a DSN string
      * @example
      * ```javascript
@@ -59,7 +79,9 @@ export class OracleClient {
      * @example
      * ```javascript
      * const oracle = require('nuclei/oracle');
-     * const isOracle = oracle.IsOracle('acme.com', 1521);
+     * const client = new oracle.OracleClient();
+     * const isOracle = client.IsOracle('acme.com', 1521);
+     * log(toJSON(isOracle));
      * ```
      */
     public IsOracle(host: string, port: number): IsOracleResponse | null {
@@ -94,6 +116,17 @@ export class OracleClient {
     public ExecuteQueryWithDSN(dsn: string, query: string): SQLResult | null {
         return null;
     }
+}
+
+/**
+ * OracleOptions defines the connection options for an Oracle database.
+ */
+export interface OracleOptions {
+    Host?: string,
+    Port?: number,
+    ServiceName?: string,
+    Username?: string,
+    Password?: string,
 }
 
 /**

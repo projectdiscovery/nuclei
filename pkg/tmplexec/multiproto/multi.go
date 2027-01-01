@@ -1,6 +1,7 @@
 package multiproto
 
 import (
+	"errors"
 	"strconv"
 	"sync/atomic"
 
@@ -8,10 +9,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
-	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
-	mapsutil "github.com/projectdiscovery/utils/maps"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
 // Mutliprotocol is a template executer engine that executes multiple protocols
@@ -79,7 +77,12 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		m.options.GetTemplateCtx(ctx.Input.MetaInput).Set(key, value)
 	})
 
-	previous := mapsutil.NewSyncLockMap[string, any]()
+	runner := utils.NewRunner(m.options, m.requests)
+
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide m.results must not gate the request loop, since it is
+	// shared across targets and stays set after any earlier target matched
+	matched := &atomic.Bool{}
 
 	// template context: contains values extracted using `internal` extractor from previous protocols
 	// these values are extracted from each protocol in queue and are passed to next protocol in queue
@@ -94,23 +97,28 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			return ctx.Context().Err()
 		default:
 		}
-		inputItem := ctx.Input.Clone()
-		if m.options.InputHelper != nil && ctx.Input.MetaInput.Input != "" {
-			if inputItem.MetaInput.Input = m.options.InputHelper.Transform(inputItem.MetaInput.Input, req.Type()); inputItem.MetaInput.Input == "" {
-				return nil
-			}
-		}
 		// FIXME: this hack of using hash to get templateCtx has known issues scan context based approach should be adopted ASAP
-		values := m.options.GetTemplateCtx(inputItem.MetaInput).GetAll()
-		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			if event == nil {
-				return
+		values := m.options.GetTemplateCtx(ctx.Input.MetaInput).GetAll()
+		// the runner derives the block's input, hands it the values of the
+		// blocks before it, serializes the callback and logs a failure
+		err := runner.Run(ctx, req, output.InternalEvent(values), func(event *output.InternalWrappedEvent) {
+			isGlobalMatchers := event.IsGlobalMatch()
+			// only a real match counts for stop-at-first-match: extractor-only
+			// events (the login-flow pattern) must not stop the remaining requests
+			if event.HasOperatorResult() && !isGlobalMatchers {
+				m.results.CompareAndSwap(false, true)
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
-
-			utils.FillPreviousEvent(req.GetID(), event, previous)
 
 			// log event and generate result for the event
 			ctx.LogEvent(event)
+			// a global matcher reports its own result for this response, it says
+			// nothing about whether the request of this template matched
+			if isGlobalMatchers {
+				return
+			}
 			// export dynamic values from operators (i.e internal:true)
 			if event.OperatorsResult != nil && len(event.OperatorsResult.DynamicValues) > 0 {
 				for k, v := range event.OperatorsResult.DynamicValues {
@@ -144,17 +152,27 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			templateCtx.MergeTemplateVariables(evaluation.TemplateValues)
 		})
 
-		// in case of fatal error skip execution of next protocols
+		// a block with nothing to send for this target is skipped and the next
+		// one still runs, as it does after a failed request (#5995)
+		if errors.Is(err, utils.ErrNoInput) {
+			continue
+		}
+
+		// a protocol's error is logged and the next protocol still runs, so that it emits its events (#5995)
+		// a cancelled scan is the exception: the loop returns the context error
 		if err != nil {
-			// always log errors
-			ctx.LogError(err)
-			// for some classes of protocols (i.e ssl) errors like tls handshake are a legitimate behavior so we don't stop execution
-			// connection failures are already tracked by the internal host error cache
-			// we use strings comparison as the error is not formalized into instance within the standard library
-			// within a flow instead we consider ssl errors as fatal, since a specific logic was requested
-			if req.Type() == types.SSLProtocol && stringsutil.ContainsAnyI(err.Error(), "protocol version not supported", "could not do tls handshake") {
-				continue
+			// the engine warns about the context error returned here, so a
+			// warning of our own would print the cancellation twice
+			ctxErr := ctx.Context().Err()
+			if ctxErr != nil {
+				//nolint:wrapcheck // the loop returns the context error unwrapped too, and the engine prints it as is
+				return ctxErr
 			}
+		}
+		// If a match was found and stop at first match is set, stop executing
+		// the remaining requests for this target
+		if matched.Load() && (m.options.StopAtFirstMatch || m.options.Options.StopAtFirstMatch) {
+			break
 		}
 	}
 

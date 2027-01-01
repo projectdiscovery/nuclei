@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/retryablehttp-go"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
@@ -45,6 +47,7 @@ func TestBodyComponent(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	require.IsType(t, &httpbody.Body{}, rebuilt.Body, "rebuilt body must not be copied per read")
 	newBody, err := io.ReadAll(rebuilt.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +82,54 @@ func TestBodyXMLComponent(t *testing.T) {
 		t.Fatal(err)
 	}
 	require.Equal(t, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><stockCheck><productId>2'6842</productId><storeId>1</storeId></stockCheck>", string(newBody), "unexpected body")
+}
+
+func TestBodyXMLComponentKeepsPayloadMarkup(t *testing.T) {
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader(`<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := New(RequestBodyComponent)
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rebuild := func() string {
+		t.Helper()
+		rebuilt, err := bodyComponent.Rebuild()
+		require.NoError(t, err)
+		data, err := io.ReadAll(rebuilt.Body)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	xinclude := `<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`
+	require.NoError(t, bodyComponent.SetValue("r~a", xinclude))
+	require.Equal(t, `<r id="a&amp;b"><a>`+xinclude+`</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", "1"))
+	require.NoError(t, bodyComponent.SetValue("r~b", "x & y"))
+	require.Equal(t, `<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", `"><x>&`))
+	require.Equal(t, `<r id="a&amp;b"><a>"&gt;&lt;x&gt;&amp;</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", "a & b"))
+	require.Equal(t, `<r id="a&amp;b"><a>a &amp; b</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~-id", `a"&b`))
+	require.Equal(t, `<r id="a&quot;&amp;b"><a>a &amp; b</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", `<b/><z/>`))
+	require.Equal(t, `<r id="a&quot;&amp;b"><a><b/><z/></a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", `<b/>'`))
+	require.Equal(t, `<r id="a&quot;&amp;b"><a><b/>'</a><b>x &amp; y</b></r>`, rebuild())
+
+	escaper, ok := bodyComponent.(ValueEscaper)
+	require.True(t, ok)
+	require.Equal(t, "x &amp; y", escaper.EscapeValue("r~b", "x & y"))
+	require.Equal(t, `a&amp;&quot;b`, escaper.EscapeValue("r~-id", `a&"b`))
 }
 
 func TestBodyFormComponent(t *testing.T) {
@@ -242,5 +293,245 @@ func TestMultiPartFormConcurrentParse(t *testing.T) {
 
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+func TestBodyGraphqlVariablesComponent(t *testing.T) {
+	raw := `{
+  "query": "mutation ImportPaste($host: String!, $path: String!) { importPaste(host: $host, path: $path) { result } }",
+  "variables": {
+    "host": "example.com",
+    "path": "/robots.txt"
+  }
+}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/graphql", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	keys := map[string]struct{}{}
+	_ = body.Iterate(func(key string, value interface{}) error {
+		keys[key] = struct{}{}
+		return nil
+	})
+	require.Contains(t, keys, "host")
+	require.Contains(t, keys, "path")
+	require.NotContains(t, keys, "query")
+
+	require.NoError(t, body.SetValue("path", "/robots.txt; id"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(newBody), `/robots.txt; id`)
+	require.Contains(t, string(newBody), `"host":"example.com"`)
+	require.Contains(t, string(newBody), "mutation ImportPaste")
+}
+
+func TestBodyGraphqlInlineArgsComponent(t *testing.T) {
+	raw := `{"query":"query { jobs(jobType: \"front-end\") { id } }"}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/graphql", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	require.NoError(t, body.SetValue("jobType", "canary"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(newBody), "canary")
+	require.NotContains(t, string(newBody), "front-end")
+}
+
+func TestBodyGraphqlNestedVariablesComponent(t *testing.T) {
+	raw := `{
+  "query": "mutation ($input: ImportInput!) { importPaste(input: $input) { result } }",
+  "variables": {
+    "input": {
+      "host": "example.com",
+      "path": "/robots.txt"
+    }
+  }
+}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/graphql", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	require.NoError(t, body.SetValue("input~path", "/etc/passwd"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(newBody), `/etc/passwd`)
+	require.Contains(t, string(newBody), `"host":"example.com"`)
+}
+
+func TestBodyRegularJSONNotForcedToGraphql(t *testing.T) {
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader(`{"foo":"bar"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	require.NoError(t, body.SetValue("foo", "baz"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `{"foo":"baz"}`, string(newBody))
+}
+
+func TestBodyComponentKeepsLargeJSONIntegers(t *testing.T) {
+	raw := `{"id":9007199254740993,"price":1.10,"snowflake":1795243533176012345,"name":"alice"}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	seen := map[string]string{}
+	_ = body.Iterate(func(key string, value interface{}) error {
+		seen[key] = types.ToString(value)
+		return nil
+	})
+	require.Equal(t, "9007199254740993", seen["id"])
+	require.Equal(t, "1.10", seen["price"])
+	require.Equal(t, "1795243533176012345", seen["snowflake"])
+	require.Equal(t, "alice", seen["name"])
+
+	// Fuzzing an unrelated field leaves untouched numbers exact.
+	require.NoError(t, body.SetValue("name", "bob"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `{"id":9007199254740993,"name":"bob","price":1.10,"snowflake":1795243533176012345}`, string(newBody))
+
+	// Non-numeric fuzz payloads on numeric fields are still rejected, while valid
+	// numbers (including large integers and decimals) can be set and restored.
+	require.ErrorIs(t, body.SetValue("id", "9007199254740993'"), ErrSetValue)
+	require.ErrorIs(t, body.SetValue("price", "01"), ErrSetValue)
+	require.NoError(t, body.SetValue("id", "9007199254740994"))
+	require.NoError(t, body.SetValue("price", "2.50"))
+	rebuilt, err = body.Rebuild()
+	require.NoError(t, err)
+	newBody, err = io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `{"id":9007199254740994,"name":"bob","price":2.50,"snowflake":1795243533176012345}`, string(newBody))
+
+	require.NoError(t, body.SetValue("price", seen["price"]))
+}
+
+func TestBodyComponentKeepsGraphqlVariableNumbers(t *testing.T) {
+	raw := `{"query":"mutation ($id: ID!, $price: Float!, $name: String!) { update(id: $id, price: $price, name: $name) { ok } }","variables":{"id":9007199254740993,"price":1.10,"name":"alice"}}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/graphql", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	seen := map[string]string{}
+	_ = body.Iterate(func(key string, value interface{}) error {
+		seen[key] = types.ToString(value)
+		return nil
+	})
+	require.Equal(t, "9007199254740993", seen["id"])
+	require.Equal(t, "1.10", seen["price"])
+
+	require.NoError(t, body.SetValue("name", "bob"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(newBody), `"id":9007199254740993`)
+	require.Contains(t, string(newBody), `"price":1.10`)
+	require.Contains(t, string(newBody), `"name":"bob"`)
+}
+
+func TestBodyFormComponentKeepsParametersNamedLikeDuplicateAliases(t *testing.T) {
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader("address=home&address_1=keep"))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	body := New(RequestBodyComponent)
+	_, err = body.Parse(req)
+	require.NoError(t, err)
+
+	clone := body.Clone()
+	require.NoError(t, clone.SetValue("address_1", "fuzz"))
+
+	rebuilt, err := clone.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, "address=home&address_1=fuzz", string(newBody), "unexpected body")
+}
+
+// TestBodyFormContentTypeMatching pins how a body is decided to be form
+// encoded. The media type is matched case-insensitively and its parameters are
+// not part of it, and a form token that appears only inside another media
+// type's parameter does not make the body a form.
+func TestBodyFormContentTypeMatching(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		form        bool
+	}{
+		{name: "lower case form type", contentType: "application/x-www-form-urlencoded", form: true},
+		{name: "mixed case form type", contentType: "Application/X-WWW-Form-UrlEncoded", form: true},
+		{name: "form type with a charset", contentType: "application/x-www-form-urlencoded; charset=UTF-8", form: true},
+		{name: "form token in a text/plain parameter", contentType: "text/plain; note=application/x-www-form-urlencoded", form: false},
+		{name: "plain text", contentType: "text/plain", form: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader("a=1&b=2"))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", test.contentType)
+
+			body := New(RequestBodyComponent)
+			parsed, err := body.Parse(req)
+			require.NoError(t, err)
+			require.True(t, parsed)
+
+			var keys []string
+			require.NoError(t, body.Iterate(func(key string, value interface{}) error {
+				keys = append(keys, key)
+				return nil
+			}))
+
+			if test.form {
+				require.ElementsMatch(t, []string{"a", "b"}, keys, "a form body is fuzzed per parameter")
+				return
+			}
+			require.NotContains(t, keys, "a", "a body that is not a form is not split into parameters")
+		})
 	}
 }

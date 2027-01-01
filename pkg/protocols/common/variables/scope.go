@@ -1,12 +1,15 @@
 package variables
 
+import "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+
 // Scope contains values used while evaluating template variables.
 //
 // Data values are terminal values from runtime, options, constants, payloads,
 // or protocol context. Template values are produced from the template variables
 // section and may be re-rendered when later data becomes available.
 type Scope struct {
-	values map[string]scopeValue
+	values  map[string]scopeValue
+	options *dsl.EvalContext
 }
 
 type scopeValueKind uint8
@@ -24,6 +27,13 @@ type scopeValue struct {
 // NewScope creates an empty variable evaluation scope.
 func NewScope() *Scope {
 	return &Scope{values: make(map[string]scopeValue)}
+}
+
+// WithOptions binds this scope to the current scan's DSL context without
+// adding template variables.
+func (s *Scope) WithOptions(options *dsl.EvalContext) *Scope {
+	s.options = options
+	return s
 }
 
 // AddData adds terminal data values to the scope.
@@ -76,6 +86,26 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 	return s
 }
 
+// overridesVariable reports whether the scope supplies data for a key the
+// variables also declare, which is what replaces a value a static value was
+// worked out from.
+func (s *Scope) overridesVariable(variables *Variable) bool {
+	if s == nil {
+		return false
+	}
+
+	for key, value := range s.values {
+		if value.kind != scopeValueData {
+			continue
+		}
+		if _, ok := variables.Get(key); ok {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Values returns a plain value map for render evaluation.
 func (s *Scope) Values() map[string]interface{} {
 	if s == nil || len(s.values) == 0 {
@@ -95,7 +125,7 @@ func (s *Scope) clone() *Scope {
 		return NewScope()
 	}
 
-	clone := NewScope()
+	clone := NewScope().WithOptions(s.options)
 	for key, value := range s.values {
 		clone.values[key] = value
 	}

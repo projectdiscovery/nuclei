@@ -58,7 +58,7 @@ const (
 
 // GenerateVariablesWithContextArgs will create default variables with context args
 func GenerateVariablesWithContextArgs(input *contextargs.Context, trailingSlash bool) map[string]interface{} {
-	parsed, err := urlutil.Parse(input.MetaInput.Input)
+	parsed, err := parseTargetURL(input.MetaInput.Input)
 	if err != nil {
 		return nil
 	}
@@ -118,7 +118,7 @@ func GenerateVariables(input interface{}, removeTrailingSlash bool, additionalVa
 	var vars = make(map[string]interface{})
 	switch input := input.(type) {
 	case string:
-		parsed, err := urlutil.Parse(input)
+		parsed, err := parseTargetURL(input)
 		if err != nil {
 			return map[string]interface{}{KnownVariables[Input]: input, KnownVariables[Hostname]: input}
 		}
@@ -134,6 +134,42 @@ func GenerateVariables(input interface{}, removeTrailingSlash bool, additionalVa
 	return generators.MergeMaps(vars, additionalVars)
 }
 
+// parseTargetURL parses a target URL.
+//
+// A target may spell its scheme in another case ("HTTP://host"), which the
+// parser refuses, leaving every variable but Input and Hostname empty. The
+// scheme is case-insensitive, so it is lower-cased and the target parsed again.
+func parseTargetURL(input string) (*urlutil.URL, error) {
+	parsed, err := urlutil.Parse(input)
+	if err == nil {
+		return parsed, nil
+	}
+	normalized, ok := LowerCaseScheme(input)
+	if !ok {
+		return nil, err
+	}
+	reparsed, reparseErr := urlutil.Parse(normalized)
+	if reparseErr != nil {
+		return nil, err
+	}
+	return reparsed, nil
+}
+
+// LowerCaseScheme returns input with a lower-case scheme, and whether it had a
+// scheme to lower.
+func LowerCaseScheme(input string) (string, bool) {
+	idx := strings.Index(input, "://")
+	if idx <= 0 {
+		return input, false
+	}
+	scheme := input[:idx]
+	lower := strings.ToLower(scheme)
+	if scheme == lower {
+		return input, false
+	}
+	return lower + input[idx:], true
+}
+
 func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[string]interface{} {
 	parsed := inputURL.Clone()
 	parsed.Params = urlutil.NewOrderedParams()
@@ -146,21 +182,36 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 			port = "80"
 		}
 	}
-	if removeTrailingSlash {
-		parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-	}
 	escapedPath := parsed.EscapedPath()
+	// A relative path keeps its escapes in Path, and RawPath is stale there, so
+	// EscapedPath would escape the percent signs a second time.
+	escapedURLPath := escapedPath
+	if parsed.IsRelative {
+		escapedURLPath = parsed.Path
+		if escapedURLPath != "" && !strings.HasPrefix(escapedURLPath, "/") {
+			escapedURLPath = "/" + escapedURLPath
+		}
+	}
+	if removeTrailingSlash {
+		// Trim the slash on the escaped path: the decoded path treats an
+		// encoded %2F at the end as a trailing slash too and drops the escape.
+		escapedPath = strings.TrimSuffix(escapedPath, "/")
+		escapedURLPath = strings.TrimSuffix(escapedURLPath, "/")
+	}
+	escapedURL := escapedPathURL(parsed, escapedURLPath)
 	requestPath := path.Dir(escapedPath)
 	if requestPath == "." {
 		requestPath = ""
 	}
 
 	base := path.Base(escapedPath)
-	if base == "." {
+	// the root path has no file name, and a target written without the slash
+	// would otherwise give a different {{File}} than the same target with it
+	if base == "." || base == "/" {
 		base = ""
 	}
 
-	if parsed.Scheme == "ws" {
+	if parsed.Scheme == "ws" || parsed.Scheme == "wss" {
 		if values := urlutil.GetParams(parsed.URL.Query()); len(values) > 0 {
 			requestPath = escapedPath + "?" + values.Encode()
 		}
@@ -169,7 +220,7 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 	for k, v := range KnownVariables {
 		switch k {
 		case BaseURL:
-			knownVariables[v] = parsed.String()
+			knownVariables[v] = escapedURL
 		case RootURL:
 			if parsed.Scheme != "" {
 				knownVariables[v] = fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
@@ -195,8 +246,23 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 		case Scheme:
 			knownVariables[v] = parsed.Scheme
 		case Input:
-			knownVariables[v] = parsed.String()
+			knownVariables[v] = escapedURL
 		}
 	}
 	return generators.MergeMaps(knownVariables, GenerateDNSVariables(parsed.Hostname()))
+}
+
+// escapedPathURL returns u as a string with escapedPath as its path. The parser
+// decodes a percent escape into Path, and the string is built from the decoded
+// path, so a target written with %2F would go out as a segment separator and %3F
+// as the start of a query: the request would not be the one the target names.
+// {{BaseURL}} is what a template builds its request from, so the escape has to
+// survive here.
+func escapedPathURL(u *urlutil.URL, escapedPath string) string {
+	// urlutil writes Path verbatim and appends only a non-empty Params and the
+	// fragment, so the copy carries the escape and nothing else.
+	withPath := u.Clone()
+	withPath.Path = escapedPath
+	withPath.RawPath = ""
+	return withPath.String()
 }

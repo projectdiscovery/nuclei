@@ -3,6 +3,7 @@ package index
 import (
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
@@ -33,6 +34,11 @@ type Metadata struct {
 	// ModTime is the modification time of the template file.
 	ModTime time.Time `gob:"mod_time"`
 
+	// Size is the size of the template file in bytes. [Metadata.IsValid]
+	// compares it with ModTime to catch most rewrites that keep the
+	// modification time; a rewrite that also keeps the size still matches.
+	Size int64 `gob:"size,omitempty"`
+
 	// Name is the name of the template.
 	Name string `gob:"name"`
 
@@ -47,6 +53,9 @@ type Metadata struct {
 
 	// ProtocolType is the primary protocol type of the template.
 	ProtocolType string `gob:"protocol_type"`
+
+	// Product is the lowercased info.metadata.product of the template.
+	Product string `gob:"product,omitempty"`
 
 	// Verified indicates whether the template is verified.
 	Verified bool `gob:"verified"`
@@ -114,6 +123,7 @@ func NewMetadataFromTemplate(path string, tpl *templates.Template) *Metadata {
 		Severity: tpl.Info.SeverityHolder.Severity.String(),
 
 		ProtocolType: tpl.Type().String(),
+		Product:      templateProduct(tpl),
 
 		Verified:            tpl.Verified,
 		TemplateVerifier:    tpl.TemplateVerifier,
@@ -122,15 +132,20 @@ func NewMetadataFromTemplate(path string, tpl *templates.Template) *Metadata {
 	}
 }
 
-// IsValid checks if the cached metadata is still valid by comparing the file
-// modification time.
+func templateProduct(tpl *templates.Template) string {
+	product, _ := tpl.Info.Metadata["product"].(string)
+	return strings.ToLower(strings.TrimSpace(product))
+}
+
+// IsValid reports whether the file still has the cached size and modification
+// time.
 func (m *Metadata) IsValid() bool {
 	info, err := os.Stat(m.FilePath)
 	if err != nil {
 		return false
 	}
 
-	return m.ModTime.Equal(info.ModTime())
+	return m.Size == info.Size() && m.ModTime.Equal(info.ModTime())
 }
 
 // MatchesSeverity checks if the metadata matches the given severity.

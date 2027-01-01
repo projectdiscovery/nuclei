@@ -4,13 +4,12 @@ package smb
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 func memoizedlistShares(ctx context.Context, executionId string, host string, port int, user string, password string) ([]string, error) {
-	hash := "listShares" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(user) + ":" + fmt.Sprint(password)
+	hash := protocolstate.MemoKey("smb.listShares", executionId, host, port, user, password)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return listShares(ctx, executionId, host, port, user, password)
@@ -26,7 +25,7 @@ func memoizedlistShares(ctx context.Context, executionId string, host string, po
 }
 
 func memoizedlistDir(ctx context.Context, executionId string, host string, port int, user string, password string, share string, dir string) ([]ShareEntry, error) {
-	hash := "listDir" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(user) + ":" + fmt.Sprint(password) + ":" + fmt.Sprint(share) + ":" + fmt.Sprint(dir)
+	hash := protocolstate.MemoKey("smb.listDir", executionId, host, port, user, password, share, dir)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return listDir(ctx, executionId, host, port, user, password, share, dir)
@@ -42,7 +41,7 @@ func memoizedlistDir(ctx context.Context, executionId string, host string, port 
 }
 
 func memoizedreadFile(ctx context.Context, executionId string, host string, port int, user string, password string, share string, filePath string) (string, error) {
-	hash := "readFile" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(user) + ":" + fmt.Sprint(password) + ":" + fmt.Sprint(share) + ":" + fmt.Sprint(filePath)
+	hash := protocolstate.MemoKey("smb.readFile", executionId, host, port, user, password, share, filePath)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return readFile(ctx, executionId, host, port, user, password, share, filePath)
@@ -58,7 +57,7 @@ func memoizedreadFile(ctx context.Context, executionId string, host string, port
 }
 
 func memoizedlistTree(ctx context.Context, executionId string, host string, port int, user string, password string, share string, dir string) ([]ShareEntry, error) {
-	hash := "listTree" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(user) + ":" + fmt.Sprint(password) + ":" + fmt.Sprint(share) + ":" + fmt.Sprint(dir)
+	hash := protocolstate.MemoKey("smb.listTree", executionId, host, port, user, password, share, dir)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return listTree(ctx, executionId, host, port, user, password, share, dir)

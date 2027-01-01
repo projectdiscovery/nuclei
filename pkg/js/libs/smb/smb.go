@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/smbsession"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/zmap/zgrab2/lib/smb/smb"
 )
@@ -47,6 +48,15 @@ type (
 	// const client = new smb.SMBClient();
 	// ```
 	SMBClient struct{}
+
+	// AuthenticationResult describes a completed SMB session setup.
+	// Success also includes guest and null sessions. To validate credentials,
+	// require Success && !IsGuest && !IsNullSession.
+	AuthenticationResult struct {
+		Success       bool `json:"success"`
+		IsGuest       bool `json:"is_guest"`
+		IsNullSession bool `json:"is_null_session"`
+	}
 
 	// ProtocolInfo summarises dialects and capabilities discovered during
 	// SMB negotiation (nmap smb-protocols style).
@@ -146,10 +156,43 @@ func (c *SMBClient) ListSMBv2Metadata(ctx context.Context, host string, port int
 	return memoizedcollectSMBv2Metadata(ctx, executionId, host, port, 5*time.Second)
 }
 
+// Authenticate performs SMB session setup with the supplied credentials without
+// accessing or enumerating shares. user may be "DOMAIN\\user" or "user@domain";
+// an empty user and password request a null session. Guest and null status come
+// from the server's completed session setup, not from the supplied username.
+// Each call opens and closes a new session. Rejected authentication, connection
+// failures, and policy denials return an error and no result (throw in JavaScript).
+// @example
+// ```javascript
+// const smb = require('nuclei/smb');
+// const client = new smb.SMBClient();
+// const result = client.Authenticate('acme.com', 445, 'username', 'password');
+// const validCredentials = result.Success && !result.IsGuest && !result.IsNullSession;
+// ```
+func (c *SMBClient) Authenticate(ctx context.Context, host string, port int, user, password string) (*AuthenticationResult, error) {
+	executionID, ok := ctx.Value("executionId").(string)
+	if !ok || executionID == "" {
+		return nil, fmt.Errorf("smb: missing executionId in context")
+	}
+	sess, err := smbsession.Dial(ctx, executionID, host, port, smbsession.Creds{User: user, Password: password})
+	if err != nil {
+		return nil, err
+	}
+	defer sess.Close()
+	setup := sess.Native().Session
+	return &AuthenticationResult{
+		Success:       true,
+		IsGuest:       setup.IsGuest(),
+		IsNullSession: setup.IsAnonymous(),
+	}, nil
+}
+
 // ListShares tries to connect to provided host and port
 // and list shares by using given credentials.
 // Credentials cannot be blank. guest or anonymous credentials
 // can be used by providing empty password.
+//
+// Deprecated: prefer ListSharesWithOptions for new templates.
 // @example
 // ```javascript
 // const smb = require('nuclei/smb');
@@ -164,6 +207,50 @@ func (c *SMBClient) ListSMBv2Metadata(ctx context.Context, host string, port int
 func (c *SMBClient) ListShares(ctx context.Context, host string, port int, user, password string) ([]string, error) {
 	executionId := ctx.Value("executionId").(string)
 	return memoizedlistShares(ctx, executionId, host, port, user, password)
+}
+
+type (
+	// SMBOptions represents configuration for authenticated SMB operations.
+	// @example
+	// ```javascript
+	// const smb = require('nuclei/smb');
+	// const client = new smb.SMBClient();
+	// const opts = new smb.SMBOptions();
+	// opts.Host = 'acme.com';
+	// opts.Port = 445;
+	// opts.User = 'Administrator';
+	// opts.Password = 'password';
+	// opts.Domain = 'ACME';
+	// const shares = client.ListSharesWithOptions(opts);
+	// ```
+	SMBOptions struct {
+		Host     string // Host is the hostname or IP of the SMB server.
+		Port     int    // Port is the SMB port (usually 445).
+		User     string // User is the username for NTLM authentication.
+		Password string // Password is the password for NTLM authentication.
+		Hash     string // Hash is an optional hex-encoded NTLM hash (pass-the-hash).
+		Domain   string // Domain is the NTLM domain / workgroup.
+		Timeout  int    // Timeout in seconds for connecting and share enumeration together (default 10).
+	}
+)
+
+// ListSharesWithOptions lists SMB share names using SMBOptions.
+// Supports domain and pass-the-hash via smbsession.
+// @example
+// ```javascript
+// const smb = require('nuclei/smb');
+// const client = new smb.SMBClient();
+// const opts = new smb.SMBOptions();
+// opts.Host = 'acme.com';
+// opts.Port = 445;
+// opts.User = 'Administrator';
+// opts.Hash = 'aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0';
+// opts.Domain = 'ACME';
+// const shares = client.ListSharesWithOptions(opts);
+// ```
+func (c *SMBClient) ListSharesWithOptions(ctx context.Context, opts SMBOptions) ([]string, error) {
+	executionId := ctx.Value("executionId").(string)
+	return listSharesWithOptions(ctx, executionId, opts)
 }
 
 // ListDir lists files and directories under path on the given share
