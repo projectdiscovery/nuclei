@@ -22,6 +22,13 @@ type SignerArgs interface {
 func NewSigner(args SignerArgs) (signer Signer, err error) {
 	switch signerArgs := args.(type) {
 	case *AWSOptions:
+		// Only fall back to the ambient AWS credential chain when no static
+		// credentials were supplied. A partial static pair is almost always a
+		// configuration error; falling back could silently sign with credentials
+		// from the host environment or shared AWS config.
+		if (signerArgs.AwsID == "") != (signerArgs.AwsSecretToken == "") {
+			return nil, errors.New("both aws-id and aws-secret must be provided together")
+		}
 		awsSigner, err := NewAwsSigner(signerArgs)
 		if err != nil {
 			awsSigner, err = NewAwsSignerFromConfig(signerArgs)

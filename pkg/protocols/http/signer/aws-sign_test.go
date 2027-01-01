@@ -59,6 +59,49 @@ func verifySigV4Header(req *http.Request, accessKey, secretKey, region, service,
 	return nil
 }
 
+func TestNewSignerRejectsPartialStaticAWSCredentials(t *testing.T) {
+	// Make ambient credentials available so this test proves that a partial
+	// static pair cannot silently fall back to the host credential chain.
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret-key")
+	t.Setenv("AWS_SESSION_TOKEN", "ambient-session-token")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	tests := []struct {
+		name string
+		opts *AWSOptions
+	}{
+		{
+			name: "missing secret",
+			opts: &AWSOptions{AwsID: "static-access-key"},
+		},
+		{
+			name: "missing access key",
+			opts: &AWSOptions{AwsSecretToken: "static-secret-key"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signer, err := NewSigner(tt.opts)
+			require.Error(t, err)
+			require.Nil(t, signer)
+			require.ErrorContains(t, err, "both aws-id and aws-secret")
+		})
+	}
+}
+
+func TestNewSignerUsesAmbientCredentialsWhenNoStaticCredentialsProvided(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret-key")
+	t.Setenv("AWS_SESSION_TOKEN", "ambient-session-token")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	signer, err := NewSigner(&AWSOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, signer)
+}
+
 func TestAWSSignerSignHTTPConcurrentScopesAndContentSHA256(t *testing.T) {
 	const (
 		accessKey = "AKIAIOSFODNN7EXAMPLE"
