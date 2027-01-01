@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	javascript "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -567,4 +568,176 @@ func TestFlowJavaScriptAliasOfMultiValueExtractTakesTheFirstValue(t *testing.T) 
 		"an alias of a multi-value extract resolves to the first value in a flow request")
 	require.Equal(t, []string{"alpha", "beta"}, executorOptions.GetTemplateCtx(target.MetaInput).GetAll()["token"],
 		"the template context keeps the list for the flow script")
+}
+
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestJavaScriptEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
+	modes := []struct {
+		name     string
+		multi    bool
+		flowExpr string
+	}{
+		{name: "multiproto", multi: true},
+		{name: "flow", flowExpr: "javascript();"},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.InteractionsCoolDownPeriod = 0
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID: "javascript-template-ctx-vars",
+			})
+			executorOptions.JsCompiler = templates.GetJsCompiler()
+			executorOptions.Verified = true
+			executorOptions.IsMultiProtocol = mode.multi
+			executorOptions.Flow = mode.flowExpr
+
+			templateVars := variables.Variable{
+				LazyEval:                  true,
+				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(3),
+			}
+			templateVars.Set("addr", "{{Host}}")
+			templateVars.Set("callback", "{{interactsh-url}}")
+			templateVars.Set("alias", "{{token}}")
+			executorOptions.Variables = templateVars
+
+			serverURL, httpClient := testutils.NewInteractshServer(t)
+			client, err := interactsh.New(&interactsh.Options{
+				ServerURL:           serverURL,
+				HTTPClient:          httpClient,
+				CacheSize:           options.InteractionsCacheSize,
+				Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+				CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+				PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+				DisableHttpFallback: true,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { client.Close() })
+			executorOptions.Interactsh = client
+
+			request := &javascript.Request{
+				ID: "javascript-template-ctx-vars",
+				Args: map[string]interface{}{
+					"addr_arg":      "{{addr}}",
+					"callback_arg":  "{{callback}}",
+					"alias_arg":     "{{alias}}",
+					"extracted_arg": "{{extracted}}",
+				},
+				Code: `function run() {
+					return {
+						success: true,
+						response: [template["addr_arg"], template["callback_arg"], template["alias_arg"], template["extracted_arg"]].join("|")
+					};
+				}
+				run();`,
+			}
+			require.NoError(t, request.Compile(executorOptions))
+
+			target := contextargs.NewWithInput(context.Background(), "https://example.com:443")
+			ctx := executorOptions.GetTemplateCtx(target.MetaInput)
+			stale := map[string]interface{}{
+				"addr":     "{{Host}}",
+				"callback": "{{interactsh-url}}",
+				"alias":    "{{token}}",
+			}
+			ctx.Merge(stale)
+			ctx.MergeTemplateVariables(stale)
+			ctx.Set("extracted", "{{Host}}")
+
+			if mode.flowExpr != "" {
+				ctx.Set("token", []string{"alpha", "beta"})
+			} else {
+				ctx.Set("token", "alpha")
+			}
+			dynamicValues := ctx.GetAll()
+			if mode.flowExpr != "" {
+				dynamicValues["token"] = "alpha"
+			}
+
+			calledSync := false
+			err = request.ExecuteWithResults(target, dynamicValues, nil, func(_ *output.InternalWrappedEvent) {
+				calledSync = true
+			})
+			require.NoError(t, err)
+			require.False(t, calledSync, "allocated interactsh URL must register async interactsh callback")
+
+			all := ctx.GetAll()
+			returned, ok := all["javascript-template-ctx-vars_response"].(map[string]interface{})
+			require.True(t, ok)
+
+			gotCallback, ok := all["callback"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, gotCallback)
+			require.NotContains(t, gotCallback, "{{interactsh-url}}")
+			require.Equal(t, "example.com|"+gotCallback+"|alpha|{{Host}}", fmt.Sprint(returned["response"]))
+
+			if mode.flowExpr != "" {
+				require.Equal(t, []string{"alpha", "beta"}, all["token"])
+			}
+
+			owned := ctx.GetTemplateVariables()
+			require.Contains(t, owned, "addr")
+			require.Contains(t, owned, "callback")
+			require.Contains(t, owned, "alias")
+			require.NotContains(t, owned, "extracted")
+			require.NotContains(t, owned, "token")
+		})
+	}
+}
+
+func TestJavascriptMultiPortEvaluatesTemplateVariablesPerPort(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-multiport-vars"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.Flow = "javascript();"
+
+	templateVars := variables.Variable{
+		LazyEval:                  true,
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+	}
+	templateVars.Set("endpoint", "{{Host}}:{{Port}}")
+	templateVars.Set("auth", "seed")
+	executorOptions.Variables = templateVars
+
+	request := &javascript.Request{
+		ID: "javascript-multiport-vars",
+		Args: map[string]interface{}{
+			"Port":         "8080,8443",
+			"endpoint_arg": "{{endpoint}}|{{auth}}",
+		},
+		Code: `template["endpoint_arg"];`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	target := contextargs.NewWithInput(context.Background(), "example.com")
+	ctx := executorOptions.GetTemplateCtx(target.MetaInput)
+	stale := map[string]interface{}{
+		"endpoint": "{{Host}}:{{Port}}",
+		"auth":     "seed",
+	}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+
+	var seen []string
+	err := request.ExecuteWithResults(target, output.InternalEvent(ctx.GetAll()), nil, func(event *output.InternalWrappedEvent) {
+		if event != nil {
+			seen = append(seen, fmt.Sprint(event.InternalEvent["response"]))
+		}
+		// Simulate an internal extractor on port 1 updating auth in templateCtx.
+		if len(seen) == 1 {
+			ctx.Set("auth", "fresh")
+		}
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"example.com:8080|seed", "example.com:8443|fresh"}, seen, "every port must evaluate template variables and preserve values extracted by earlier ports")
 }

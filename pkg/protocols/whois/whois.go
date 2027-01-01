@@ -120,14 +120,14 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	scope.AddData(request.options.Constants)
 
 	vars := request.options.Variables.EvaluateScope(scope).Values
-	variables := generators.MergeMaps(vars, defaultVars, optionVars, dynamicValues, previous)
+	variables := generators.MergeMaps(defaultVars, optionVars, dynamicValues, previous)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		variables = generators.MergeMaps(variables, dynamicValues, vars)
+		variables = generators.MergeMaps(variables, dynamicValues)
 	}
-	variables = generators.MergeMaps(variables, request.options.Constants)
+	variables = generators.MergeMaps(variables, vars, request.options.Constants)
 
 	if vardump.EnableVarDump {
 		gologger.Debug().Msgf("Whois Protocol request variables: %s\n", vardump.DumpVariables(variables))
@@ -233,7 +233,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, data)
-	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, data, variables)
 
 	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
 	if request.options.Options.Debug || request.options.Options.DebugResponse {

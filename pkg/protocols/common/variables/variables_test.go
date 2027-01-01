@@ -682,3 +682,96 @@ func TestNestedMarkerInFixedValue(t *testing.T) {
 	again := variables.Evaluate(map[string]interface{}{"Host": "other.example"})
 	require.Equal(t, "ac2d333b2ccf4a2b98cf54817d8360b9", again["digest"], "the digest follows each request")
 }
+
+func TestScopeMarkTemplateIfUnchanged(t *testing.T) {
+	templateVars := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+paths:
+  - "/admin"
+  - "/login"
+target_url: "{{BaseURL}}{{paths}}"
+overridden: "{{BaseURL}}/default"
+`), &templateVars))
+
+	initial := templateVars.EvaluateScope(NewScope()).TemplateValues
+	scope := NewScope().
+		AddData(map[string]interface{}{
+			"paths":      "/admin",
+			"target_url": initial["target_url"],
+			"overridden": "https://override.example/custom",
+		}).
+		MarkTemplateIfUnchanged(initial).
+		AddData(map[string]interface{}{"BaseURL": "https://example.com"})
+
+	got := templateVars.EvaluateScope(scope).Values
+	require.Equal(t, "/admin", got["paths"], "expanded slice element must stay data")
+	require.Equal(t, "https://example.com/admin", got["target_url"], "unchanged template variable must re-evaluate with expanded value")
+	require.Equal(t, "https://override.example/custom", got["overridden"], "overridden value must stay data")
+}
+
+func TestScopeAddDataIgnoringTemplate(t *testing.T) {
+	templateVars := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+auth: "Bearer {{token}}"
+paths:
+  - "/admin"
+  - "/login"
+`), &templateVars))
+
+	initial := templateVars.EvaluateScope(NewScope()).TemplateValues
+	// Simulate templateCtx being updated after request 1 while dynamicValues still
+	// carries the block-entry snapshot for auth alongside newly extracted token.
+	scope := NewScope().
+		AddData(map[string]interface{}{"token": "abc123"}).
+		AddTemplate(map[string]interface{}{
+			"auth":  "Bearer abc123",
+			"paths": initial["paths"],
+		}).
+		AddDataIgnoringTemplate(map[string]interface{}{
+			"auth":  initial["auth"],
+			"paths": "/admin",
+			"token": "abc123",
+		}, initial)
+
+	got := templateVars.EvaluateScope(scope).Values
+	require.Equal(t, "Bearer abc123", got["auth"], "stale block-entry template value must not shadow re-evaluation")
+	require.Equal(t, "/admin", got["paths"], "changed slice expansion must stay data")
+
+	// When a response clears template ownership and stores an extracted list as
+	// terminal data, a branch scalar equal to the block-entry snapshot must
+	// still override that list rather than being skipped.
+	seedVars := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(`auth: "seed"`), &seedVars))
+	seedInitial := seedVars.EvaluateScope(NewScope()).TemplateValues
+	branchScope := NewScope().
+		AddData(map[string]interface{}{"auth": []string{"seed", "other"}}).
+		AddDataIgnoringTemplate(map[string]interface{}{"auth": "seed"}, seedInitial)
+	require.Equal(t, "seed", seedVars.EvaluateScope(branchScope).Values["auth"])
+}
+
+func TestOmitUnchangedTemplateValues(t *testing.T) {
+	templateVars := map[string]interface{}{
+		"auth":  "Bearer {{token}}",
+		"paths": []string{"/admin", "/login"},
+	}
+
+	require.Nil(t, OmitUnchangedTemplateValues(nil, templateVars))
+
+	input := map[string]interface{}{
+		"auth":  "Bearer {{token}}",
+		"paths": []string{"/admin", "/login"},
+		"token": "abc123",
+	}
+	require.Equal(t, input, OmitUnchangedTemplateValues(input, nil))
+
+	filtered := OmitUnchangedTemplateValues(input, templateVars)
+	require.Equal(t, map[string]interface{}{"token": "abc123"}, filtered)
+	require.Contains(t, input, "auth", "input map must not be mutated")
+
+	changed := map[string]interface{}{
+		"auth":  "Bearer override",
+		"paths": "/admin",
+		"token": "abc123",
+	}
+	require.Equal(t, changed, OmitUnchangedTemplateValues(changed, templateVars))
+}

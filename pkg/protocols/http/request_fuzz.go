@@ -25,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -58,6 +59,8 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		return errors.New("empty input provided for fuzzing")
 	}
 
+	initialTemplateVars := request.options.TemplateVariables(input.MetaInput)
+
 	// ==== fuzzing when full HTTP request is provided =====
 
 	if input.MetaInput.ReqResp != nil {
@@ -68,7 +71,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 		request.addHeadersToRequest(baseRequest)
 		input.MetaInput.Input = baseRequest.String()
 		// execute with one value first to checks its applicability
-		err = request.executeAllFuzzingRules(input, previous, baseRequest, callback)
+		err = request.executeAllFuzzingRules(input, previous, initialTemplateVars, baseRequest, callback)
 		if err != nil {
 			// in case of any error, return it
 			if fuzz.IsErrRuleNotApplicable(err) {
@@ -106,7 +109,7 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 	request.addHeadersToRequest(baseRequest)
 
 	// execute with one value first to checks its applicability
-	err = request.executeAllFuzzingRules(inputx, previous, baseRequest, callback)
+	err = request.executeAllFuzzingRules(inputx, previous, initialTemplateVars, baseRequest, callback)
 	if err != nil {
 		// in case of any error, return it
 		if fuzz.IsErrRuleNotApplicable(err) {
@@ -130,9 +133,9 @@ func (request *Request) addHeadersToRequest(baseRequest *retryablehttp.Request) 
 }
 
 // executeAllFuzzingRules executes all fuzzing rules defined in template for a given base request
-func (request *Request) executeAllFuzzingRules(input *contextargs.Context, values map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
+func (request *Request) executeAllFuzzingRules(input *contextargs.Context, values, templateVars map[string]interface{}, baseRequest *retryablehttp.Request, callback protocols.OutputEventCallback) error {
 	applicable := false
-	values = generators.MergeMaps(request.filterDataMap(input), values)
+	values = generators.MergeMaps(request.filterDataMap(input), variables.OmitUnchangedTemplateValues(values, templateVars))
 	for _, rule := range request.Fuzzing {
 		select {
 		case <-input.Context().Done():

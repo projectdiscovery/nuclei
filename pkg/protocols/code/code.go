@@ -247,7 +247,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	allvars = generators.MergeMaps(allvars, dynamicValues, previous)
 	// optionvars are vars passed from CLI or env variables
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
-	scope := request.options.NewVariablesScope(allvars, optionVars, request.options.Constants)
+	scope := request.options.NewVariablesScope(allvars)
+	request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddData(previous, optionVars, request.options.Constants)
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
 	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
 	// since we evaluate variables using allvars, give precedence to variablesMap
@@ -392,6 +394,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	for _, value := range metaSrc.Variables[:templateVarCount] {
 		data[value.Name] = value.Value
 	}
+	for name, value := range variablesMap {
+		data[name] = value
+	}
 
 	data["type"] = request.Type().String()
 	if !unfinished {
@@ -424,9 +429,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, data)
 
 	// add variables from template context before matching/extraction
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-	}
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, data, nil)
 
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)

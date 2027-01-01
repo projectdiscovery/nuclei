@@ -34,6 +34,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -322,16 +323,19 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 		return errkit.New("refusing to execute unverified javascript template; sign it (-sign) or run a verified template")
 	}
 
+	initialTemplateVars := request.options.TemplateVariables(target.MetaInput)
+	portDynamicValues := variables.OmitUnchangedTemplateValues(dynamicValues, initialTemplateVars)
+
 	// Get default port(s) if specified in template
 	ports := request.getPorts()
 	if len(ports) == 0 {
-		return request.executeWithResults("", target, dynamicValues, previous, callback)
+		return request.executeWithResults("", target, portDynamicValues, previous, callback)
 	}
 
 	var errs []error
 
 	for _, port := range ports {
-		err := request.executeWithResults(port, target, dynamicValues, previous, callback)
+		err := request.executeWithResults(port, target, portDynamicValues, previous, callback)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -463,51 +467,34 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	requestOptions := request.options
 	templateCtx := request.options.GetTemplateCtx(input.MetaInput)
 
-	payloadValues := generators.BuildPayloadFromOptions(request.options.Options)
+	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
+	payloadValues := generators.CopyMap(optionVars)
 	maps.Copy(payloadValues, dynamicValues)
 
-	payloadValues["Hostname"] = hostPort
-	payloadValues["Host"] = hostname
-	payloadValues["Port"] = input.Port()
+	requestVars := map[string]interface{}{
+		"Hostname": hostPort,
+		"Host":     hostname,
+		"Port":     input.Port(),
+	}
+	maps.Copy(payloadValues, requestVars)
 
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
-	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
+	scope := request.options.NewVariablesScope(optionVars)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	if request.options.Flow != "" {
-		// A flow request receives one value per key, so a template variable that
-		// aliases a multi-value extract resolves to its first value here rather
-		// than to the whole list. The list stays in the template context, which
-		// is what the flow script reads.
-		firstValues := make(map[string]interface{}, len(dynamicValues))
-		for key, value := range dynamicValues {
-			if existing, ok := templateCtx.Get(key); ok && isFirstValueOfList(existing, value) {
-				firstValues[key] = value
-			}
-		}
-		if len(firstValues) > 0 {
-			scope.AddData(firstValues)
-		}
-	}
+	scope.AddData(dynamicValues)
+	scope.AddData(requestVars, hostnameVariables, request.options.Constants)
 
 	var interactshURLs []string
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
-	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
-	templateVariables := generators.CopyMap(evaluation.TemplateValues)
-
-	for key := range payloadValues {
-		delete(templateVariables, key)
+	variablesMap := evaluation.Values
+	interactshURLs = evaluation.InteractURLs
+	if len(evaluation.InteractURLs) > 0 && (request.options.Flow != "" || request.options.IsMultiProtocol) &&
+		!javascriptMayReadTemplate(request.Code, request.PreCondition) {
+		interactshURLs = evaluation.InteractURLsFor(request.argumentTexts()...)
 	}
 
-	for key := range request.options.Constants {
-		delete(templateVariables, key)
-	}
-
-	for key := range hostnameVariables {
-		delete(templateVariables, key)
-	}
-
-	payloadValues = generators.MergeMaps(variablesMap, payloadValues, request.options.Constants, hostnameVariables)
+	payloadValues = generators.MergeMaps(payloadValues, variablesMap, requestVars, hostnameVariables, request.options.Constants)
 
 	// export all variables to template context
 	valuesForTemplateCtx := payloadValues
@@ -525,7 +512,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		}
 	}
 	templateCtx.Merge(valuesForTemplateCtx)
-	templateCtx.MergeTemplateVariables(templateVariables)
+	templateCtx.MergeTemplateVariables(evaluation.TemplateValues)
 
 	if vardump.EnableVarDump {
 		gologger.Debug().Msgf("JavaScript Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
@@ -1060,6 +1047,39 @@ func (request *Request) getArgsCopy(input *contextargs.Context, payloadValues ma
 	argsCopy["Port"] = input.Port()
 
 	return &compiler.ExecuteArgs{Args: argsCopy}, interactshURLs, nil
+}
+
+// argumentTexts returns the raw argument and payload template text. Only
+// variables referenced by these texts belong to the request.
+func (request *Request) argumentTexts() []string {
+	texts := make([]string, 0, len(request.Args)+len(request.Payloads))
+	for _, value := range request.Args {
+		if text, ok := value.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	if request.generator != nil {
+		texts = request.generator.AppendValues(texts)
+	} else {
+		for _, value := range request.Payloads {
+			texts = append(texts, types.ToString(value))
+		}
+	}
+
+	return texts
+}
+
+// javascriptMayReadTemplate reports whether Code or PreCondition may read the
+// template object. Strings and comments count too, so an ambiguous spelling
+// keeps every callback URL.
+func javascriptMayReadTemplate(code, preCondition string) bool {
+	for _, source := range []string{code, preCondition} {
+		if strings.Contains(source, "template") || strings.Contains(source, `\u`) || strings.Contains(source, `\x`) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // evaluateArgs evaluates arguments using available payload values and returns a copy of args

@@ -163,7 +163,7 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 		// passed the bare `metadata` event which does not contain template
 		// `variables:` declarations, so {{my_var}} resolvers always failed
 		// to resolve. See https://github.com/projectdiscovery/nuclei/issues/7374.
-		resolverVars := generators.MergeMaps(vars, metadata)
+		resolverVars := generators.MergeMaps(metadata, vars)
 		if dnsClient, varErr = request.getDnsClient(request.options, resolverVars); varErr != nil {
 			if unresolvedvars.Is(varErr) {
 				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, domain, varErr)
@@ -247,9 +247,7 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 	maps.Copy(outputEvent, previous)
 	maps.Copy(outputEvent, vars)
 	// add variables from template context before matching/extraction
-	if request.options.HasTemplateCtx(input.MetaInput) {
-		outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-	}
+	request.options.MergeTemplateCtxToEvent(input.MetaInput, outputEvent, vars)
 	event := eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
 
 	dumpResponse(event, request, request.options, response.String(), question)

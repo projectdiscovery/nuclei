@@ -39,6 +39,14 @@ func TestFlowWebsocketRequestRendersFirstValueOfMultiValueExtract(t *testing.T) 
 }
 
 func TestFlowWebsocketRequestEvaluatesTemplateVariables(t *testing.T) {
+	modes := []struct {
+		name  string
+		multi bool
+		flow  string
+	}{
+		{name: "flow", flow: "websocket();"},
+		{name: "multiproto", multi: true},
+	}
 	tests := []struct {
 		name        string
 		value       string
@@ -48,39 +56,42 @@ func TestFlowWebsocketRequestEvaluatesTemplateVariables(t *testing.T) {
 		{name: "request value", value: "ws://{{Host}}[", wantAddress: "ws://example.com["},
 		{name: "extracted value", value: "ws://{{extracted}}[", extracted: "alpha", wantAddress: "ws://alpha["},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			options := testutils.DefaultOptions.Copy()
-			options.SetExecutionID(t.Name())
-			testutils.Init(options)
-			t.Cleanup(func() { testutils.Cleanup(options) })
+	for _, mode := range modes {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				options := testutils.DefaultOptions.Copy()
+				options.SetExecutionID(t.Name())
+				testutils.Init(options)
+				t.Cleanup(func() { testutils.Cleanup(options) })
 
-			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "websocket-flow-template-vars"})
-			executerOpts.Flow = "websocket();"
-			templateVars := variables.Variable{
-				LazyEval:                  true,
-				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
-			}
-			templateVars.Set("addr", tt.value)
-			executerOpts.Variables = templateVars
+				executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "websocket-flow-template-vars"})
+				executerOpts.IsMultiProtocol = mode.multi
+				executerOpts.Flow = mode.flow
+				templateVars := variables.Variable{
+					LazyEval:                  true,
+					InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+				}
+				templateVars.Set("addr", tt.value)
+				executerOpts.Variables = templateVars
 
-			request := &Request{ID: "websocket-flow-template-vars", Address: "{{addr}}"}
-			require.NoError(t, request.Compile(executerOpts))
+				request := &Request{ID: "websocket-flow-template-vars", Address: "{{addr}}"}
+				require.NoError(t, request.Compile(executerOpts))
 
-			target := contextargs.NewWithInput(context.Background(), "ws://example.com")
-			ctx := executerOpts.GetTemplateCtx(target.MetaInput)
-			if tt.extracted != "" {
-				ctx.Set("extracted", tt.extracted)
-			}
-			stale := map[string]interface{}{"addr": tt.value}
-			ctx.Merge(stale)
-			ctx.MergeTemplateVariables(stale)
-			metadata := output.InternalEvent(ctx.GetAll())
+				target := contextargs.NewWithInput(context.Background(), "ws://example.com")
+				ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+				if tt.extracted != "" {
+					ctx.Set("extracted", tt.extracted)
+				}
+				stale := map[string]interface{}{"addr": tt.value}
+				ctx.Merge(stale)
+				ctx.MergeTemplateVariables(stale)
+				metadata := output.InternalEvent(ctx.GetAll())
 
-			err := request.ExecuteWithResults(target, metadata, nil, func(*output.InternalWrappedEvent) {})
-			require.Error(t, err)
-			require.Contains(t, err.Error(), tt.wantAddress)
-			require.NotContains(t, err.Error(), "{{")
-		})
+				err := request.ExecuteWithResults(target, metadata, nil, func(*output.InternalWrappedEvent) {})
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.wantAddress)
+				require.NotContains(t, err.Error(), "{{")
+			})
+		}
 	}
 }

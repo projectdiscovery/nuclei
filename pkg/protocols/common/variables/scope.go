@@ -1,6 +1,10 @@
 package variables
 
-import "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+import (
+	"reflect"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+)
 
 // Scope contains values used while evaluating template variables.
 //
@@ -86,24 +90,85 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 	return s
 }
 
-// overridesVariable reports whether the scope supplies data for a key the
-// variables also declare, which is what replaces a value a static value was
-// worked out from.
-func (s *Scope) overridesVariable(variables *Variable) bool {
-	if s == nil {
-		return false
+func isUnchangedTemplateValue(key string, value interface{}, templateValues map[string]interface{}) bool {
+	templateValue, ok := templateValues[key]
+	return ok && reflect.DeepEqual(value, templateValue)
+}
+
+// OmitUnchangedTemplateValues returns values without keys whose value still
+// matches the template-owned snapshot in templateValues.
+func OmitUnchangedTemplateValues(values, templateValues map[string]interface{}) map[string]interface{} {
+	if len(values) == 0 || len(templateValues) == 0 {
+		return values
 	}
 
+	filtered := make(map[string]interface{}, len(values))
+	for key, value := range values {
+		if isUnchangedTemplateValue(key, value, templateValues) {
+			continue
+		}
+		filtered[key] = value
+	}
+
+	return filtered
+}
+
+// AddDataIgnoringTemplate adds terminal data values to the scope, skipping keys
+// whose value still matches the template-owned snapshot in templateValues when
+// the scope's current entry is still template-owned.
+func (s *Scope) AddDataIgnoringTemplate(values, templateValues map[string]interface{}) *Scope {
+	if s == nil {
+		return s
+	}
+
+	for key, value := range values {
+		if isUnchangedTemplateValue(key, value, templateValues) {
+			if existing, exists := s.values[key]; !exists || existing.kind == scopeValueTemplate {
+				continue
+			}
+		}
+		s.AddDataValue(key, value)
+	}
+
+	return s
+}
+
+// MarkTemplateIfUnchanged marks keys from values as template-owned unless the
+// scope already holds a different data value for the same key (for example, an
+// iterate-all expansion or runtime override in dynamicValues).
+func (s *Scope) MarkTemplateIfUnchanged(values map[string]interface{}) *Scope {
+	if s == nil {
+		return s
+	}
+
+	for key, value := range values {
+		if existing, ok := s.values[key]; ok && existing.kind == scopeValueData && !reflect.DeepEqual(existing.value, value) {
+			continue
+		}
+		s.AddTemplateValue(key, value)
+	}
+
+	return s
+}
+
+// overriddenVariableKeys returns the keys the variables declare that the scope
+// supplies as data.
+func (s *Scope) overriddenVariableKeys(variables *Variable) map[string]struct{} {
+	if s == nil {
+		return nil
+	}
+
+	overridden := make(map[string]struct{})
 	for key, value := range s.values {
 		if value.kind != scopeValueData {
 			continue
 		}
 		if _, ok := variables.Get(key); ok {
-			return true
+			overridden[key] = struct{}{}
 		}
 	}
 
-	return false
+	return overridden
 }
 
 // Values returns a plain value map for render evaluation.

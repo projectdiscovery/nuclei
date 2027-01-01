@@ -1,6 +1,7 @@
 package variables
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -102,6 +103,122 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
 	require.Equal(t, "example.com/?q={}", got["url"])
 	require.Equal(t, "false", got["flag"])
+}
+
+// TestStaticValuesOnlyDropThoseReadingOverriddenVariable covers an overridden
+// variable: static values that read it, directly or through another variable,
+// are evaluated again while unrelated static values keep their decoded value.
+func TestStaticValuesOnlyDropThoseReadingOverriddenVariable(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  scheme: "https"
+  base: "{{scheme}}://api.example.com"
+  label: "{{base}}/label"
+  fixed: "constant"
+  fixed_label: "{{fixed}}-label"
+  target: "{{Host}}/api"
+`)
+
+	require.Equal(t, map[string]interface{}{
+		"scheme":      "https",
+		"base":        "https://api.example.com",
+		"label":       "https://api.example.com/label",
+		"fixed":       "constant",
+		"fixed_label": "constant-label",
+	}, variables.staticValues)
+
+	scope := NewScope().AddData(map[string]interface{}{
+		"scheme": "http",
+		"Host":   "one.example",
+	})
+	require.Equal(t, map[string]interface{}{
+		"scheme":      "https",
+		"fixed":       "constant",
+		"fixed_label": "constant-label",
+	}, variables.keptStaticValues(scope.overriddenVariableKeys(variables)), "only static values reading the override are dropped")
+
+	got := variables.EvaluateScope(scope).Values
+
+	require.Equal(t, "http", got["scheme"])
+	require.Equal(t, "http://api.example.com", got["base"], "a value reading the overridden variable must change")
+	require.Equal(t, "http://api.example.com/label", got["label"], "a value reading it through another variable must change")
+	require.Equal(t, "constant", got["fixed"], "an unrelated static value must stay")
+	require.Equal(t, "constant-label", got["fixed_label"], "an unrelated static value read through another variable must stay")
+	require.Equal(t, "one.example/api", got["target"])
+}
+
+// TestScopeTemplateValueReuseRule covers a scope-held template value: a value
+// that reads only declared variables and helpers is reused, while a callback,
+// a value that reads a target name, and a value whose input is overridden are
+// evaluated again.
+func TestScopeTemplateValueReuseRule(t *testing.T) {
+	var helperCalls int
+	withVariableTestHelperFunction(t, "reuse_sequence", func(args ...interface{}) (interface{}, error) {
+		helperCalls++
+		return fmt.Sprintf("name-%d", helperCalls), nil
+	})
+
+	variables := decodeVariables(t, `
+variables:
+  fname: "{{reuse_sequence()}}"
+  label: "{{fname}}-label"
+  callback: "{{interactsh-url}}"
+  target: "{{Host}}/{{fname}}"
+  scheme: "https"
+  endpoint: "{{scheme}}://api.example.com"
+`)
+
+	source := &variableTestURLSource{}
+	initial := variables.EvaluateWithInteractshScope(NewScope().AddData(map[string]interface{}{
+		"Host": "one.example",
+	}), source)
+	require.Equal(t, "name-1", initial.Values["fname"])
+	require.Equal(t, "name-1-label", initial.Values["label"])
+	require.Equal(t, "one.example/name-1", initial.Values["target"])
+	require.Equal(t, "https://api.example.com", initial.Values["endpoint"])
+	require.Equal(t, 1, helperCalls)
+	require.Equal(t, 1, source.calls)
+
+	scope := NewScope().
+		AddTemplate(initial.TemplateValues).
+		AddData(map[string]interface{}{
+			"Host":   "two.example",
+			"scheme": "http",
+		})
+
+	next := variables.EvaluateWithInteractshScope(scope, source)
+	require.Equal(t, "name-1", next.Values["fname"], "a helper-only template value is reused")
+	require.Equal(t, "name-1-label", next.Values["label"], "a value reading a reused value is reused")
+	require.Equal(t, 1, helperCalls, "a reused template value must not evaluate its helper again")
+	require.Equal(t, "two.example/name-1", next.Values["target"], "a value reading a target name is evaluated again")
+	require.Equal(t, "http://api.example.com", next.Values["endpoint"], "a value whose input is overridden is evaluated again")
+	require.Equal(t, 2, source.calls, "a callback variable allocates on every evaluation")
+}
+
+// TestScopeTemplateValueWithMarkerIsNotReused covers a stored template value
+// that still has a marker: it cannot be reused even when the variable reads
+// only helpers, so the helper runs again to finish the value.
+func TestScopeTemplateValueWithMarkerIsNotReused(t *testing.T) {
+	var helperCalls int
+	withVariableTestHelperFunction(t, "reuse_marker_sequence", func(args ...interface{}) (interface{}, error) {
+		helperCalls++
+		return fmt.Sprintf("name-%d", helperCalls), nil
+	})
+
+	variables := decodeVariables(t, `
+variables:
+  fname: "{{reuse_marker_sequence()}}"
+  callback: "{{interactsh-url}}"
+`)
+
+	got := variables.EvaluateScope(NewScope().AddTemplate(map[string]interface{}{
+		"fname": "{{reuse_marker_sequence()}}",
+	}).AddData(map[string]interface{}{
+		"callback": "callback-value",
+	})).Values
+
+	require.Equal(t, "name-1", got["fname"])
+	require.Equal(t, 1, helperCalls, "a stored value with a marker is evaluated again")
 }
 
 func BenchmarkEvaluateLazyTemplate(b *testing.B) {

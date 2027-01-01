@@ -37,7 +37,11 @@ type Variable struct {
 	// scan. They are evaluated once, when the template is decoded, and reused
 	// for every request. A variable that reads a runtime value, directly or
 	// through another variable, is left out and evaluated per request.
-	staticValues                    map[string]interface{} `yaml:"-" json:"-"`
+	staticValues map[string]interface{} `yaml:"-" json:"-"`
+	// readNames holds the names each variable value reads as written, before
+	// eager decoding replaces them, so an evaluation can drop only the static
+	// values whose inputs the scope replaces.
+	readNames                       map[string][]string `yaml:"-" json:"-"`
 	utils.InsertionOrderedStringMap `yaml:"-" json:"-"`
 }
 
@@ -47,6 +51,13 @@ type Evaluation struct {
 	Values         map[string]interface{}
 	TemplateValues map[string]interface{}
 	InteractURLs   []string
+
+	// interactURLVars names the variable that produced each InteractURLs entry,
+	// and variableReads records the names each variable value reads, so a
+	// request can keep only the URLs of the variables it uses.
+	interactURLVars []string
+	variableReads   map[string][]string
+	declared        map[string]struct{}
 }
 
 func (variables Variable) JSONSchema() *jsonschema.Schema {
@@ -70,6 +81,7 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	// a variable written after it would keep the marker instead of the value.
 	variables.evalOrder = variables.orderByReference()
 	variables.staticValues = variables.evaluateStatic()
+	variables.readNames = variables.collectReadNames()
 
 	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
@@ -98,6 +110,7 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	// a variable written after it would keep the marker instead of the value.
 	variables.evalOrder = variables.orderByReference()
 	variables.staticValues = variables.evaluateStatic()
+	variables.readNames = variables.collectReadNames()
 
 	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
@@ -176,13 +189,15 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	combined := scope.clone()
 
 	// A static value was worked out from the template's own values. When the
-	// scope supplies data for a variable, anything that read that variable was
-	// worked out from a value the request replaces, so the static values are not
-	// used for this evaluation.
-	staticValues := variables.staticValues
-	if len(staticValues) > 0 && scope.overridesVariable(variables) {
-		staticValues = nil
+	// scope supplies data for a variable, a value that read that variable,
+	// directly or through another variable, was worked out from a value the
+	// request replaces, so only those static values are not used.
+	overridden := scope.overriddenVariableKeys(variables)
+	var staticValues map[string]interface{}
+	if len(variables.staticValues) > 0 {
+		staticValues = variables.keptStaticValues(overridden)
 	}
+	var reusableTemplateValues map[string]bool
 
 	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
@@ -201,6 +216,23 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 			combined.AddTemplateValue(key, staticValue)
 
 			return
+		}
+
+		// A scope-held template value is reused when the variable reads only
+		// declared variables and helpers, nothing it reads is overridden by data,
+		// and the stored value has no marker left. Every other variable is
+		// evaluated again, so a callback allocates per request.
+		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueTemplate {
+			if reusableTemplateValues == nil {
+				reusableTemplateValues = variables.reusableTemplateKeys(overridden)
+			}
+			if reusableTemplateValues[key] && !templateValueHasMarker(existingValue.value) {
+				result[key] = existingValue.value
+				templateValues[key] = existingValue.value
+				combined.AddTemplateValue(key, existingValue.value)
+
+				return
+			}
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
@@ -240,6 +272,13 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 		clone.staticValues[key] = cloneValue(key, value)
 	}
 
+	if variables.readNames != nil {
+		clone.readNames = make(map[string][]string, len(variables.readNames))
+		for key, names := range variables.readNames {
+			clone.readNames[key] = append([]string(nil), names...)
+		}
+	}
+
 	return clone
 }
 
@@ -260,6 +299,7 @@ func (variables *Variable) Set(key string, value interface{}) {
 	// variable the value it replaces did not read.
 	variables.staticValues = nil
 	variables.evalOrder = variables.orderByReference()
+	variables.readNames = variables.collectReadNames()
 }
 
 // setDecoded stores a value the template itself was decoded with. The static
@@ -292,14 +332,17 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 	templateValues := make(map[string]interface{}, variables.Len())
 	combined := scope.clone()
 
-	// A static value was worked out from the template's own values, so it is not
-	// used when the scope supplies data for a variable it may have read.
-	staticValues := variables.staticValues
-	if len(staticValues) > 0 && scope.overridesVariable(variables) {
-		staticValues = nil
+	// A static value was worked out from the template's own values, so only the
+	// values that read a variable the scope supplies data for are not used.
+	overridden := scope.overriddenVariableKeys(variables)
+	var staticValues map[string]interface{}
+	if len(variables.staticValues) > 0 {
+		staticValues = variables.keptStaticValues(overridden)
 	}
+	var reusableTemplateValues map[string]bool
 
 	var interactURLs []string
+	var interactURLVars []string
 
 	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
@@ -320,8 +363,27 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 			return
 		}
 
+		// A scope-held template value is reused when the variable reads only
+		// declared variables and helpers, nothing it reads is overridden by data,
+		// and the stored value has no marker left. Every other variable is
+		// evaluated again, so a callback allocates per request.
+		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueTemplate {
+			if reusableTemplateValues == nil {
+				reusableTemplateValues = variables.reusableTemplateKeys(overridden)
+			}
+			if reusableTemplateValues[key] && !templateValueHasMarker(existingValue.value) {
+				result[key] = existingValue.value
+				templateValues[key] = existingValue.value
+				combined.AddTemplateValue(key, existingValue.value)
+
+				return
+			}
+		}
+
 		if sliceValue, ok := value.([]interface{}); ok {
+			before := len(interactURLs)
 			sliceValue, interactURLs = evaluateSliceValueWithInteractsh(sliceValue, combined.Values(), interact, interactURLs, combined.options)
+			interactURLVars = appendURLProducer(interactURLVars, key, len(interactURLs)-before)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
@@ -330,14 +392,112 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		}
 
 		valueString := types.ToString(value)
+		before := len(interactURLs)
 		evaluated, gotURLs := renderVariableValueWithInteractsh(valueString, combined.Values(), interact, interactURLs, combined.options)
 		result[key] = evaluated
 		templateValues[key] = evaluated
 		combined.AddTemplateValue(key, evaluated)
 		interactURLs = gotURLs
+		interactURLVars = appendURLProducer(interactURLVars, key, len(interactURLs)-before)
 	})
 
-	return Evaluation{Values: result, TemplateValues: templateValues, InteractURLs: interactURLs}
+	evaluation := Evaluation{Values: result, TemplateValues: templateValues, InteractURLs: interactURLs}
+	if len(interactURLs) > 0 {
+		evaluation.interactURLVars = interactURLVars
+		evaluation.variableReads = variables.valueReferences()
+		evaluation.declared = variables.declaredNames()
+	}
+
+	return evaluation
+}
+
+// appendURLProducer records key as the producer of count Interactsh URLs.
+func appendURLProducer(producers []string, key string, count int) []string {
+	for range count {
+		producers = append(producers, key)
+	}
+
+	return producers
+}
+
+// declaredNames returns the variable names the template declares.
+func (variables *Variable) declaredNames() map[string]struct{} {
+	names := make(map[string]struct{}, variables.Len())
+	variables.ForEach(func(key string, _ interface{}) {
+		names[key] = struct{}{}
+	})
+
+	return names
+}
+
+// InteractURLsFor returns the Interactsh URLs allocated to template variables
+// that the supplied request texts read, directly or through other declared
+// variables. URLs allocated to variables the request does not read are left
+// out, so a block that does not use a callback variable does not wait for an
+// interaction before delivering its result.
+func (e Evaluation) InteractURLsFor(texts ...string) []string {
+	if len(e.InteractURLs) == 0 {
+		return e.InteractURLs
+	}
+
+	roots := make([]string, 0)
+	for _, text := range texts {
+		roots = append(roots, expressions.ReferencedNamesWithDeclared(text, e.declared)...)
+	}
+
+	return e.interactURLsFor(roots)
+}
+
+func (e Evaluation) interactURLsFor(roots []string) []string {
+	if len(e.InteractURLs) == 0 {
+		return e.InteractURLs
+	}
+
+	used := make(map[string]struct{}, len(roots))
+	queue := make([]string, 0, len(roots))
+	for _, name := range roots {
+		if _, ok := e.declared[name]; !ok {
+			continue
+		}
+		if _, seen := used[name]; seen {
+			continue
+		}
+		used[name] = struct{}{}
+		queue = append(queue, name)
+	}
+
+	for len(queue) > 0 {
+		name := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+
+		for _, read := range e.variableReads[name] {
+			if _, ok := e.declared[read]; !ok {
+				continue
+			}
+			if _, seen := used[read]; seen {
+				continue
+			}
+			used[read] = struct{}{}
+			queue = append(queue, read)
+		}
+	}
+
+	if len(used) == 0 {
+		return nil
+	}
+
+	kept := make([]string, 0, len(e.InteractURLs))
+	for index, url := range e.InteractURLs {
+		producer := ""
+		if index < len(e.interactURLVars) {
+			producer = e.interactURLVars[index]
+		}
+		if _, ok := used[producer]; ok {
+			kept = append(kept, url)
+		}
+	}
+
+	return kept
 }
 
 // evaluateVariableValue expression and returns final value.
@@ -513,6 +673,242 @@ func (variables *Variable) evaluateStatic() map[string]interface{} {
 	}
 
 	return static
+}
+
+// keptStaticValues returns the static values whose inputs the scope does not
+// replace. A static value that reads an overridden variable, directly or
+// through another variable, is left out so it is evaluated again.
+func (variables *Variable) keptStaticValues(overridden map[string]struct{}) map[string]interface{} {
+	if len(variables.staticValues) == 0 {
+		return nil
+	}
+
+	if len(overridden) == 0 {
+		return variables.staticValues
+	}
+
+	dirty := variables.dirtyFromData(overridden)
+	kept := make(map[string]interface{}, len(variables.staticValues))
+	for key, value := range variables.staticValues {
+		if !dirty[key] {
+			kept[key] = value
+		}
+	}
+
+	return kept
+}
+
+// reusableTemplateKeys returns the variables whose scope-held template value
+// can be used again: the variable reads only declared variables and helpers,
+// directly or through another variable, and none of its inputs are supplied as
+// data by the scope.
+func (variables *Variable) reusableTemplateKeys(overridden map[string]struct{}) map[string]bool {
+	local := variables.localTemplateReads()
+	dirty := variables.dirtyFromData(overridden)
+	reusable := make(map[string]bool, variables.Len())
+
+	for key, localOnly := range local {
+		if localOnly && !dirty[key] {
+			reusable[key] = true
+		}
+	}
+
+	return reusable
+}
+
+// localTemplateReads reports, for each variable, whether its value reads only
+// declared variables and helpers, directly or through another variable.
+func (variables *Variable) localTemplateReads() map[string]bool {
+	references := variables.valueReferences()
+	declared := make(map[string]struct{}, variables.Len())
+	variables.ForEach(func(key string, _ interface{}) {
+		declared[key] = struct{}{}
+	})
+
+	local := make(map[string]bool, len(references))
+	for key, names := range references {
+		local[key] = true
+		for _, name := range names {
+			if _, ok := declared[name]; ok {
+				continue
+			}
+			if isTemplateExpressionReference(name) {
+				continue
+			}
+			local[key] = false
+
+			break
+		}
+	}
+
+	for changed := true; changed; {
+		changed = false
+		for key, names := range references {
+			if !local[key] {
+				continue
+			}
+			for _, name := range names {
+				if _, ok := declared[name]; !ok {
+					continue
+				}
+				if !local[name] {
+					local[key] = false
+					changed = true
+
+					break
+				}
+			}
+		}
+	}
+
+	return local
+}
+
+// isTemplateExpressionReference reports whether a reference that is not a
+// declared variable is an expression or helper call marker written in a value,
+// rather than an undeclared runtime name such as interactsh-url or Host.
+func isTemplateExpressionReference(name string) bool {
+	if isPlainTemplateName(name) {
+		return false
+	}
+	_, err := govaluate.NewEvaluableExpressionWithFunctions(name, dsl.HelperFunctions)
+
+	return err == nil
+}
+
+// isPlainTemplateName reports whether a reference is written as a plain
+// placeholder name rather than an expression or helper call.
+func isPlainTemplateName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for index := 0; index < len(name); index++ {
+		switch char := name[index]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '-' || char == '.':
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// templateValueHasMarker reports whether a stored template value still holds a
+// template marker and therefore cannot be reused as a finished value.
+func templateValueHasMarker(value interface{}) bool {
+	switch typed := value.(type) {
+	case string:
+		return strings.Contains(typed, marker.ParenthesisOpen) || strings.Contains(typed, marker.General)
+	case []interface{}:
+		for _, item := range typed {
+			if templateValueHasMarker(item) {
+				return true
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range typed {
+			if templateValueHasMarker(key) || templateValueHasMarker(item) {
+				return true
+			}
+		}
+	case map[interface{}]interface{}:
+		for key, item := range typed {
+			if templateValueHasMarker(key) || templateValueHasMarker(item) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// dirtyFromData reports which variables read, directly or through another
+// variable, a key the scope supplies as data.
+func (variables *Variable) dirtyFromData(data map[string]struct{}) map[string]bool {
+	dirty := make(map[string]bool, variables.Len())
+	if len(data) == 0 {
+		return dirty
+	}
+
+	references := variables.valueReferences()
+	for changed := true; changed; {
+		changed = false
+
+		for key, names := range references {
+			if dirty[key] {
+				continue
+			}
+
+			for _, name := range names {
+				if _, ok := data[name]; ok || dirty[name] {
+					dirty[key] = true
+					changed = true
+
+					break
+				}
+			}
+		}
+	}
+
+	return dirty
+}
+
+// valueReferences returns the names each variable value reads as written.
+func (variables *Variable) valueReferences() map[string][]string {
+	if variables.readNames != nil {
+		return variables.readNames
+	}
+
+	return variables.collectReadNames()
+}
+
+// collectReadNames records the names each variable value reads as written.
+func (variables *Variable) collectReadNames() map[string][]string {
+	names := make([]string, 0, variables.Len())
+	values := make(map[string]string, variables.Len())
+
+	variables.ForEach(func(key string, value interface{}) {
+		names = append(names, key)
+		if isDataValue(value) {
+			values[key] = renderableText(value)
+
+			return
+		}
+
+		values[key] = types.ToString(value)
+	})
+
+	declared := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		declared[name] = struct{}{}
+	}
+
+	references := make(map[string][]string, len(names))
+	for _, name := range names {
+		seen := make(map[string]struct{})
+		var reads []string
+
+		for _, ref := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			reads = append(reads, ref)
+		}
+
+		for _, ref := range expressions.ReferencedNamesForValue(values[name], declared, name) {
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			reads = append(reads, ref)
+		}
+
+		references[name] = reads
+	}
+
+	return references
 }
 
 // runtimeDependent reports, for each variable, whether its value reads anything

@@ -167,11 +167,19 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 
 	baseValues := input.Values
 	baseInteractURLs := append([]string(nil), input.InteractURLs...)
+	var templateVars map[string]interface{}
+	if rule.options != nil && input.Input != nil {
+		templateVars = rule.options.TemplateVariables(input.Input.MetaInput)
+	}
 	if rule.generator == nil {
 		for _, component := range finalComponentList {
 			optionVars := rule.options.Options.Vars.AsMap()
 			constants := rule.options.Constants
-			dataValues := rule.options.NewVariablesScope(baseValues, optionVars, constants)
+			dataValues := rule.options.NewVariablesScope()
+			if len(templateVars) > 0 {
+				dataValues.AddTemplate(templateVars)
+			}
+			dataValues.AddData(baseValues, optionVars, constants)
 			// Render variables once, allocating their interactsh URLs. The
 			// output may contain runtime data, so it is never rendered again.
 			evaluation := rule.options.Variables.EvaluateWithInteractshScope(dataValues, rule.options.Interactsh)
@@ -194,7 +202,7 @@ mainLoop:
 				continue mainLoop
 			}
 			var interactURLs []string
-			input.Values, interactURLs = rule.prepareGeneratorValues(values, baseValues)
+			input.Values, interactURLs = rule.prepareGeneratorValuesWithTemplateVars(values, baseValues, templateVars)
 			input.InteractURLs = mergeInteractURLs(baseInteractURLs, interactURLs)
 
 			if err := rule.executeRuleValues(input, component); err != nil {
@@ -239,9 +247,17 @@ func mergeInteractURLs(base, urls []string) []string {
 }
 
 func (rule *Rule) prepareGeneratorValues(values, baseValues map[string]interface{}) (map[string]interface{}, []string) {
+	return rule.prepareGeneratorValuesWithTemplateVars(values, baseValues, nil)
+}
+
+func (rule *Rule) prepareGeneratorValuesWithTemplateVars(values, baseValues, templateVars map[string]interface{}) (map[string]interface{}, []string) {
 	optionVars := rule.options.Options.Vars.AsMap()
 	constants := rule.options.Constants
-	evaluationValues := rule.options.NewVariablesScope(values, baseValues, optionVars, constants)
+	evaluationValues := rule.options.NewVariablesScope()
+	if len(templateVars) > 0 {
+		evaluationValues.AddTemplate(templateVars)
+	}
+	evaluationValues.AddData(values, baseValues, optionVars, constants)
 	evaluation := rule.options.Variables.EvaluateWithInteractshScope(evaluationValues, rule.options.Interactsh)
 	evaluatedValues, interactURLs := evaluation.Values, evaluation.InteractURLs
 	inputValues, dataKeys := mergeFuzzValueLayers(

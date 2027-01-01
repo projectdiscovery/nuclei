@@ -145,10 +145,12 @@ func (f *FlowExecutor) Compile() error {
 
 	// we support loading variables from files in variables , cli options and constants
 	// try to load if files exist
+	loadedFromFile := make(map[string]struct{})
 	for k, v := range allVars {
 		if str, ok := v.(string); ok && len(str) < 150 && fileutil.FileExists(str) {
 			if value, err := f.ReadDataFromFile(str); err == nil {
 				allVars[k] = value
+				loadedFromFile[k] = struct{}{}
 			} else {
 				f.ctx.LogWarning("could not load file '%s' for variable '%s': %s", str, k, err)
 			}
@@ -162,6 +164,10 @@ func (f *FlowExecutor) Compile() error {
 		}
 
 		if _, ok := optionVars[key]; ok {
+			continue
+		}
+
+		if _, ok := loadedFromFile[key]; ok {
 			continue
 		}
 

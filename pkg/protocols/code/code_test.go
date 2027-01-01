@@ -303,6 +303,99 @@ func TestInterpretEnvVarsBashRefInsidePythonGetenv(t *testing.T) {
 	require.Equal(t, "x = os.getenv('NO_SUCH_VAR')", interpretEnvVars("x = os.getenv('NO_SUCH_VAR')", vars))
 }
 
+func TestCodeProtocolEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
+	modes := []struct {
+		name      string
+		configure func(*protocols.ExecutorOptions)
+	}{
+		{
+			name: "multiproto",
+			configure: func(opts *protocols.ExecutorOptions) {
+				opts.IsMultiProtocol = true
+			},
+		},
+		{
+			name: "flow",
+			configure: func(opts *protocols.ExecutorOptions) {
+				opts.Flow = "code();"
+			},
+		},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.EnableCodeTemplates = true
+			options.InteractionsCoolDownPeriod = 0
+			testutils.Init(options)
+			t.Cleanup(func() {
+				testutils.Cleanup(options)
+			})
+
+			request, info := newTestRequest(t, []string{"sh"}, `printf '%s|%s|%s' "$target_url" "$callback" "$extracted"`)
+			executerOpts := testutils.NewMockExecuterOptions(options, info)
+			executerOpts.Verified = true
+			mode.configure(executerOpts)
+
+			templateVars := variables.Variable{
+				LazyEval:                  true,
+				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(3),
+			}
+			templateVars.Set("target_url", "{{BaseURL}}/admin")
+			templateVars.Set("callback", "{{interactsh-url}}")
+			templateVars.Set("items", []interface{}{"alpha", "beta"})
+			executerOpts.Variables = templateVars
+
+			serverURL, httpClient := testutils.NewInteractshServer(t)
+			client, err := interactsh.New(&interactsh.Options{
+				ServerURL:           serverURL,
+				HTTPClient:          httpClient,
+				CacheSize:           options.InteractionsCacheSize,
+				Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+				CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+				PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+				DisableHttpFallback: true,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { client.Close() })
+			executerOpts.Interactsh = client
+
+			require.NoError(t, request.Compile(executerOpts))
+
+			target := contextargs.NewWithInput(context.Background(), "https://example.com")
+			ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+			stale := map[string]interface{}{
+				"target_url": "{{BaseURL}}/admin",
+				"callback":   "{{interactsh-url}}",
+				"items":      []interface{}{"alpha", "beta"},
+			}
+			ctx.Merge(stale)
+			ctx.MergeTemplateVariables(stale)
+			// Runtime extracted data with marker syntax must stay literal.
+			ctx.Set("extracted", "{{BaseURL}}")
+
+			var gotEvent output.InternalEvent
+			err = request.ExecuteWithResults(target, output.InternalEvent(ctx.GetAll()), nil, func(event *output.InternalWrappedEvent) {
+				gotEvent = event.InternalEvent
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, gotEvent)
+
+			gotURL := gotEvent["target_url"]
+			require.Equal(t, "https://example.com/admin", gotURL, "event must keep evaluated template variable")
+			gotCallback, ok := gotEvent["callback"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, gotCallback)
+			require.NotContains(t, gotCallback, "{{interactsh-url}}")
+			require.Equal(t, gotCallback, gotEvent["interactsh-url"])
+			require.Equal(t, "https://example.com/admin|"+gotCallback+"|{{BaseURL}}", gotEvent["response"])
+			require.Equal(t, "{{BaseURL}}", gotEvent["extracted"])
+			require.Equal(t, []interface{}{"alpha", "beta"}, gotEvent["items"], "event must preserve typed slice template variable")
+		})
+	}
+}
+
 // a script that never finished has no response: a cancelled scan reports the
 // stop instead of matching the empty output as a result
 func TestCodeProtocolStopsWhenTheContextIsCancelled(t *testing.T) {

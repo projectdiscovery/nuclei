@@ -241,6 +241,7 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	// Requests within race condition should be dumped once and the output prefilled to allow DSL language to work
 	// This will introduce a delay and will populate in hacky way the field "request" of outputEvent
 	generator := request.newGenerator(false)
+	generator.snapshotTemplateVars(input.MetaInput)
 
 	inputData, payloads, ok := generator.nextValue()
 	if !ok {
@@ -282,6 +283,7 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	// Pre-Generate requests
 	for i := 0; i < request.RaceNumberRequests; i++ {
 		generator := request.newGenerator(false)
+		generator.snapshotTemplateVars(input.MetaInput)
 		inputData, payloads, ok := generator.nextValue()
 		if !ok {
 			break
@@ -562,6 +564,7 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 
 	// iterate payloads and make requests
 	generator := request.newGenerator(false)
+	generator.snapshotTemplateVars(input.MetaInput)
 	taken := 0
 
 	defer func() { request.countUntaken(generator, taken) }()
@@ -681,6 +684,7 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 // executeTurboHTTP executes turbo http request for a URL
 func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	generator := request.newGenerator(false)
+	generator.snapshotTemplateVars(input.MetaInput)
 	taken := 0
 
 	defer func() { request.countUntaken(generator, taken) }()
@@ -957,6 +961,7 @@ func unsentAfterStop(remaining int, processed bool) int {
 }
 
 func (request *Request) executeSequentialHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback, generator *requestGenerator, accounted *atomic.Int64, stopOnMatch *atomic.Bool) error {
+	generator.snapshotTemplateVars(input.MetaInput)
 	countAccounted := func(count int64) {
 		if accounted != nil {
 			accounted.Add(count)
@@ -2916,9 +2921,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		// add response fields to template context and merge templatectx variables to output event
 		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
-		if request.options.HasTemplateCtx(input.MetaInput) {
-			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-		}
+		request.options.MergeTemplateCtxToEvent(input.MetaInput, outputEvent, generatedRequest.dynamicValues)
 		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"math/rand"
+	"slices"
 
 	"github.com/pkg/errors"
 
@@ -144,6 +145,25 @@ type Iterator struct {
 	// order instead of the sequential order of the payload sets, and uses
 	// O(1) memory instead of materialising the whole index space.
 	perm *randomPermutation
+}
+
+// AppendValues appends every loaded payload value to dst and returns the
+// resulting slice.
+func (g *PayloadGenerator) AppendValues(dst []string) []string {
+	if g == nil {
+		return dst
+	}
+
+	total := 0
+	for _, values := range g.payloads {
+		total += len(values)
+	}
+	dst = slices.Grow(dst, total)
+	for _, values := range g.payloads {
+		dst = append(dst, values...)
+	}
+
+	return dst
 }
 
 // NewIterator creates a new iterator for the payloads generator

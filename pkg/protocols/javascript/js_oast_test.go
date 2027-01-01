@@ -12,6 +12,63 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 )
 
+func TestJavascriptMayReadTemplate(t *testing.T) {
+	tests := []struct {
+		name         string
+		code         string
+		preCondition string
+		want         bool
+	}{
+		{
+			name: "plain script",
+			code: `module.exports = { success: true }`,
+			want: false,
+		},
+		{
+			name: "template property",
+			code: `return { success: template.oast !== "" }`,
+			want: true,
+		},
+		{
+			name: "whole template object",
+			code: `run(template)`,
+			want: true,
+		},
+		{
+			name: "template in comment",
+			code: "// template\nreturn { success: true }",
+			want: true,
+		},
+		{
+			name: "template in string",
+			code: `return { response: "template" }`,
+			want: true,
+		},
+		{
+			name:         "template in precondition",
+			code:         `module.exports = { success: true }`,
+			preCondition: `template.oast !== ""`,
+			want:         true,
+		},
+		{
+			name: "unicode escape",
+			code: `return { success: \u0074emplate["oa\u0073t"] !== "" }`,
+			want: true,
+		},
+		{
+			name: "hex escape",
+			code: `return { response: "\x74emplate" }`,
+			want: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, javascriptMayReadTemplate(test.code, test.preCondition))
+		})
+	}
+}
+
 func TestGeneratorPayloadInteractshMarkerRendersBeforeArgs(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.InteractionsCoolDownPeriod = 0
