@@ -12,6 +12,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -54,9 +56,11 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	if base.interactshClient != nil {
 		u.executerOpts.InteractshScope = base.interactshClient.NewRequestScope()
 	}
-	if opts.ShouldUseHostError() && base.hostErrCache != nil {
-		u.executerOpts.HostErrorsCache = base.hostErrCache
+	hostErrors, err := ephemeralHostErrors(base, opts)
+	if err != nil {
+		return nil, err
 	}
+	u.executerOpts.HostErrorsCache = hostErrors
 	u.executerOpts.AttachScanFeatures()
 	if opts.RateLimitMinute > 0 {
 		opts.RateLimit = opts.RateLimitMinute
@@ -67,6 +71,30 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	}
 	u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, opts.RateLimit, opts.RateLimitDuration)
 	return u, nil
+}
+
+// ephemeralHostErrors returns the host errors cache of one execution, built
+// from its own options: the engine's host errors cache unless the execution
+// turns host errors off, wrapped with the execution's host stop rules. The
+// engine's rules share their stopped hosts with every execution that uses them.
+func ephemeralHostErrors(base *NucleiEngine, opts *types.Options) (hosterrorscache.CacheInterface, error) {
+	// a nil *hosterrorscache.Cache must not become a non-nil interface
+	var hostErrors hosterrorscache.CacheInterface
+	if opts.ShouldUseHostError() && base.hostErrCache != nil {
+		hostErrors = base.hostErrCache
+	}
+	switch {
+	case opts.HostStopMatchersFile == "":
+		return hostErrors, nil
+	case base.hostStopCache != nil && opts.HostStopMatchersFile == base.opts.HostStopMatchersFile:
+		return base.hostStopCache.WithInner(hostErrors), nil
+	default:
+		rules, err := hoststop.Load(opts.HostStopMatchersFile)
+		if err != nil {
+			return nil, err
+		}
+		return hoststop.New(hostErrors, rules), nil
+	}
 }
 
 // restoreBaseExcludeTags re-adds any of the engine's baseline excluded tags that

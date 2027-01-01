@@ -127,7 +127,11 @@ func (t *sharingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	// The stored 3xx never went through the transport below for this request,
 	// so a Location the client cannot parse is kept for this one here.
-	return captureUnresolvableRedirect(req, entry.response.copyFor(req)), nil
+	copied := entry.response.copyFor(req)
+	// The copy's request is marked, so a caller can tell that no request
+	// reached the target for it.
+	copied.Request = req.WithContext(context.WithValue(req.Context(), servedSharedKey{}, true))
+	return captureUnresolvableRedirect(req, copied), nil
 }
 
 // Unwrap returns the underlying transport, so reporting clients that need TLS
@@ -261,6 +265,14 @@ func (s *storedResponse) copyFor(req *http.Request) *http.Response {
 	}
 	resp.Request = req
 	return &resp
+}
+
+type servedSharedKey struct{}
+
+// ServedShared reports whether resp is a copy of the response another template
+// got for the same request, so this request never reached the target.
+func ServedShared(resp *http.Response) bool {
+	return resp != nil && resp.Request != nil && resp.Request.Context().Value(servedSharedKey{}) != nil
 }
 
 // pickedUserAgentKey carries the User-Agent nuclei picked for a request.

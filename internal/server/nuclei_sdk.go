@@ -30,6 +30,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
 	browserEngine "github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -91,22 +92,11 @@ func newNucleiExecutor(opts *NucleiExecutorOptions) (*nucleiExecutor, error) {
 		Logger:              opts.Logger,
 	}
 
-	if opts.Options.ShouldUseHostError() {
-		maxHostError := opts.Options.MaxHostError
-		if maxHostError == 30 {
-			maxHostError = 100 // auto adjust for fuzzings
-		}
-		if opts.Options.TemplateThreads > maxHostError {
-			opts.Logger.Info().Msgf("Adjusting max-host-error to the concurrency value: %d", opts.Options.TemplateThreads)
-
-			maxHostError = opts.Options.TemplateThreads
-		}
-
-		cache := hosterrorscache.New(maxHostError, hosterrorscache.DefaultMaxHostsCount, opts.Options.TrackError)
-		cache.SetVerbose(opts.Options.Verbose)
-
-		executorOpts.HostErrorsCache = cache
+	hostErrors, err := newHostErrorsCache(opts)
+	if err != nil {
+		return nil, err
 	}
+	executorOpts.HostErrorsCache = hostErrors
 
 	if opts.Options.HostBackoff {
 		executorOpts.HostBackoff = hostbackoff.New(hostbackoff.Config{Max: opts.Options.HostBackoffMax})
@@ -144,6 +134,36 @@ func newNucleiExecutor(opts *NucleiExecutorOptions) (*nucleiExecutor, error) {
 		options:      opts,
 		executorOpts: executorOpts,
 	}, nil
+}
+
+// newHostErrorsCache returns the host errors cache of the DAST executor (nil
+// when host errors are off), wrapped with the host stop rules when there are.
+func newHostErrorsCache(opts *NucleiExecutorOptions) (hosterrorscache.CacheInterface, error) {
+	var hostErrors hosterrorscache.CacheInterface
+	if opts.Options.ShouldUseHostError() {
+		maxHostError := opts.Options.MaxHostError
+		if maxHostError == 30 {
+			maxHostError = 100 // auto adjust for fuzzings
+		}
+		if opts.Options.TemplateThreads > maxHostError {
+			opts.Logger.Info().Msgf("Adjusting max-host-error to the concurrency value: %d", opts.Options.TemplateThreads)
+
+			maxHostError = opts.Options.TemplateThreads
+		}
+
+		cache := hosterrorscache.New(maxHostError, hosterrorscache.DefaultMaxHostsCount, opts.Options.TrackError)
+		cache.SetVerbose(opts.Options.Verbose)
+
+		hostErrors = cache
+	}
+	if opts.Options.HostStopMatchersFile != "" {
+		rules, err := hoststop.Load(opts.Options.HostStopMatchersFile)
+		if err != nil {
+			return nil, err
+		}
+		hostErrors = hoststop.New(hostErrors, rules)
+	}
+	return hostErrors, nil
 }
 
 // proxifyRequest is a request for proxify

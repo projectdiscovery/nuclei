@@ -792,6 +792,28 @@ func WithRedirectBackoff(ctx context.Context, wait func(context.Context, string)
 	return context.WithValue(ctx, redirectBackoffWaitKey{}, wait)
 }
 
+type redirectStoppedKey struct{}
+
+// WithRedirectStopped attaches a check to ctx that CheckRedirect asks before it
+// follows a redirect: a hop to a host that stopped reports true, and the
+// redirect is then reported as the response it is, so the stopped host gets
+// nothing more, not even through another host that redirects to it.
+func WithRedirectStopped(ctx context.Context, stopped func(target string) bool) context.Context {
+	if stopped == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectStoppedKey{}, stopped)
+}
+
+// redirectsToStoppedHost reports whether req goes to a host that stopped.
+func redirectsToStoppedHost(req *http.Request) bool {
+	if req == nil || req.URL == nil {
+		return false
+	}
+	stopped, _ := req.Context().Value(redirectStoppedKey{}).(func(string) bool)
+	return stopped != nil && stopped(req.URL.String())
+}
+
 type redirectRateLimitKey struct{}
 
 // WithRedirectRateLimit attaches a rate-limit take to ctx so CheckRedirect
@@ -872,6 +894,10 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 	return func(req *http.Request, via []*http.Request) error {
 		if err := policy(req, via); err != nil {
 			return err
+		}
+		// Checked before any wait, so a hop that is not sent spends no slot.
+		if redirectsToStoppedHost(req) {
+			return http.ErrUseLastResponse
 		}
 		// The host's backoff comes first, in the order request.rateLimitTake
 		// uses: a slot taken while the hop still waits for its host's backoff

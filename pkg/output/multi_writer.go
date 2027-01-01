@@ -47,6 +47,13 @@ func (mw *MultiWriter) Request(templateID, url, requestType string, err error) {
 	}
 }
 
+// RequestWithDetail logs a request with its detail to every writer that supports it.
+func (mw *MultiWriter) RequestWithDetail(templateID, url, requestType string, detail *RequestDetail, err error) {
+	for _, writer := range mw.writers {
+		LogRequest(writer, templateID, url, requestType, detail, err)
+	}
+}
+
 func (mw *MultiWriter) WriteStoreDebugData(host, templateID, eventType string, data string) {
 	for _, writer := range mw.writers {
 		writer.WriteStoreDebugData(host, templateID, eventType, data)

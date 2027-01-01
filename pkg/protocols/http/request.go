@@ -45,6 +45,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -2064,8 +2065,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	// A request that fails from here on counts as one error, so its caller
-	// counts the request only. A skipped request counts as neither an error nor
-	// a failure of the host.
+	// counts the request only. A skipped request, such as a variable left
+	// unresolved or an address found down after the body budget wait, counts as
+	// neither an error nor a failure of the host.
 	defer func() {
 		if err != nil && !errors.Is(err, ErrMissingVars) && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			request.options.Progress.IncrementErrorsBy(1)
@@ -2079,6 +2081,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			return err
 		}
 		defer releaseBody()
+		// a large body can wait for the budget while another response stops
+		// or fails the address, so it is checked again before sending
+		if request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			return hosterrorscache.ErrUnresponsiveHost
+		}
 	}
 	// The chain keeps the budget it had without counting the queueing a hop
 	// serves: the deadline below moves out by the wait that happened (see
@@ -2257,6 +2264,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// refused reports that an attempt was answered with a status the limiter
 	// reads as overload, even when a Retry-After resend then got another answer.
 	refused := false
+	// exchangeStarted is when the last exchange began, the send time the trace
+	// log reports.
+	exchangeStarted := time.Now()
+	// traceRequest writes the trace log line of this request with its detail.
+	// resp is the final response, nil when none came.
+	traceRequest := func(resp *http.Response, statusCode, responseBytes int, stopped string, err error) {
+		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(),
+			request.traceDetail(generatedRequest, resp, fromCache && !sent, exchangeStarted, exchangeDuration, statusCode, responseBytes, stopped), err)
+	}
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
 		var ticket *hostlimit.Ticket
@@ -2292,6 +2308,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				resp, err := generatedRequest.pipelinedClient.DoRaw(
 					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
 					generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
@@ -2312,6 +2329,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(pipelineBase)
 				startSendTimeout()
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				if sentOnce {
 					rewindRequestBody(generatedRequest.request)
 				}
@@ -2380,6 +2398,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
 			exchangeStart := time.Now()
+			exchangeStarted = exchangeStart
 			// the body is built per attempt, so a resend sends the whole payload
 			// rather than the reader the refused attempt exhausted
 			attempt := *rawOpts
@@ -2521,6 +2540,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(
 					generatedRequest.request.Context(), request.options.RateLimitTakeContext))
 			}
+			// A redirect to a host that a host stop rule stopped is not followed:
+			// the origin's redirect is the response.
+			if stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache); ok {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectStopped(
+					generatedRequest.request.Context(), func(next string) bool {
+						_, stopped := stopCache.Stopped(hosterrorscache.TargetContextForURL(input, next))
+						return stopped
+					}))
+			}
 			baseContext := generatedRequest.request.Context()
 			attempt := 0
 			sendNormal := func(retryBudget int) (*http.Response, int, error) {
@@ -2552,6 +2580,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				startSendTimeout()
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				resp, err := executingClient.Do(generatedRequest.request)
 				if err != nil {
 					if kept := httpclientpool.TakeRedirectFallback(attemptContext); kept != nil {
@@ -2622,6 +2651,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(revertContext)
 				startSendTimeout()
 				revertStart := time.Now()
+				exchangeStarted = revertStart
 				resp, err = executingClient.Do(generatedRequest.request)
 				if err != nil {
 					if kept := httpclientpool.TakeRedirectFallback(revertContext); kept != nil {
@@ -2708,7 +2738,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
 			_ = resp.Body.Close()
 		}
-		request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
+		// a response can come with an error (a redirect wait that failed): its
+		// status is still reported, its body is already closed
+		errStatus := 0
+		if resp != nil {
+			errStatus = resp.StatusCode
+		}
+		traceRequest(resp, errStatus, -1, "", err)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
@@ -2761,7 +2797,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	gologger.Verbose().Msgf("[%s] Sent HTTP request to %s", request.options.TemplateID, formedURL)
-	request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
+	// with -trace-log-detail the request is logged once its response is read (status, size)
+	traced := !request.options.Options.TraceLogDetail
+	if traced {
+		request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
+	}
 
 	duration := exchangeDuration
 
@@ -2808,6 +2848,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	for respChain.Has() {
 		// fill buffers, read response body and reuse connection
 		if err := respChain.Fill(); err != nil {
+			if !traced {
+				traceRequest(resp, resp.StatusCode, -1, "", err)
+			}
 			return errors.Wrap(err, "could not generate response chain")
 		}
 
@@ -2876,6 +2919,57 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 		finalEvent := make(output.InternalEvent)
 
+		outputEvent := request.responseToDSLMap(respChain.Response(), input.MetaInput.Input, matchedURL, convUtil.String(dumpedRequest.data), fullResponseStr, bodyStr, headersStr, duration, generatedRequest.meta)
+		if request.keepsRawResponse() {
+			outputEvent["raw_body"] = respChain.RawBodyString()
+			outputEvent["raw_response"] = respChain.RawFullResponseString()
+		}
+		// the address the checks before sending use, which follows a @Host
+		// override and the request's scheme
+		target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
+		// A response that matches a host stop rule stops the host that served it:
+		// nothing more is sent to it, not even an analyzer's probes, nothing is
+		// matched on the block page, and none of it reaches the template context
+		// that later requests and protocols read. The rules read the response as
+		// received, before that context (a flow's set("body", ...)) is merged
+		// over it, and only a response the host gave now: a replay from the
+		// project file or the HTTP cache says nothing about the host today.
+		stopCache, stopRules := request.options.HostErrorsCache.(*hoststop.Cache)
+		if stopRules && finalResponse && !(fromCache && !sent) && !httpcache.ServedFromCache(respChain.Response()) {
+			if stopped := stopCache.Match(outputEvent, request.Match); stopped != "" {
+				stopTarget := target
+				// after followed redirects the block page is the last host's
+				if final := respChain.Request(); final != nil && final.Response != nil && final.URL != nil {
+					stopTarget = hosterrorscache.TargetContextForURL(target, final.URL.String())
+				}
+				// in-flight responses that match too do not repeat the warning
+				if stopCache.Stop(stopTarget, stopped) {
+					gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, stopTarget.MetaInput.Address(), stopped)
+				}
+				// -debug-resp and -store-resp still show the page that stopped the host
+				dumpResponse(&output.InternalWrappedEvent{}, request, getFullResponse(), formedURL, respChain.Response().Header.Get("Content-Type"), respChain.Body().Len() >= maxBodylimit, input.MetaInput.Input)
+				if !traced {
+					traceRequest(resp, statusCode, respChain.Body().Len(), stopped, nil)
+					traced = true
+				}
+				return errx
+			}
+		}
+		// add response fields to template context and merge templatectx variables to output event
+		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
+		if request.options.HasTemplateCtx(input.MetaInput) {
+			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+		}
+		// the analyzer's client is looked up by the host as sent, port included
+		analyzerHost := hostname
+		hostname = hostWithoutPort(hostname)
+		outputEvent["curl-command"] = curlCommand
+
+		if !traced {
+			traceRequest(resp, statusCode, respChain.Body().Len(), "", nil)
+			traced = true
+		}
+
 		if request.Analyzer != nil {
 			analyzer := analyzers.GetAnalyzer(request.Analyzer.Name)
 			// Reuse the request's client so the analyzer inherits its cookie jar,
@@ -2883,10 +2977,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			// fall back to a per-host lookup.
 			analyzerClient := executingClient
 			if analyzerClient == nil {
-				analyzerClient = request.getHTTPClientForHost(hostname)
+				analyzerClient = request.getHTTPClientForHost(analyzerHost)
 			}
 			if analyzerClient == nil {
-				gologger.Warning().Msgf("Could not get http client for analyzer %s on %s, skipping analysis\n", request.Analyzer.Name, hostname)
+				gologger.Warning().Msgf("Could not get http client for analyzer %s on %s, skipping analysis\n", request.Analyzer.Name, analyzerHost)
 			} else {
 				analysisMatched, analysisDetails, err := analyzer.Analyze(&analyzers.Options{
 					FuzzGenerated:      generatedRequest.fuzzGeneratedRequest,
@@ -2895,11 +2989,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					AnalyzerParameters: request.Analyzer.Parameters,
 					ProbeTimeout:       request.probeTimeout(sendBudget),
 					// Analyzer probes share the scan's rate limit and host backoff.
-					RateLimitTake: func() {
-						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
+					// Another request may stop the address while the analysis
+					// runs, so each probe checks it after its wait.
+					RateLimitTake: func() error {
+						if err := request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input)); err != nil {
+							return err
+						}
+						if request.isUnresponsiveAddress(target) {
+							return hosterrorscache.ErrUnresponsiveHost
+						}
+						return nil
 					},
 				})
-				if err != nil {
+				if err != nil && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 					gologger.Warning().Msgf("Could not analyze response: %v\n", err)
 				}
 				if analysisMatched {
@@ -2909,18 +3011,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 		}
 
-		outputEvent := request.responseToDSLMap(respChain.Response(), input.MetaInput.Input, matchedURL, convUtil.String(dumpedRequest.data), fullResponseStr, bodyStr, headersStr, duration, generatedRequest.meta)
-		if request.keepsRawResponse() {
-			outputEvent["raw_body"] = respChain.RawBodyString()
-			outputEvent["raw_response"] = respChain.RawFullResponseString()
-		}
-		// add response fields to template context and merge templatectx variables to output event
-		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
-		if request.options.HasTemplateCtx(input.MetaInput) {
-			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-		}
-		hostname = hostWithoutPort(hostname)
-		outputEvent["curl-command"] = curlCommand
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
 			// try getting cname
@@ -2976,7 +3066,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				StatusCode: statusCode,
 				Location:   respChain.Response().Header.Get("Location"),
 				Body:       bodyStr,
-			}, backoffKey, request.probeTimeout(sendBudget))
+			}, backoffKey, request.probeTimeout(sendBudget), target)
 		}
 		if event.CatchAll != nil && event.OperatorsResult != nil && catchall.Applies(request.options.TemplateInfo, request.CompiledOperators) && event.CatchAll() {
 			gologger.Verbose().Msgf("[%s] Dropped match on %s: the host serves this page for any missing path", request.options.TemplateID, formedURL)
@@ -3420,6 +3510,11 @@ func (request *Request) needsFullResponse(generatedRequest *generatedRequest) bo
 	if request.options != nil && request.options.GlobalMatchers != nil && request.options.GlobalMatchers.NeedsResponse() {
 		return true
 	}
+	if request.options != nil {
+		if stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache); ok && stopCache.NeedsResponse() {
+			return true
+		}
+	}
 	return false
 }
 
@@ -3471,4 +3566,71 @@ func authoredBodyKnownNames(ignoreList, values, payloads map[string]interface{},
 	}
 
 	return known
+}
+
+// traceDetail returns what the trace log writes about a sent request with
+// -trace-log-detail, or nil without it. resp is the final response, nil when
+// none came, and fromProject is set when it came from the project file.
+// elapsed is the last exchange, as the template's `duration` measures it,
+// without the waits before or between attempts. responseBytes is -1 when no
+// response body was read. stopped names the host stop rule the response
+// matched, if any.
+func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *http.Response, fromProject bool, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int, stopped string) *output.RequestDetail {
+	if !request.options.Options.TraceLogDetail {
+		return nil
+	}
+	var method string
+	switch {
+	case generatedRequest.rawRequest != nil:
+		method = generatedRequest.rawRequest.Method
+	case generatedRequest.request != nil:
+		method = generatedRequest.request.Method
+	}
+	detail := &output.RequestDetail{
+		Method:        method,
+		StatusCode:    statusCode,
+		ResponseBytes: responseBytes,
+		Duration:      elapsed,
+		SentAt:        sentAt,
+		Stopped:       stopped,
+	}
+	// The status and size are the final response's, so a followed redirect
+	// names the request that got it.
+	if resp != nil && resp.Request != nil && resp.Request.Response != nil && resp.Request.URL != nil {
+		detail.FinalURL = resp.Request.URL.String()
+		if !strings.EqualFold(resp.Request.Method, method) {
+			detail.FinalMethod = resp.Request.Method
+		}
+	}
+	switch {
+	case fromProject:
+		detail.ServedFrom = "project"
+	case httpclientpool.ServedShared(resp):
+		detail.ServedFrom = "shared"
+	case httpcache.ServedFromCache(resp):
+		detail.ServedFrom = "cache"
+	}
+	// A request no response of which came from the target was never sent, and
+	// it had no exchange to time: what was timed was a lookup, or the wait for
+	// another template's send.
+	if fromProject || (detail.ServedFrom != "" && !reachedTarget(resp)) {
+		detail.SentAt = time.Time{}
+		detail.Duration = 0
+	}
+	return detail
+}
+
+// reachedTarget reports whether any response in resp's redirect chain came
+// from the target, rather than from another template's response or the HTTP
+// cache.
+func reachedTarget(resp *http.Response) bool {
+	for cur := resp; cur != nil; cur = cur.Request.Response {
+		if !httpclientpool.ServedShared(cur) && !httpcache.ServedFromCache(cur) {
+			return true
+		}
+		if cur.Request == nil {
+			break
+		}
+	}
+	return false
 }
