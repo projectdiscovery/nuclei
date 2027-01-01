@@ -12,6 +12,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
@@ -107,6 +108,17 @@ type generatedRequest struct {
 	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
+	// redirectSensitiveHeaders are CLI header names supplied by -H. They may
+	// follow a redirect only within the trusted origin scope.
+	redirectSensitiveHeaders map[string]struct{}
+	// redirectSecretHeaders and redirectSecretCookies track secrets-file
+	// credentials separately so destination authorization applies to them on
+	// every hop without stripping unrelated CLI or template values.
+	redirectSecretHeaders map[string]struct{}
+	redirectSecretCookies map[string]struct{}
+	// redirectSecretQueryParams tracks query parameter names applied by auth
+	// strategies so Go-generated Referer headers do not forward them on redirect.
+	redirectSecretQueryParams map[string]struct{}
 }
 
 // authoredRawBody returns the body the template wrote for this raw request. The
@@ -160,6 +172,15 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 	if g.request != nil {
 		authStrategies := provider.LookupURLX(g.request.URL)
 		for _, strategy := range authStrategies {
+			for _, name := range authx.HeaderNames(strategy) {
+				g.markRedirectSecretHeader(name)
+			}
+			for _, name := range authx.CookieNames(strategy) {
+				g.markRedirectSecretCookie(name)
+			}
+			for _, name := range authx.QueryNames(strategy) {
+				g.markRedirectSecretQueryParam(name)
+			}
 			strategy.ApplyOnRR(g.request)
 		}
 	}
@@ -173,6 +194,15 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 		// here we need to apply it custom because we don't have a standard/official
 		// rawhttp request format ( which we probably should have )
 		for _, strategy := range authStrategies {
+			for _, name := range authx.HeaderNames(strategy) {
+				g.markRedirectSecretHeader(name)
+			}
+			for _, name := range authx.CookieNames(strategy) {
+				g.markRedirectSecretCookie(name)
+			}
+			for _, name := range authx.QueryNames(strategy) {
+				g.markRedirectSecretQueryParam(name)
+			}
 			g.rawRequest.ApplyAuthStrategy(strategy)
 		}
 	}

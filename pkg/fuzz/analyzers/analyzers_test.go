@@ -3,14 +3,52 @@ package analyzers
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/retryablehttp-go"
+	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
 )
+
+type analyzerTestAuthProvider struct {
+	authx.AuthStrategy
+}
+
+func (p analyzerTestAuthProvider) LookupAddr(string) []authx.AuthStrategy       { return nil }
+func (p analyzerTestAuthProvider) LookupURL(*url.URL) []authx.AuthStrategy      { return nil }
+func (p analyzerTestAuthProvider) LookupURLX(*urlutil.URL) []authx.AuthStrategy { return nil }
+func (p analyzerTestAuthProvider) GetTemplatePaths() []string                   { return nil }
+func (p analyzerTestAuthProvider) PreFetchSecrets() error                       { return nil }
+
+func TestSetValueAndRebuildPreservesRedirectAuthContext(t *testing.T) {
+	raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/?q=x", nil)
+	require.NoError(t, err)
+	raw = raw.WithContext(httpclientpool.WithRedirectSensitiveHeaders(raw.Context(), map[string]struct{}{"x-cli-key": {}}))
+	raw = raw.WithContext(httpclientpool.WithRedirectSecretProvenance(raw.Context(), map[string]struct{}{"x-api-key": {}}, map[string]struct{}{"sid": {}}))
+	provider := analyzerTestAuthProvider{}
+	raw = raw.WithContext(httpclientpool.WithRedirectAuthProvider(raw.Context(), provider))
+	raw.Header.Set("X-API-Key", "secret")
+
+	header := component.NewHeader()
+	parsed, err := header.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{Request: raw, Component: header, Key: "q"}, "probe")
+	require.NoError(t, err)
+	require.Contains(t, httpclientpool.RedirectSensitiveHeaderNames(rebuilt), "x-cli-key")
+	require.NotContains(t, httpclientpool.RedirectSensitiveHeaderNames(rebuilt), "x-api-key")
+	require.Contains(t, httpclientpool.RedirectSecretHeaderNames(rebuilt), "x-api-key")
+	require.Contains(t, httpclientpool.RedirectSecretCookieNames(rebuilt), "sid")
+	require.Equal(t, provider, httpclientpool.RedirectAuthProvider(rebuilt))
+	require.Equal(t, "secret", rebuilt.Header.Get("X-API-Key"))
+}
 
 func TestSetValueAndRebuildRefreshesLiveCookies(t *testing.T) {
 	raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/?q=x", nil)
