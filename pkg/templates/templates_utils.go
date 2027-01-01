@@ -167,3 +167,69 @@ func (template *Template) IsOriginScoped() bool {
 	}
 	return true
 }
+
+// HasExtractors reports whether the template (or any template merged into a
+// clustered executer) declares at least one extractor.
+func (template *Template) HasExtractors() bool {
+	if template == nil {
+		return false
+	}
+	if clusterExecuter, ok := template.Executer.(*ClusterExecuter); ok {
+		for _, op := range clusterExecuter.operators {
+			if op != nil && op.operator != nil && len(op.operator.Extractors) > 0 {
+				return true
+			}
+		}
+	}
+	for _, req := range template.RequestsHTTP {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsDNS {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsFile {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsNetwork {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsHeadless {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsSSL {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsWebsocket {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsWHOIS {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsCode {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	for _, req := range template.RequestsJavascript {
+		if req != nil && len(req.Extractors) > 0 {
+			return true
+		}
+	}
+	return false
+}

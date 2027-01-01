@@ -635,14 +635,21 @@ func (a *originAttempt) release(success bool) {
 // originScopeKey returns the key an origin-scoped template runs once per, and
 // false when the template runs on every target.
 func originScopeKey(template *templates.Template, value *contextargs.MetaInput) (string, bool) {
-	if template == nil || value == nil || !template.IsOriginScoped() {
+	if template == nil {
+		return "", false
+	}
+	return originScopeKeyForID(template.ID, template.IsOriginScoped(), value)
+}
+
+func originScopeKeyForID(templateID string, originScoped bool, value *contextargs.MetaInput) (string, bool) {
+	if templateID == "" || !originScoped || value == nil {
 		return "", false
 	}
 	origin := normalize.Origin(value.Input)
 	if origin == "" {
 		return "", false
 	}
-	return template.ID + "\x00" + origin + "\x00" + value.CustomIP, true
+	return templateID + "\x00" + origin + "\x00" + value.CustomIP, true
 }
 
 // claimOriginScoped reports whether this caller should execute an origin-scoped
@@ -651,8 +658,15 @@ func originScopeKey(template *templates.Template, value *contextargs.MetaInput) 
 // whose requests depend on the target path always run. CustomIP is part of the
 // key so each address selected for one URL is tested on its own.
 func (e *Engine) claimOriginScoped(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
+	if template == nil {
+		return func(bool) {}, true
+	}
+	return e.claimOriginScopedKey(ctx, template.ID, template.IsOriginScoped(), value)
+}
+
+func (e *Engine) claimOriginScopedKey(ctx context.Context, templateID string, originScoped bool, value *contextargs.MetaInput) (finish func(bool), run bool) {
 	noop := func(bool) {}
-	key, scoped := originScopeKey(template, value)
+	key, scoped := originScopeKeyForID(templateID, originScoped, value)
 	if !scoped {
 		return noop, true
 	}

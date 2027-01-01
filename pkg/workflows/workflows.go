@@ -45,9 +45,12 @@ type WorkflowTemplate struct {
 
 // ProtocolExecuterPair is a pair of protocol executer and its options
 type ProtocolExecuterPair struct {
-	Executer     protocols.Executer
-	Options      *protocols.ExecutorOptions
-	TemplateType templateTypes.ProtocolType
+	Executer      protocols.Executer
+	Options       *protocols.ExecutorOptions
+	TemplateType  templateTypes.ProtocolType
+	TemplateID    string
+	OriginScoped  bool
+	HasExtractors bool
 }
 
 // Matcher performs conditional matching on the workflow template results.

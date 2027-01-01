@@ -32,10 +32,11 @@ type ScanContext struct {
 	OnWarning func(string)
 
 	// unexported state fields
-	error    error
-	warnings []string
-	events   []*output.InternalWrappedEvent
-	results  []*output.ResultEvent
+	error      error
+	errorCount uint64
+	warnings   []string
+	events     []*output.InternalWrappedEvent
+	results    []*output.ResultEvent
 
 	// what to log
 	withEvents bool
@@ -78,6 +79,16 @@ func (s *ScanContext) GenerateErrorMessage() error {
 	defer s.m.Unlock()
 
 	return s.error
+}
+
+// ErrorCount returns the total number of errors recorded via LogError on this
+// scan context. Unlike GenerateErrorMessage, which truncates once errkit
+// reaches MaxErrorDepth, ErrorCount monotonically increments on every error.
+func (s *ScanContext) ErrorCount() uint64 {
+	s.m.Lock()
+	defer s.m.Unlock()
+
+	return s.errorCount
 }
 
 // GenerateResult returns final results slice from all events. The results are
@@ -144,6 +155,7 @@ func (s *ScanContext) LogError(err error) {
 	} else {
 		s.error = errkit.Append(s.error, err)
 	}
+	s.errorCount++
 	errorMessage := s.error.Error()
 	// The results recorded so far carry the error of the scan. Each one is
 	// replaced by a copy rather than written in place: LogEvent hands the same
