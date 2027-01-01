@@ -857,9 +857,9 @@ func (request *Request) executeRequestWithPayloads(
 		// looks its address up by; the lookup itself happens after the script,
 		// when the dialer has recorded it.
 		scriptDials.observe(address, err)
-		if request.options.HostBackoff != nil {
+		if request.options.HostBackoff != nil || request.options.QueueHostLimit != nil {
 			// the script's own dials are the only signal: report them as they happen
-			request.options.HostBackoffObserveDial(address, err)
+			request.options.HostBackoffObserveDialContext(input.Context(), address, err)
 		}
 	})
 	results, err := request.options.JsCompiler.ExecuteWithOptions(ctx, request.scriptCompiled, argsCopy,

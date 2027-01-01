@@ -307,7 +307,7 @@ UNCOVER:
    -ur, -uncover-ratelimit int    override ratelimit of engines with unknown ratelimit (default 60 req/min) (default 60)
 
 RATE-LIMIT:
-   -rl, -rate-limit int                     maximum number of requests to send per second (default 150)
+   -rl, -rate-limit int                     maximum number of requests to send per second (with -ss queue: per host, 50 unless set) (default 150)
    -rld, -rate-limit-duration value         maximum number of requests to send per second (default 1s)
    -disable-adaptive-concurrency            do not adapt in-flight requests per host:port to its latency and errors
    -disable-service-placement               run js templates that only speak non-http protocols (smb, ssh, mysql, ...) even on ports that answer http
@@ -335,7 +335,7 @@ OPTIMIZATIONS:
    -project-path string             set a specific project path (default "/tmp")
    -spm, -stop-at-first-match       stop processing HTTP requests after the first match (may break template/workflow logic)
    -stream                          stream mode - start elaborating without sorting the input
-   -ss, -scan-strategy value        strategy to use while scanning(auto/host-spray/template-spray) (default auto)
+   -ss, -scan-strategy value        strategy to use while scanning(auto/host-spray/template-spray/queue) (default auto)
    -eo, -execution-order value      order to run templates in (tiered/path); tiered runs clusters, tech and panels first and cves last, path runs them in template path order (default tiered)
    -irt, -input-read-timeout value  timeout on input read (default 3m0s)
    -nh, -no-httpx                   disable httpx probing for non-url input

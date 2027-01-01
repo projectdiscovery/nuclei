@@ -514,12 +514,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			// host failed, so it is not observed against the host.
 			return errors.Wrap(ctxErr, "ssl scan canceled")
 		}
-		request.options.HostBackoffObserveDial(addressToDial, err)
+		request.options.HostBackoffObserveDialContext(input.Context(), addressToDial, err)
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not connect to server")
 	}
-	request.options.HostBackoffObserveDial(addressToDial, nil)
+	request.options.HostBackoffObserveDialContext(input.Context(), addressToDial, nil)
 
 	requestOptions.Output.Request(requestOptions.TemplateID, hostPort, request.Type().String(), err)
 	requestOptions.Progress.IncrementRequests()

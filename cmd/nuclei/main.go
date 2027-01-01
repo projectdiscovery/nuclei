@@ -567,7 +567,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	)
 
 	flagSet.CreateGroup("rate-limit", "Rate-Limit",
-		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", 150, "maximum number of requests to send per second"),
+		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", types.DefaultRateLimit, "maximum number of requests to send per second (with -ss queue: per host, 50 unless set)"),
 		flagSet.DurationVarP(&options.RateLimitDuration, "rate-limit-duration", "rld", time.Second, "maximum number of requests to send per second"),
 		flagSet.BoolVar(&options.DisableAdaptiveConcurrency, "disable-adaptive-concurrency", false, "do not adapt in-flight requests per host:port to its latency and errors"),
 		flagSet.BoolVar(&options.DisableServicePlacement, "disable-service-placement", false, "run js templates that only speak non-http protocols (smb, ssh, mysql, ...) even on ports that answer http"),
@@ -598,10 +598,11 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringVar(&options.ProjectPath, "project-path", os.TempDir(), "set a specific project path"),
 		flagSet.BoolVarP(&options.StopAtFirstMatch, "stop-at-first-match", "spm", false, "stop processing HTTP requests after the first match (may break template/workflow logic)"),
 		flagSet.BoolVar(&options.Stream, "stream", false, "stream mode - start elaborating without sorting the input"),
-		flagSet.EnumVarP(&options.ScanStrategy, "scan-strategy", "ss", goflags.EnumVariable(0), "strategy to use while scanning(auto/host-spray/template-spray)", goflags.AllowdTypes{
+		flagSet.EnumVarP(&options.ScanStrategy, "scan-strategy", "ss", goflags.EnumVariable(0), "strategy to use while scanning(auto/host-spray/template-spray/queue)", goflags.AllowdTypes{
 			scanstrategy.Auto.String():          goflags.EnumVariable(0),
 			scanstrategy.HostSpray.String():     goflags.EnumVariable(1),
 			scanstrategy.TemplateSpray.String(): goflags.EnumVariable(2),
+			scanstrategy.Queue.String():         goflags.EnumVariable(3),
 		}),
 		flagSet.EnumVarP(&options.ExecutionOrder, "execution-order", "eo", goflags.EnumVariable(0), "order to run templates in (tiered/path); tiered runs clusters, tech and panels first and cves last, path runs them in template path order", goflags.AllowdTypes{
 			types.ExecutionOrderTiered: goflags.EnumVariable(0),
@@ -718,6 +719,9 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 		fatalf("Could not load configuration: %s\n", err)
 	}
 	pdcpAuth = cliOnlyDynamicValue(flagSet, "auth", pdcpAuth)
+	// an explicit -rl 150 is a choice too; other values are told apart from
+	// the default by Options itself
+	options.RateLimitSet = rateLimitWasSet(flagSet)
 
 	// -c defaults to 0, meaning "not set" on the command line and in every
 	// config file. With adaptive concurrency each endpoint's own limit decides
@@ -978,6 +982,24 @@ func setInlineSecretsTempDir(dir string) {
 	inlineSecretsTempMu.Lock()
 	inlineSecretsTempDir = dir
 	inlineSecretsTempMu.Unlock()
+}
+
+// flagWasSet reports whether any of names was given on the command line or in
+// a config file, rather than left at its default.
+func flagWasSet(flagSet *goflags.FlagSet, names ...string) bool {
+	found := false
+	flagSet.CommandLine.Visit(func(current *flag.Flag) {
+		if slices.Contains(names, current.Name) {
+			found = true
+		}
+	})
+	return found
+}
+
+// rateLimitWasSet reports whether the user chose any part of the rate limit,
+// including its duration: -rld changes the limit per second and so counts too.
+func rateLimitWasSet(flagSet *goflags.FlagSet) bool {
+	return flagWasSet(flagSet, "rate-limit", "rl", "rate-limit-duration", "rld", "rate-limit-minute", "rlm")
 }
 
 func cliOnlyDynamicValue(flagSet *goflags.FlagSet, name, value string) string {

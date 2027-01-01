@@ -139,6 +139,10 @@ type ExecutorOptions struct {
 	// It is separate from HostLimit so idle sockets that wait for a banner
 	// never hold the slots HTTP requests need.
 	StreamLimit *hostlimit.Limiter
+	// QueueHostLimit keeps each host to the requests in flight it copes with,
+	// and pauses a host that throttles. Only the queue scheduler sets it; nil
+	// disables it.
+	QueueHostLimit *hostlimit.Controller
 	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
 	CatchAll *catchall.Detector
 	// Stop execution once first match is found (Assigned while parsing templates)
@@ -242,6 +246,11 @@ func (e *ExecutorOptions) RateLimitTake(host string) error {
 
 // RateLimitTakeContext waits for admission or returns when ctx is canceled.
 func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string) error {
+	// Under the queue scheduler the per-host limit is the rate limit, for
+	// every protocol: -rl applies to each host, and a paused host waits.
+	if e.QueueHostLimit != nil && host != "" {
+		return e.QueueHostLimit.WaitRate(ctx, hostlimit.KeyForContext(ctx, host))
+	}
 	if e.Options != nil && e.Options.PerHostRateLimit && host != "" {
 		limiter, err := hostratelimit.GetPerHostRateLimiter(e.Options, host)
 		if err != nil {
@@ -367,16 +376,23 @@ func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) e
 	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
 }
 
-// HostBackoffObserveDial reports a connection attempt to address to HostBackoff.
+// HostBackoffObserveDial reports a connection attempt to address to HostBackoff
+// and QueueHostLimit.
 func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
-	if e.HostBackoff == nil {
-		return
-	}
+	e.HostBackoffObserveDialContext(context.Background(), address, err)
+}
+
+// HostBackoffObserveDialContext reports a connection attempt to address made
+// under ctx to HostBackoff and QueueHostLimit.
+func (e *ExecutorOptions) HostBackoffObserveDialContext(ctx context.Context, address string, err error) {
 	// a canceled dial is the scan stopping, not the host asking for less traffic
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	e.HostBackoff.ObserveDial(hostratelimit.NormalizeHostPort(address), err)
+	if e.HostBackoff != nil {
+		e.HostBackoff.ObserveDial(hostratelimit.NormalizeHostPort(address), err)
+	}
+	e.QueueHostLimit.ObserveDialContext(ctx, address, err)
 }
 
 // GetThreadsForNPayloadRequests returns the number of threads to use as default for
@@ -544,6 +560,7 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		HTTPService:                  e.HTTPService,
 		HostLimit:                    e.HostLimit,
 		StreamLimit:                  e.StreamLimit,
+		QueueHostLimit:               e.QueueHostLimit,
 		CatchAll:                     e.CatchAll,
 		StopAtFirstMatch:             e.StopAtFirstMatch,
 		Variables:                    e.Variables,
@@ -891,6 +908,7 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.HTTPService = n.HTTPService
 	e.HostLimit = n.HostLimit
 	e.StreamLimit = n.StreamLimit
+	e.QueueHostLimit = n.QueueHostLimit
 	e.CatchAll = n.CatchAll
 	e.InputHelper = n.InputHelper
 	e.FuzzParamsFrequency = n.FuzzParamsFrequency

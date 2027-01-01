@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/rawhttp"
 	"github.com/stretchr/testify/require"
 )
@@ -104,6 +105,19 @@ func (s *pipeServer) count() int {
 }
 
 func TestPipelineRawRequestRetriesWithRetryAfter(t *testing.T) {
+	testPipelineRawRequestRetriesWithRetryAfter(t, nil)
+}
+
+// The queue scheduler's limit can't resend a pipelined request, so the
+// Retry-After loop still does.
+func TestPipelineRawRequestRetriesWithRetryAfterUnderHostLimit(t *testing.T) {
+	limit := hostlimit.NewController(hostlimit.Config{MaxLimit: 4, DefaultPause: 50 * time.Millisecond, MaxPause: 100 * time.Millisecond})
+	testPipelineRawRequestRetriesWithRetryAfter(t, limit)
+	require.Equal(t, uint64(1), limit.Stats().Throttled, "the refused answer reaches the host limit")
+}
+
+func testPipelineRawRequestRetriesWithRetryAfter(t *testing.T, hostLimit *hostlimit.Controller) {
+	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	options.Retries = 1
@@ -126,6 +140,7 @@ func TestPipelineRawRequestRetriesWithRetryAfter(t *testing.T) {
 		ID:   request.ID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
 	})
+	executerOpts.QueueHostLimit = hostLimit
 	require.NoError(t, request.Compile(executerOpts))
 
 	generator := request.newGenerator(false)

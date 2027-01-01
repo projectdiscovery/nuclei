@@ -374,7 +374,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	conn, readBuffer, _, err := websocketDialer.Dial(target.Context(), addressToDial)
 	handshakeDuration := time.Since(timeStart)
 	if dialed {
-		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
+		requestOptions.HostBackoffObserveDialContext(target.Context(), addressToDial, dialErr)
 	}
 	if err != nil {
 		// The scan ending during the handshake is not a failed request.

@@ -190,10 +190,26 @@ func (request *Request) rateLimitTake(ctx context.Context, hostname string) erro
 	if err := request.waitHostBackoff(ctx, hostname); err != nil {
 		return err
 	}
+	// Under the queue scheduler an http request takes its host's rate when it
+	// takes its slot in executeRequest, so it isn't taken twice.
+	if request.options.QueueHostLimit != nil {
+		return nil
+	}
 	return request.rateLimitToken(ctx, hostname)
 }
 
-// rateLimitToken takes one slot from the configured rate limit.
+// probeRateLimitTake is rateLimitTake for a request sent outside
+// executeRequest, such as a catch-all or analyzer probe. It takes no host slot,
+// so under the queue scheduler it waits for the host's rate here.
+func (request *Request) probeRateLimitTake(ctx context.Context, hostname string) error {
+	if err := request.waitHostBackoff(ctx, hostname); err != nil {
+		return err
+	}
+	return request.rateLimitToken(ctx, hostname)
+}
+
+// rateLimitToken waits for the host's rate and reports the wait to the
+// progress observer.
 func (request *Request) rateLimitToken(ctx context.Context, hostname string) error {
 	started := time.Now()
 	err := request.options.RateLimitTakeContext(ctx, hostname)
@@ -2245,6 +2261,32 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		restoreFuzzedCookieFields(generatedRequest.request.Request, fuzzed.FuzzedKeys)
 	}
 
+	// Under the queue scheduler each host has a limit on requests in flight.
+	// Race and pipelined requests must be in flight together, so only their
+	// answers are recorded. The wait comes before the exchange is timed, so
+	// it doesn't count toward the response's duration.
+	var limitKey string
+	if limit := request.options.QueueHostLimit; limit != nil {
+		limitKey = hostlimit.RequestKey(backoffKey, input.MetaInput)
+		if !generatedRequest.original.Race && !generatedRequest.original.Pipeline {
+			// The wait ends with the worker that built the request, as the
+			// endpoint wait does, so a request still queued when the first
+			// match lands is dropped. A canceled wait is no host error.
+			slotCtx := input.Context()
+			if generatedRequest.waitCtx != nil {
+				slotCtx = generatedRequest.waitCtx
+			}
+			release, acquireErr := limit.Acquire(slotCtx, limitKey)
+			if acquireErr != nil {
+				return acquireErr
+			}
+			defer release()
+		}
+	}
+	// resend sends the request again after a throttling answer; nil where
+	// that isn't possible
+	var resend func() (*http.Response, error)
+
 	var formedURL string
 	var hostname string
 	var sent bool
@@ -2273,7 +2315,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if admitErr != nil {
 			return admitErr
 		}
-		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+		if (ticket != nil || request.holdsQueueSlot(generatedRequest)) && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
 			ticket.Release(hostlimit.Outcome{})
 			return hosterrorscache.ErrUnresponsiveHost
 		}
@@ -2290,7 +2332,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rawURL = formedURL
 			}
 
-			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			resp, err, observed = request.sendWithRetryAfterLimit(generatedRequest.retryContext(), backoffKey, limitKey, func(retryBudget int) (*http.Response, int, error) {
 				exchangeStart := time.Now()
 				resp, err := generatedRequest.pipelinedClient.DoRaw(
 					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
@@ -2307,7 +2349,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			sentOnce := false
 			pipelineBase := generatedRequest.request.Context()
-			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			resp, err, observed = request.sendWithRetryAfterLimit(generatedRequest.retryContext(), backoffKey, limitKey, func(retryBudget int) (*http.Response, int, error) {
 				// each attempt gets its own deadline on the original context
 				generatedRequest.request.WithContext(pipelineBase)
 				startSendTimeout()
@@ -2340,7 +2382,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if admitErr != nil {
 			return admitErr
 		}
-		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+		if (ticket != nil || request.holdsQueueSlot(generatedRequest)) && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
 			ticket.Release(hostlimit.Outcome{})
 			return hosterrorscache.ErrUnresponsiveHost
 		}
@@ -2378,18 +2420,22 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
 			Options: &options,
 		}
-		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
-			exchangeStart := time.Now()
+		sendRaw := func() (*http.Response, error) {
 			// the body is built per attempt, so a resend sends the whole payload
 			// rather than the reader the refused attempt exhausted
 			attempt := *rawOpts
 			attempt.Body = strings.NewReader(generatedRequest.rawRequest.Data)
-			resp, err := httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+			return httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+		}
+		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			exchangeStart := time.Now()
+			resp, err := sendRaw()
 			exchangeDuration = time.Since(exchangeStart)
 			refused = refused || throttled(resp)
 			return resp, 0, err
 		})
 		sent = true
+		resend = sendRaw
 		request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 	} else {
 		//** For Normal requests **//
@@ -2497,7 +2543,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if admitErr != nil {
 				return admitErr
 			}
-			if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			if (ticket != nil || request.holdsQueueSlot(generatedRequest)) && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
 				ticket.Release(hostlimit.Outcome{})
 				return hosterrorscache.ErrUnresponsiveHost
 			}
@@ -2631,6 +2677,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(baseContext)
 				exchangeDuration = time.Since(revertStart)
 			}
+
+			resend = func() (*http.Response, error) {
+				// the first send's deadline may have passed during the pause,
+				// so the resend gets its own on the context the sends started from
+				generatedRequest.request.WithContext(baseContext)
+				startSendTimeout()
+				rewindRequestBody(generatedRequest.request)
+				return executingClient.Do(generatedRequest.request)
+			}
 			request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 		}
 	}
@@ -2648,6 +2703,26 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// reported, and reporting it again would grow the delay it earned.
 		if !observed {
 			request.observeHostBackoff(backoffKey, resp, err)
+		}
+		// A host that throttles is paused. The request is sent once more when
+		// the pause ends, so the template still gets a real answer.
+		// A race copy is only observed: sent alone after the pause it would no
+		// longer race the others.
+		if err == nil && request.options.QueueHostLimit.ObserveResponse(limitKey, resp) && resend != nil && !generatedRequest.original.Race {
+			if resp.Body != nil {
+				_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
+				_ = resp.Body.Close()
+			}
+			if waitErr := request.options.QueueHostLimit.WaitResend(input.Context(), limitKey); waitErr != nil {
+				return waitErr
+			}
+			resendStart := time.Now()
+			resp, err = resend()
+			exchangeDuration = time.Since(resendStart)
+			request.observeHostBackoff(backoffKey, resp, err)
+			if err == nil {
+				request.options.QueueHostLimit.ObserveResponse(limitKey, resp)
+			}
 		}
 		if observer, ok := request.options.Progress.(httpRequestTimingObserver); ok {
 			statusCode := 0
@@ -2896,7 +2971,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					ProbeTimeout:       request.probeTimeout(sendBudget),
 					// Analyzer probes share the scan's rate limit and host backoff.
 					RateLimitTake: func() {
-						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
+						_ = request.probeRateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
 					},
 				})
 				if err != nil {
