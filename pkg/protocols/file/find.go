@@ -25,8 +25,12 @@ func (request *Request) getInputPaths(ctx context.Context, target string, callba
 
 	// Remote SMB targets (UNC / smb://) — issue #6142 bridge.
 	if IsSMBPath(target) {
+		basePath := smbValidationBasePath(target)
 		return request.enumerateSMBInputs(ctx, target, func(path string) error {
 			if _, ok := processed[path]; ok {
+				return nil
+			}
+			if !request.validateSMBPath(basePath, path) {
 				return nil
 			}
 			processed[path] = struct{}{}
@@ -217,6 +221,89 @@ func callInputPath(ctx context.Context, callback func(string) error, path string
 		return nil
 	}
 	return callback(path)
+}
+
+// validateSMBPath normalizes an SMB display path into a separator-normalized
+// share-relative path so validatePath can apply filename, directory, path,
+// extension, and default-denylist rules without reading the local filesystem.
+func (request *Request) validateSMBPath(basePath, displayPath string) bool {
+	if _, denied := request.denyList[displayPath]; denied {
+		gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", displayPath, displayPath)
+		return false
+	}
+	if rule, denied := request.isInSMBDenyList(displayPath); denied {
+		gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", displayPath, rule)
+		return false
+	}
+	itemPath := displayPath
+	if p, ok := smbValidationPath(displayPath); ok {
+		itemPath = p
+	}
+	// Content-based MIME allowlists need remote file bytes that are not
+	// available during path enumeration. Still enforce non-extension deny
+	// rules (which always take precedence), and defer extension filtering so
+	// MIME-targeted files are not dropped.
+	if request.MimeType && len(request.mimeTypesChecks) > 0 {
+		if rule, denied := request.isInNonExtensionDenyList(basePath, itemPath); denied {
+			gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", itemPath, rule)
+			return false
+		}
+		return true
+	}
+	return request.validatePath(basePath, itemPath, true)
+}
+
+// isInSMBDenyList matches denylist entries written as SMB paths (\\host\share\p,
+// //host/share/p or smb://host/share/p) against an SMB display path, as the
+// exact file or as a parent directory on the same host and share.
+func (request *Request) isInSMBDenyList(displayPath string) (string, bool) {
+	target, err := ParseSMBTarget(displayPath)
+	if err != nil {
+		return "", false
+	}
+	for rule := range request.denyList {
+		if !IsSMBPath(rule) {
+			continue
+		}
+		ruleTarget, err := ParseSMBTarget(rule)
+		if err != nil {
+			continue
+		}
+		if !strings.EqualFold(ruleTarget.Host, target.Host) || !strings.EqualFold(ruleTarget.Share, target.Share) {
+			continue
+		}
+		// SMB paths ignore case, like the host and share above
+		dir := ruleTarget.Path + "/"
+		if ruleTarget.Path == "." || strings.EqualFold(ruleTarget.Path, target.Path) ||
+			(len(target.Path) > len(dir) && strings.EqualFold(target.Path[:len(dir)], dir)) {
+			return rule, true
+		}
+	}
+	return "", false
+}
+
+func smbValidationBasePath(target string) string {
+	basePath := string(os.PathSeparator)
+	if isDirectorySMBTarget(target) {
+		if p, ok := smbValidationPath(target); ok {
+			basePath = p
+			if !strings.HasSuffix(basePath, string(os.PathSeparator)) {
+				basePath += string(os.PathSeparator)
+			}
+		}
+	}
+	return basePath
+}
+
+func smbValidationPath(raw string) (string, bool) {
+	parsed, err := ParseSMBTarget(raw)
+	if err != nil {
+		return "", false
+	}
+	if parsed.Path == "" || parsed.Path == "." {
+		return string(os.PathSeparator), true
+	}
+	return string(os.PathSeparator) + filepath.FromSlash(parsed.Path), true
 }
 
 // validatePath validates a file path for blacklist and whitelist options
