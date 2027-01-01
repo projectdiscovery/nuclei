@@ -155,6 +155,22 @@ func parameterValueString(value interface{}, sep string) string {
 	return strings.Join(parts, sep)
 }
 
+// parameterExample returns the example given on the parameter itself, which
+// overrides the one of its schema (OAS 3.0.3), or nil when there is none. The
+// spec gives examples no order: the first by name is taken so that every run
+// sends the same request.
+func parameterExample(value *openapi3.Parameter) interface{} {
+	if value.Example != nil {
+		return value.Example
+	}
+	for _, name := range slices.Sorted(maps.Keys(value.Examples)) {
+		if example := value.Examples[name]; example != nil && example.Value != nil && example.Value.Value != nil {
+			return example.Value.Value
+		}
+	}
+	return nil
+}
+
 // parameterStyle returns the style a parameter is serialized with. OAS 3.0.3
 // defaults a header or path parameter to simple and everything else to form.
 func parameterStyle(value *openapi3.Parameter) string {
@@ -415,6 +431,8 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		// accept override from global variables
 		if val, ok := opts.opts.Variables[value.Name]; ok {
 			paramValue = val
+		} else if example := parameterExample(value); example != nil {
+			paramValue = example
 		} else if value.Schema.Value.Default != nil {
 			paramValue = value.Schema.Value.Default
 		} else if value.Schema.Value.Example != nil {
