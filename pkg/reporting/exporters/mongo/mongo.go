@@ -52,11 +52,24 @@ func New(options *Options) (*Exporter, error) {
 		gologger.Info().Msgf("Using connection string from environment variable MONGO_CONNECTION_STRING")
 	}
 
+	// Parse and validate the connection string before creating a client so
+	// invalid URIs do not open connections, leak clients, or log credentials.
+	parsed, err := url.Parse(options.ConnectionString)
+	if err != nil {
+		gologger.Error().Msg("Error parsing MongoDB connection string")
+		return nil, errors.New("error parsing MongoDB connection string")
+	}
+
+	databaseName := strings.TrimPrefix(parsed.Path, "/")
+	if databaseName == "" {
+		return nil, errors.New("error getting database name from connection string")
+	}
+
 	// Create the connection to the database
 	clientOptions := mongooptions.Client().ApplyURI(options.ConnectionString)
 
 	// Create a new client and connect to the MongoDB server
-	client, err := mongo.Connect(context.TODO(), clientOptions)
+	client, err := mongo.Connect(context.Background(), clientOptions)
 	if err != nil {
 		gologger.Error().Msgf("Error creating MongoDB client: %s", err)
 		return nil, err
@@ -65,21 +78,11 @@ func New(options *Options) (*Exporter, error) {
 	// Ensure the connection is valid
 	err = client.Ping(context.Background(), nil)
 	if err != nil {
+		if disconnectErr := client.Disconnect(context.Background()); disconnectErr != nil {
+			gologger.Error().Msgf("Error disconnecting from MongoDB after ping failure: %s", disconnectErr)
+		}
 		gologger.Error().Msgf("Error connecting to MongoDB: %s", err)
 		return nil, err
-	}
-
-	// Get the database from the connection string to set the database and collection
-	parsed, err := url.Parse(options.ConnectionString)
-	if err != nil {
-		gologger.Error().Msgf("Error parsing connection string: %s", options.ConnectionString)
-		return nil, err
-	}
-
-	databaseName := strings.TrimPrefix(parsed.Path, "/")
-
-	if databaseName == "" {
-		return nil, errors.New("error getting database name from connection string")
 	}
 
 	exporter.connection = client
