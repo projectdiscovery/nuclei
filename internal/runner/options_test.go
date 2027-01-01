@@ -73,6 +73,24 @@ func TestValidateOptionsUpdateTemplatesChannel(t *testing.T) {
 	require.ErrorContains(t, ValidateOptions(&types.Options{UpdateTemplatesChannel: "nightly"}), `invalid templates update channel "nightly"`)
 }
 
+func TestValidateOptionsRejectsNegativeLimitsAndTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		options *types.Options
+		want    string
+	}{
+		{"negative rate limit", &types.Options{RateLimit: -5}, "-rate-limit"},
+		{"negative rate limit duration", &types.Options{RateLimitDuration: -time.Second}, "-rate-limit-duration"},
+		{"negative timeout", &types.Options{Timeout: -5}, "-timeout"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorContains(t, ValidateOptions(tt.options), tt.want)
+		})
+	}
+	require.NoError(t, ValidateOptions(&types.Options{RateLimit: 0, RateLimitDuration: 0, Timeout: 0}))
+}
+
 func TestReadsTargetsFromStdin(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
