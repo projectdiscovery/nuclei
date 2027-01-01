@@ -268,23 +268,26 @@ func TestCacheMetadataIsDefensivelyCopied(t *testing.T) {
 	cache, err := NewIndex(tmpDir)
 	require.NoError(t, err)
 	input := &Metadata{
-		ID:       "original",
-		FilePath: templatePath,
-		ModTime:  info.ModTime(),
-		Authors:  []string{"original-author"},
-		Tags:     []string{"original-tag"},
+		ID:               "original",
+		FilePath:         templatePath,
+		ModTime:          info.ModTime(),
+		Authors:          []string{"original-author"},
+		Tags:             []string{"original-tag"},
+		AffectedVersions: []string{"< 1.0"},
 	}
 	cache.Set(templatePath, input)
 
 	input.ID = "mutated-input"
 	input.Authors[0] = "mutated-input-author"
 	input.Tags[0] = "mutated-input-tag"
+	input.AffectedVersions[0] = "< 2.0"
 	require.NoError(t, cache.Save())
 
 	fromGet, found := cache.Get(templatePath)
 	require.True(t, found)
 	fromGet.ID = "mutated-get"
 	fromGet.Authors[0] = "mutated-get-author"
+	fromGet.AffectedVersions[0] = "< 3.0"
 
 	fromGetAll := cache.GetAll()
 	fromGetAll[templatePath].ID = "mutated-get-all"
@@ -298,6 +301,7 @@ func TestCacheMetadataIsDefensivelyCopied(t *testing.T) {
 	require.Equal(t, "original", metadata.ID)
 	require.Equal(t, []string{"original-author"}, metadata.Authors)
 	require.Equal(t, []string{"original-tag"}, metadata.Tags)
+	require.Equal(t, []string{"< 1.0"}, metadata.AffectedVersions)
 }
 
 func TestCacheClearPersistsEmptyIndexWithoutLoad(t *testing.T) {

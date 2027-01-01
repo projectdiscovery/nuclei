@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/hashicorp/go-version"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -80,13 +81,23 @@ func compileRule(sel selector, templatesDir string) (*rule, error) {
 
 // matches reports whether the template described by m is selected.
 func (r *rule) matches(m *index.Metadata) bool {
+	return r.matchesWithVersion(m, true)
+}
+
+// matchesIgnoringVersion reports whether the template described by m would be
+// selected if the detected version were ignored.
+func (r *rule) matchesIgnoringVersion(m *index.Metadata) bool {
+	return r.matchesWithVersion(m, false)
+}
+
+func (r *rule) matchesWithVersion(m *index.Metadata, checkVersion bool) bool {
 	if !r.filter.Matches(m) {
 		return false
 	}
 	if len(r.paths) > 0 && !slices.ContainsFunc(r.paths, func(path string) bool { return underPath(m.FilePath, path) }) {
 		return false
 	}
-	return r.matchesTech(m)
+	return r.matchesTech(m, checkVersion)
 }
 
 // matchesTech implements tech-aware selection: templates bound to a product run
@@ -95,12 +106,12 @@ func (r *rule) matches(m *index.Metadata) bool {
 // too because product metadata is sometimes imprecise (CVE-2020-1938 targets
 // Tomcat but declares product "geode"). Erring on running a template keeps
 // coverage when metadata and the target's tech list disagree.
-func (r *rule) matchesTech(m *index.Metadata) bool {
+func (r *rule) matchesTech(m *index.Metadata, checkVersion bool) bool {
 	if len(r.tech) == 0 || m.Product == "" {
 		return true
 	}
 	if _, ok := r.tech[normalizeTech(m.Product)]; ok {
-		return true
+		return !checkVersion || !r.outsideAffectedVersions(m)
 	}
 	for _, tag := range m.Tags {
 		if _, ok := r.tech[normalizeTech(tag)]; ok {
@@ -108,6 +119,37 @@ func (r *rule) matchesTech(m *index.Metadata) bool {
 		}
 	}
 	return false
+}
+
+// outsideAffectedVersions reports whether the version detected for the
+// template's product is outside every range of its affected-versions. A
+// version or range that does not parse keeps the template: skipping it on a
+// guess could hide a finding.
+func (r *rule) outsideAffectedVersions(m *index.Metadata) bool {
+	if len(m.AffectedVersions) == 0 {
+		return false
+	}
+	detected, ok := r.versions[normalizeTech(m.Product)]
+	if !ok {
+		return false
+	}
+	parsed, err := version.NewVersion(detected)
+	// go-version never matches a pre-release against a range without one,
+	// which would skip 9.0.30-RC1 for "< 9.0.31" (and reads 1.0.1e as a
+	// pre-release too); treat it as unknown
+	if err != nil || parsed.Prerelease() != "" {
+		return false
+	}
+	for _, affected := range m.AffectedVersions {
+		// the version library spells equality "=", template authors also write "=="
+		constraints, err := version.NewConstraint(strings.ReplaceAll(affected, "==", "="))
+		// a letter-suffixed bound such as 1.0.1g is read as a pre-release that
+		// sorts below 1.0.1, which would skip 1.0.1 for "< 1.0.1g"; keep it
+		if err != nil || slices.ContainsFunc(constraints, func(c *version.Constraint) bool { return c.Prerelease() }) || constraints.Check(parsed) {
+			return false
+		}
+	}
+	return true
 }
 
 func anyMatches(rules []*rule, m *index.Metadata) bool {

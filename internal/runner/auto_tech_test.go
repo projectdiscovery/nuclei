@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
 	"github.com/projectdiscovery/nuclei/v3/pkg/core"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/targetprofile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
@@ -64,7 +65,7 @@ func TestDetectedTechRecordsVersions(t *testing.T) {
 	detected.add(metaInput("https://a.example/app"), []*output.ResultEvent{{TemplateID: "root-detect", MatcherName: "jetty", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"10.0.0"}}})
 
 	_, versions := detected.of(metaInput("https://a.example/app"))
-	require.Equal(t, map[string][]string{"jenkins": {"2.150.1"}, "wordpress": {"6.4.2"}, "akismet": {"5.3"}, "root": {"10.0.0"}, "jetty": {"9.4.0", "10.0.0"}}, versions)
+	require.Equal(t, map[string][]string{"jenkins": {"2.150.1"}, "wordpress": {"6.4.2"}, "akismet": {"5.3"}, "root": {"10.0.0"}, "jetty": {"9.4.0", "10.0.0"}, "php": {"8.1.0", "8.2.0"}}, versions)
 	_, versions = detected.of(metaInput("https://a.example/other"))
 	require.Equal(t, map[string][]string{"root": {"10.0.0"}, "jetty": {"10.0.0"}}, versions, "a sibling gets what its origin showed")
 }
@@ -153,6 +154,122 @@ func TestSharedRunProgressForwardsUnresolvedCounter(t *testing.T) {
 	plain := &sharedRunProgress{Progress: &recordedProgress{}}
 	require.NotPanics(t, func() { plain.IncrementSkippedUnresolved(1) })
 	require.Zero(t, plain.SkippedUnresolved())
+}
+
+func TestVersionSkipsCountsEveryTargetOfASelection(t *testing.T) {
+	cve := &templates.Template{ID: "tomcat-cve", Path: "/templates/http/cves/tomcat-cve.yaml", TotalRequests: 2, Info: model.Info{
+		Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{"< 9.0.31"}},
+	}}
+	profiles := targetprofile.NewRegistry("/templates")
+	patched := map[string][]string{"tomcat": {"10.1.0"}}
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example"), []string{"tomcat"}, patched))
+	require.NoError(t, profiles.BindTech(metaInput("https://b.example"), []string{"tomcat"}, patched))
+	require.NoError(t, profiles.BindTech(metaInput("https://c.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.30"}}))
+	profiles.Prepare([]*templates.Template{cve})
+
+	r := &Runner{inputProvider: provider.NewSimpleInputProviderWithUrls("", "https://a.example", "https://b.example", "https://c.example")}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{cve})
+	require.Equal(t, 2, runs, "both patched targets share one selection and both count")
+	require.Equal(t, 4, requests)
+}
+
+func TestVersionSkipsSkipsSelfContainedTemplates(t *testing.T) {
+	selfContained := &templates.Template{ID: "tomcat-self", Path: "/templates/http/cves/tomcat-self.yaml", SelfContained: true, TotalRequests: 2, Info: model.Info{
+		Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{"< 9.0.31"}},
+	}}
+	profiles := targetprofile.NewRegistry("/templates")
+	patched := map[string][]string{"tomcat": {"10.1.0"}}
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example"), []string{"tomcat"}, patched))
+	require.NoError(t, profiles.BindTech(metaInput("https://b.example"), []string{"tomcat"}, patched))
+	profiles.Prepare([]*templates.Template{selfContained})
+
+	r := &Runner{inputProvider: provider.NewSimpleInputProviderWithUrls("", "https://a.example", "https://b.example")}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{selfContained})
+	require.Zero(t, runs, "a self-contained template runs without a target selection")
+	require.Zero(t, requests)
+}
+
+func TestVersionSkipsCountsOriginScopedOncePerOriginAndIP(t *testing.T) {
+	originCVE := &templates.Template{
+		ID: "tomcat-origin", Path: "/templates/http/cves/tomcat-origin.yaml", TotalRequests: 2,
+		RequestsHTTP: []*httpprotocol.Request{{Path: []string{"{{RootURL}}/health"}}},
+		Info: model.Info{
+			Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{"< 9.0.31"}},
+		},
+	}
+	require.True(t, originCVE.IsOriginScoped())
+
+	profiles := targetprofile.NewRegistry("/templates")
+	patched := map[string][]string{"tomcat": {"10.1.0"}}
+	inputs := []*contextargs.MetaInput{
+		metaInput("https://a.example/app"),
+		metaInput("https://a.example/other"),
+		{Input: "https://a.example/app", CustomIP: "192.0.2.10"},
+		metaInput("https://b.example/"),
+		metaInput("https://c.example/app"),
+		metaInput("https://c.example/other"),
+	}
+	for i, input := range inputs {
+		versions := patched
+		if i == len(inputs)-1 {
+			versions = map[string][]string{"tomcat": {"9.0.30"}}
+		}
+		require.NoError(t, profiles.BindTech(input, []string{"tomcat"}, versions))
+	}
+	profiles.Prepare([]*templates.Template{originCVE})
+
+	source := provider.NewSimpleInputProvider()
+	source.Inputs = inputs
+	r := &Runner{inputProvider: source}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{originCVE})
+	require.Equal(t, 3, runs, "one skip each for two origins on a.example, its custom IP, and b.example, none for c.example where a target runs it")
+	require.Equal(t, 6, requests)
+}
+
+func TestVersionSkipsKeepsCountWithUnskippedOriginScopedTemplate(t *testing.T) {
+	originTemplate := func(id, path string, requests int, constraint string) *templates.Template {
+		return &templates.Template{
+			ID: id, Path: path, TotalRequests: requests,
+			RequestsHTTP: []*httpprotocol.Request{{Path: []string{"{{RootURL}}/health"}}},
+			Info: model.Info{
+				Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{constraint}},
+			},
+		}
+	}
+	skipped := originTemplate("tomcat-origin", "/templates/http/cves/tomcat-origin.yaml", 2, "< 9.0.31")
+	allowed := originTemplate("tomcat-origin-allowed", "/templates/http/cves/tomcat-origin-allowed.yaml", 5, ">= 9.0.0")
+	require.True(t, skipped.IsOriginScoped())
+	require.True(t, allowed.IsOriginScoped())
+
+	profiles := targetprofile.NewRegistry("/templates")
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example/app"), []string{"tomcat"}, map[string][]string{"tomcat": {"10.1.0"}}))
+	require.NoError(t, profiles.BindTech(metaInput("https://b.example/"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.30"}}))
+	profiles.Prepare([]*templates.Template{skipped, allowed})
+
+	source := provider.NewSimpleInputProvider()
+	source.Inputs = []*contextargs.MetaInput{metaInput("https://a.example/app"), metaInput("https://b.example/")}
+	r := &Runner{inputProvider: source}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{skipped, allowed})
+	require.Equal(t, 1, runs, "the allowed origin template adds no skip")
+	require.Equal(t, 2, requests)
+}
+
+func TestDetectedTechKeepsAnAmbiguousVersionUnknown(t *testing.T) {
+	cve := &templates.Template{ID: "php-cve", Path: "/templates/http/cves/php-cve.yaml", Info: model.Info{
+		Metadata: map[string]any{"product": "php", "affected-versions": []any{">= 8.2.0, < 8.2.5"}},
+	}}
+	detected := newDetectedTech(nil)
+	php := model.Info{Metadata: map[string]any{"product": "php"}}
+	detected.add(metaInput("https://a.example"), []*output.ResultEvent{
+		{TemplateID: "php-detect", MatcherStatus: true, Info: php, ExtractorName: "version", ExtractedResults: []string{"8.1.0", "8.2.0"}},
+		{TemplateID: "php-banner-detect", MatcherStatus: true, Info: php, ExtractorName: "version", ExtractedResults: []string{"8.1.0"}},
+	})
+	tech, versions := detected.of(metaInput("https://a.example"))
+
+	profiles := targetprofile.NewRegistry("/templates")
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example"), tech, versions))
+	profiles.Prepare([]*templates.Template{cve})
+	require.True(t, profiles.For(metaInput("https://a.example")).Allows(cve.Path), "a result with several versions leaves php's version unknown")
 }
 
 const autoTechTemplateYAML = `id: tech-detect

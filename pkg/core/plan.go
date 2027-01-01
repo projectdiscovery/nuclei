@@ -73,7 +73,7 @@ func (e *Engine) Plan(templatesList []*templates.Template, target provider.Input
 				continue
 			}
 			entry := withPlanID(planEntry(template, value, selection))
-			if key, scoped := originScopeKey(template, value); scoped {
+			if key, scoped := OriginScopeKey(template, value); scoped {
 				if id, seen := originIDs[key]; seen {
 					entry.AlternativeTo = id
 				} else {

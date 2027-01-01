@@ -632,9 +632,9 @@ func (a *originAttempt) release(success bool) {
 	a.released = make(chan struct{})
 }
 
-// originScopeKey returns the key an origin-scoped template runs once per, and
+// OriginScopeKey returns the key an origin-scoped template runs once per, and
 // false when the template runs on every target.
-func originScopeKey(template *templates.Template, value *contextargs.MetaInput) (string, bool) {
+func OriginScopeKey(template *templates.Template, value *contextargs.MetaInput) (string, bool) {
 	if template == nil || value == nil || !template.IsOriginScoped() {
 		return "", false
 	}
@@ -652,7 +652,7 @@ func originScopeKey(template *templates.Template, value *contextargs.MetaInput) 
 // key so each address selected for one URL is tested on its own.
 func (e *Engine) claimOriginScoped(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
 	noop := func(bool) {}
-	key, scoped := originScopeKey(template, value)
+	key, scoped := OriginScopeKey(template, value)
 	if !scoped {
 		return noop, true
 	}
