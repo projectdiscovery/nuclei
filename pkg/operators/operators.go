@@ -248,6 +248,15 @@ func MakeDynamicValuesCallback(input map[string][]string, iterateAllValues bool,
 
 // Merge merges a result structure into the other.
 func (r *Result) Merge(result *Result) {
+	// Shared extracts merge by origin: each side contributes its own
+	// non-iterated values, deriving them from the output list only for a
+	// side that never tracked them. Both sides are read before either
+	// output list or group list changes, so a value that only appears in
+	// the other side's groups is never classified as shared here.
+	var sharedExtracts []string
+	if r.SharedExtracts != nil || result.SharedExtracts != nil {
+		sharedExtracts = sliceutil.Dedupe(append(sharedExtractsOf(r), sharedExtractsOf(result)...))
+	}
 	if !r.Matched && result.Matched {
 		r.Matched = result.Matched
 	}
@@ -284,11 +293,8 @@ func (r *Result) Merge(result *Result) {
 			r.DynamicValues[k] = sliceutil.Dedupe(append(r.DynamicValues[k], v...))
 		}
 	}
-	// Shared extracts merge by origin: each side contributes its own
-	// non-iterated values, deriving them from the output list only for a
-	// side that never tracked them.
-	if r.SharedExtracts != nil || result.SharedExtracts != nil {
-		r.SharedExtracts = sliceutil.Dedupe(append(sharedExtractsOf(r), sharedExtractsOf(result)...))
+	if sharedExtracts != nil {
+		r.SharedExtracts = sharedExtracts
 	}
 	// Groups from another result describe other responses, so they are
 	// appended rather than zipped by element index the way the extractors
@@ -350,18 +356,48 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 	// inner map for MatchLLM and AttachLLMAudits.
 	seedLLMAuditMap(data, operators.Matchers)
 
+	// Snapshot the list each iterate-all operator reads before any extractor
+	// runs. A named extractor writes its values back into data under its
+	// name, so an extractor named after the part it reads would otherwise
+	// replace the source list for every later iterate-all reader of that
+	// part. The named values still land in data for the consumers that
+	// expect them; only the iteration source is pinned here.
+	sourceLists := make(map[string]partList)
+	for _, extractor := range operators.Extractors {
+		if extractor.IterateAll {
+			if key, elements, ok := resolvePartList(data, extractor.Part); ok {
+				sourceLists[extractor.Part] = partList{key: key, elements: elements}
+			}
+		}
+	}
+	for _, matcher := range operators.Matchers {
+		if matcher.IterateAll {
+			if _, done := sourceLists[matcher.Part]; !done {
+				if key, elements, ok := resolvePartList(data, matcher.Part); ok {
+					sourceLists[matcher.Part] = partList{key: key, elements: elements}
+				}
+			}
+		}
+	}
+
 	// state variable to check if all extractors are internal
 	var allInternalExtractors = true
 
+	// Membership set for SharedExtracts, kept separate from outputUnique:
+	// a shared value stays tracked even when an iterated group already
+	// contains it, and scanning the slice per value is quadratic on
+	// extractors that return many distinct values.
+	sharedUnique := make(map[string]struct{})
 	runExtractor := func(extractor *extractors.Extractor) {
 		var extractorResults []string
 		// Extractors return a set; iterate it in sorted order so the output,
 		// the Extracts list and the dynamic values do not depend on Go's
 		// random map iteration order from run to run.
-		sortedMatches, iterated := extractSorted(data, extractor, extract, result)
+		sortedMatches, iterated := extractSorted(data, extractor, extract, result, sourceLists)
 		if !iterated && !extractor.Internal {
 			for _, match := range sortedMatches {
-				if !slices.Contains(result.SharedExtracts, match) {
+				if _, ok := sharedUnique[match]; !ok {
+					sharedUnique[match] = struct{}{}
 					result.SharedExtracts = append(result.SharedExtracts, match)
 				}
 			}
@@ -435,7 +471,7 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 				return false
 			}
 		}
-		if isMatch, matched := matchIterated(data, matcher, match); isMatch {
+		if isMatch, matched := matchIterated(data, matcher, match, sourceLists); isMatch {
 			if isDebug { // matchers without an explicit name or with AND condition should only be made visible if debug is enabled
 				matcherName := GetMatcherName(matcher, matcherIndex)
 				result.Matches[matcherName] = matched
@@ -607,6 +643,23 @@ func partAliases(part string) []string {
 	return nil
 }
 
+// partList is a list part resolved for iteration: the event key holding
+// it and its elements.
+type partList struct {
+	key      string
+	elements []interface{}
+}
+
+// lookupPartList returns the list an iterate-all operator reads, preferring
+// the snapshot Execute took before extractors ran over whatever the part
+// holds now.
+func lookupPartList(data map[string]interface{}, part string, sourceLists map[string]partList) (string, []interface{}, bool) {
+	if list, ok := sourceLists[part]; ok {
+		return list.key, list.elements, true
+	}
+	return resolvePartList(data, part)
+}
+
 // resolvePartList finds the list an iterate-all operator reads, resolving
 // protocol part aliases when the named part is absent from the event. It
 // returns the event key holding the list, which is where each element is
@@ -686,7 +739,7 @@ const (
 // plain string. Byte slices pass through as the bytes they are.
 func elementCorpus(element interface{}, kind corpusKind) interface{} {
 	if kind == corpusRaw {
-		return element
+		return normalizeRawElement(element)
 	}
 	switch value := element.(type) {
 	case string:
@@ -718,6 +771,39 @@ func elementCorpus(element interface{}, kind corpusKind) interface{} {
 	return string(encoded)
 }
 
+// normalizeRawElement converts json.Number values in an element decoded
+// from a JSON array part into plain numbers. The DSL evaluator cannot
+// compare json.Number, so a numeric element would never match a numeric
+// expression; text and JSON rendering keep the original number instead,
+// which preserves its precision there. Structured elements are copied
+// rather than mutated, so the source list keeps its decoded form.
+func normalizeRawElement(element interface{}) interface{} {
+	switch value := element.(type) {
+	case json.Number:
+		if integer, err := value.Int64(); err == nil {
+			return integer
+		}
+		if float, err := value.Float64(); err == nil {
+			return float
+		}
+		return element
+	case map[string]interface{}:
+		normalized := make(map[string]interface{}, len(value))
+		for key, item := range value {
+			normalized[key] = normalizeRawElement(item)
+		}
+		return normalized
+	case []interface{}:
+		normalized := make([]interface{}, len(value))
+		for i, item := range value {
+			normalized[i] = normalizeRawElement(item)
+		}
+		return normalized
+	default:
+		return element
+	}
+}
+
 // extractorCorpusKind picks the element rendering for an extractor type.
 func extractorCorpusKind(extractor *extractors.Extractor) corpusKind {
 	switch extractor.GetType() {
@@ -742,9 +828,9 @@ func extractorCorpusKind(extractor *extractors.Extractor) corpusKind {
 // extractor over a different part than the one the groups were built from
 // runs once as a shared extractor instead of mixing two lists by index;
 // Compile rejects that combination, this only guards uncompiled use.
-func extractSorted(data map[string]interface{}, extractor *extractors.Extractor, extract ExtractFunc, result *Result) ([]string, bool) {
+func extractSorted(data map[string]interface{}, extractor *extractors.Extractor, extract ExtractFunc, result *Result, sourceLists map[string]partList) ([]string, bool) {
 	if extractor.IterateAll && (result.iteratedPart == "" || result.iteratedPart == extractor.Part) {
-		if key, elements, ok := resolvePartList(data, extractor.Part); ok {
+		if key, elements, ok := lookupPartList(data, extractor.Part, sourceLists); ok {
 			result.iteratedPart = extractor.Part
 			for len(result.IteratedExtracts) < len(elements) {
 				result.IteratedExtracts = append(result.IteratedExtracts, nil)
@@ -789,9 +875,9 @@ func sortedSet(values map[string]struct{}) []string {
 // over a list part. It matches when any element matches and collects the
 // matched snippets of every matching element, de-duplicated in element
 // order. The original list is restored before returning.
-func matchIterated(data map[string]interface{}, matcher *matchers.Matcher, match MatchFunc) (bool, []string) {
+func matchIterated(data map[string]interface{}, matcher *matchers.Matcher, match MatchFunc, sourceLists map[string]partList) (bool, []string) {
 	if matcher.IterateAll {
-		if key, elements, ok := resolvePartList(data, matcher.Part); ok {
+		if key, elements, ok := lookupPartList(data, matcher.Part, sourceLists); ok {
 			kind := corpusText
 			if matcher.GetType() == matchers.DSLMatcher {
 				kind = corpusRaw

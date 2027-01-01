@@ -1,6 +1,7 @@
 package operators
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
@@ -512,4 +513,106 @@ func TestExecuteSharedExtractsTrackedByOrigin(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, [][]string{{"Alice"}, {"Bob"}}, result.IteratedExtracts)
 	require.Equal(t, []string{"Alice"}, result.SharedExtracts)
+}
+
+// Merging results derives each side's shared values from that side alone,
+// before the output lists combine: the incoming result's group values must
+// not become shared values of the merged result.
+func TestMergeSharedExtractsDerivedBeforeMergingOutputs(t *testing.T) {
+	first := &Result{
+		OutputExtracts:   []string{"Alice", "Bob"},
+		IteratedExtracts: [][]string{{"Alice"}, {"Bob"}},
+		Matches:          map[string][]string{},
+		Extracts:         map[string][]string{},
+		DynamicValues:    map[string][]string{},
+		PayloadValues:    map[string]interface{}{},
+	}
+	second := &Result{
+		OutputExtracts:   []string{"Carol", "Dave", "example"},
+		IteratedExtracts: [][]string{{"Carol"}, {"Dave"}},
+		SharedExtracts:   []string{"example"},
+		Matches:          map[string][]string{},
+		Extracts:         map[string][]string{},
+		DynamicValues:    map[string][]string{},
+		PayloadValues:    map[string]interface{}{},
+	}
+	first.Merge(second)
+	require.Equal(t, []string{"example"}, first.SharedExtracts)
+	require.Equal(t, [][]string{{"Alice"}, {"Bob"}, {"Carol"}, {"Dave"}}, first.IteratedExtracts)
+}
+
+// A named extractor writes its values back under its name. When that name
+// is also the part a later iterate-all extractor reads, the later extractor
+// still iterates the original source list, while the named values remain in
+// data for whoever reads them next.
+func TestExecuteIterateAllExtractorNamedAfterItsPart(t *testing.T) {
+	ops := &Operators{
+		Extractors: []*extractors.Extractor{
+			{
+				Name:       "users",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+				Part:       "users",
+				IterateAll: true,
+				JSON:       []string{".name"},
+			},
+			{
+				Name:       "sams",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+				Part:       "users",
+				IterateAll: true,
+				JSON:       []string{".sam"},
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	data := map[string]interface{}{
+		"users": `[{"name":"Alice","sam":"alice"},{"name":"Bob","sam":"bob"}]`,
+	}
+	result, ok := ops.Execute(data, matchFromPart, extractFromPart, false)
+	require.True(t, ok)
+	require.Equal(t, [][]string{{"Alice", "alice"}, {"Bob", "bob"}}, result.IteratedExtracts)
+	require.Equal(t, []string{"Alice", "Bob"}, data["users"],
+		"the named extraction stays in data for later consumers")
+}
+
+// Numbers decoded from a JSON array part reach a DSL operator as plain
+// numbers, so numeric comparisons work per element, including numbers
+// nested inside a structured element. JSON rendering keeps the original
+// number.
+func TestExecuteIterateAllDSLMatcherOverJSONNumbers(t *testing.T) {
+	ops := &Operators{
+		Matchers: []*matchers.Matcher{
+			{
+				Name:       "big",
+				Type:       matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+				Part:       "nums",
+				IterateAll: true,
+				DSL:        []string{"nums > 2"},
+			},
+		},
+	}
+	require.NoError(t, ops.Compile())
+
+	matchDSL := func(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
+		return matcher.MatchDSL(data), nil
+	}
+	data := map[string]interface{}{"nums": "[1,2,3]"}
+	result, ok := ops.Execute(data, matchDSL, extractFromPart, false)
+	require.True(t, ok)
+	require.True(t, result.Matched)
+
+	data = map[string]interface{}{"nums": "[1,2]"}
+	result, ok = ops.Execute(data, matchDSL, extractFromPart, false)
+	require.False(t, ok)
+	require.Nil(t, result)
+
+	require.Equal(t,
+		map[string]interface{}{"score": int64(7), "tags": []interface{}{int64(1), 2.5}},
+		elementCorpus(map[string]interface{}{
+			"score": json.Number("7"),
+			"tags":  []interface{}{json.Number("1"), json.Number("2.5")},
+		}, corpusRaw))
+	require.Equal(t, "7", elementCorpus(json.Number("7"), corpusJSON),
+		"JSON rendering keeps the decoded number as written")
 }

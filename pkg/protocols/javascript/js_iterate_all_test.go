@@ -7,6 +7,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	javascript "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
@@ -72,4 +73,54 @@ func TestJavaScriptIterateAllExtractorOneEventPerElement(t *testing.T) {
 	require.Equal(t,
 		[]string{"DistinguishedName: CN=Bob,DC=example,DC=com", "SAMAccountName: bob"},
 		events[1].ExtractedResults)
+}
+
+// An iterate-all operator without an explicit part is a compile error in a
+// javascript template too: the default response part must not be filled in
+// before validation, or the omission would silently iterate the response.
+//
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestJavaScriptIterateAllWithoutPartFailsCompile(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID: "javascript-iterate-all-no-part",
+	})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+
+	extractorRequest := &javascript.Request{
+		ID:   "javascript-iterate-all-no-part",
+		Code: `ExportAs("users", "[]"); true;`,
+		Operators: operators.Operators{
+			Extractors: []*extractors.Extractor{
+				{
+					Name:       "ad-users",
+					Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+					IterateAll: true,
+					JSON:       []string{".name"},
+				},
+			},
+		},
+	}
+	require.ErrorContains(t, extractorRequest.Compile(executorOptions), "iterate-all")
+
+	matcherRequest := &javascript.Request{
+		ID:   "javascript-iterate-all-no-part",
+		Code: `ExportAs("users", "[]"); true;`,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{
+				{
+					Name:       "admins",
+					Type:       matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					IterateAll: true,
+					Words:      []string{"alice"},
+				},
+			},
+		},
+	}
+	require.ErrorContains(t, matcherRequest.Compile(executorOptions), "iterate-all")
 }
