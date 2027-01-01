@@ -1,6 +1,7 @@
 package input
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/projectdiscovery/hmap/store/hybrid"
@@ -119,5 +120,65 @@ func TestConvertInputToType(t *testing.T) {
 	for _, test := range tests {
 		result := helper.convertInputToType(test.input, test.inputType, test.defaultPort)
 		require.Equal(t, test.result, result, "could not get correct result %+v", test)
+	}
+}
+
+func TestTransformFileProtocolSMB(t *testing.T) {
+	t.Parallel()
+
+	helper := NewHelper()
+
+	preserved := []string{
+		`smb://fs01/backup/`,
+		`smb://fs01/backup/creds.txt`,
+		`smb://auditor:secret@fs01:1445/backup/a.txt`,
+		`smb://CORP;alice:p@fs01/share/x`,
+		`SMB://user:pass@fs01/share/`,
+		`smb://[::1]:445/share/a.txt`,
+		`\\fs01\backup\`,
+		`\\fs01\backup\docs\`,
+		`\\fs01\backup\docs\a.txt`,
+		`\\fs01\backup`,
+		`//fs01/backup/docs/`,
+	}
+	for _, target := range preserved {
+		require.Equal(t, target, helper.Transform(target, templateTypes.FileProtocol), "Transform(%q, file)", target)
+		require.Equal(t, target, helper.TransformPinned(target, "10.0.0.1", templateTypes.FileProtocol), "TransformPinned(%q, file)", target)
+	}
+
+	// Non-SMB URLs with explicit ports and host:port targets are rejected
+	// cross-platform via hasPort.
+	rejected := []string{
+		"http://example.com:8080/path",
+		"https://example.com:8443/path",
+		"ftp://example.com:21/a",
+		"google.com:443",
+	}
+	for _, target := range rejected {
+		require.Empty(t, helper.Transform(target, templateTypes.FileProtocol), "Transform(%q, file)", target)
+	}
+
+	// Portless non-SMB URLs are rejected on Unix; on Windows os.Stat returns
+	// ERROR_INVALID_NAME which FileOrFolderExists treats as existing.
+	if runtime.GOOS != "windows" {
+		for _, target := range []string{
+			"http://example.com/path",
+			"ftp://example.com/a",
+		} {
+			require.Empty(t, helper.Transform(target, templateTypes.FileProtocol), "Transform(%q, file)", target)
+		}
+	}
+
+	// Offline HTTP templates keep the existing typeFilepath behavior (no SMB
+	// bypass) and reject smb:// URLs on Unix.
+	for _, target := range []string{
+		`smb://fs01/backup/`,
+		`smb://auditor:secret@fs01:1445/backup/a.txt`,
+	} {
+		got := helper.Transform(target, templateTypes.OfflineHTTPProtocol)
+		require.Equal(t, helper.convertInputToType(target, typeFilepath, ""), got, "Transform(%q, offline-http)", target)
+		if runtime.GOOS != "windows" {
+			require.Empty(t, got, "Transform(%q, offline-http)", target)
+		}
 	}
 }

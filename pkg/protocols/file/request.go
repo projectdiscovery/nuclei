@@ -60,6 +60,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	if input.MetaInput.Input == "" {
 		return errors.New("input cannot be empty file or folder expected")
 	}
+	var smbRoot *SMBTarget
+	if IsSMBPath(input.MetaInput.Input) {
+		smbRoot, _ = ParseSMBTarget(input.MetaInput.Input)
+	}
 	err = request.getInputPaths(input.Context(), input.MetaInput.Input, func(filePath string) error {
 		if err := wg.AddWithContext(input.Context()); err != nil {
 			return err
@@ -69,7 +73,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 
 			if IsSMBPath(filePath) {
 				request.options.Progress.AddToTotal(1)
-				body, err := request.readSMBFile(input.Context(), filePath)
+				body, err := request.readSMBFileFrom(input.Context(), filePath, smbRoot)
 				if err != nil {
 					gologger.Error().Msgf("%s\n", err)
 					request.options.Progress.IncrementFailedRequestsBy(1)

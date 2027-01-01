@@ -39,7 +39,12 @@ func (h *Helper) Transform(input string, protocol templateTypes.ProtocolType) st
 	switch protocol {
 	case templateTypes.DNSProtocol, templateTypes.WHOISProtocol:
 		return h.convertInputToType(input, typeHostOnly, "")
-	case templateTypes.FileProtocol, templateTypes.OfflineHTTPProtocol:
+	case templateTypes.FileProtocol:
+		if isSMBPath(input) {
+			return input
+		}
+		return h.convertInputToType(input, typeFilepath, "")
+	case templateTypes.OfflineHTTPProtocol:
 		return h.convertInputToType(input, typeFilepath, "")
 	case templateTypes.HTTPProtocol, templateTypes.HeadlessProtocol:
 		return h.convertInputToType(input, typeURL, "")
@@ -77,6 +82,21 @@ func ProbeKey(input, ip string) string {
 		return input
 	}
 	return input + "\x00" + ip
+}
+
+// isSMBPath reports whether input looks like a remote SMB target (smb:// URL
+// or UNC path) handled by the file protocol. It mirrors
+// pkg/protocols/file.IsSMBPath without introducing a package cycle.
+func isSMBPath(input string) bool {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(input), "smb://") {
+		return true
+	}
+	return (strings.HasPrefix(input, `\\`) || strings.HasPrefix(input, "//")) &&
+		len(input) > 2 && input[2] != '/' && input[2] != '\\'
 }
 
 type inputType int
