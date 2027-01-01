@@ -165,6 +165,32 @@ func TestUserSignatureIsUnchanged(t *testing.T) {
 	}
 }
 
+// A user can't put their own signature on executable code that we signed.
+func TestUserCannotResignOfficialExecutable(t *testing.T) {
+	usePDTestKey(t)
+	official := pdTestTemplate + "\n" + v2Line(t, pdTestTemplate)
+	edited := strings.Replace(official, "Official", "Changed", 1)
+
+	keys.NucleiCert = []byte("another certificate") // the CI key is now a user's key
+	for name, data := range map[string]string{
+		"current signature": edited,
+		"both signatures":   edited + "\n" + retiredLine,
+		"windows endings":   strings.ReplaceAll(edited, "\n", "\r\n") + "\r\n",
+		"text added after":  edited + "\n  tags: cve",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := signer.Sign([]byte(data), &mockSignableTemplate{hasCode: true})
+			require.Error(t, err)
+			_, err = signer.Sign([]byte(data), &mockSignableTemplate{hasJavascript: true})
+			require.Error(t, err)
+		})
+	}
+
+	// Without our signature line it is the user's own template.
+	_, err := signer.Sign([]byte(strings.Replace(pdTestTemplate, "Official", "Changed", 1)), &mockSignableTemplate{hasCode: true})
+	require.NoError(t, err)
+}
+
 // The retired certificate stays refused when someone adds it as their own.
 func TestRetiredKeyIsNeverTrusted(t *testing.T) {
 	signature, err := signer.Sign([]byte(pdTestTemplate), &mockSignableTemplate{})
@@ -240,7 +266,9 @@ func TestContentToSignKeepsTextAfterSignature(t *testing.T) {
 // The certificate comes from a CI secret, which can lose or gain whitespace.
 func TestProjectDiscoveryCertificateWhitespace(t *testing.T) {
 	usePDTestKey(t)
-	cert := strings.ReplaceAll(strings.TrimSpace(string(keys.NucleiCert)), "\n", "\r\n")
+	// A Windows checkout already has CRLF line endings.
+	cert := strings.ReplaceAll(strings.TrimSpace(string(keys.NucleiCert)), "\r\n", "\n")
+	cert = strings.ReplaceAll(cert, "\n", "\r\n")
 	verifier, err := NewTemplateSigVerifier([]byte(cert + "\r\n\r\n"))
 	require.NoError(t, err)
 	require.True(t, verifier.IsProjectDiscovery())

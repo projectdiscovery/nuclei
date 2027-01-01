@@ -30,6 +30,9 @@ var (
 	// signatureLine matches any signature line, old or current.
 	signatureLine = regexp.MustCompile(`(?m)^# digest(?:-v2)?: [0-9a-f]+(?::([0-9a-f]{32}))?[ \t\r]*$`)
 
+	// signatureLineV2 matches a current ProjectDiscovery signature line.
+	signatureLineV2 = regexp.MustCompile(`(?m)^# digest-v2: [0-9a-f]+(?::[0-9a-f]{32})?[ \t\r]*$`)
+
 	// trailingSignatures matches the signature lines that end a template.
 	trailingSignatures = regexp.MustCompile(`(?:(?:^|\n)# digest(?:-v2)?: [0-9a-f]+(?::[0-9a-f]{32})?[ \t\r]*)+\s*$`)
 

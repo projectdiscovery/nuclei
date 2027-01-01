@@ -149,6 +149,11 @@ func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error
 	}
 
 	if tmpl.HasCodeProtocol() || hasJavascript {
+		// Only ProjectDiscovery writes v2 signatures.
+		if signatureLineV2.Match(data) {
+			return "", errResign
+		}
+
 		if len(existingSignature) > 0 {
 			arr := strings.SplitN(string(existingSignature), ":", 3)
 			if len(arr) == 2 {
