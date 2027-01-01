@@ -12,19 +12,21 @@ devtools contains tools and scripts to automate boring tasks related to javascri
 [scrapefuncs](./scrapefuncs/README.md) is a tool to scrapes all helper functions exposed in javascript with help of go/ast and generates a js file with jsdoc comments using LLM (OpenAI)
 
 
-### Generating API Reference (aka static site using javascript files using jsdoc)
+### tsgen
+
+[tsgen](./tsgen/README.md) is a tool that generates the TypeScript API reference in [generated/ts](../generated/ts/) from the Go packages in [libs](../libs/)
+
+
+### Regenerating bindings and API reference
+
+Run these from the root of the repository, one after the other
 
 ```console
-jsdoc -R [Homepage.md] -r -d api_reference -t [optional: jsdoc theme to use] generated/js
+make jsupdate-bindgen
+make jsupdate-tsgen
 ```
 
-generated static site will be available at `api_reference/` directory and can be verified using simplehttpserver
-
-```console
-simplehttpserver
-```
-
-and then open `http://localhost:8000/` in browser
+The first runs bindgen, which writes the Go bindings to [generated/go](../generated/go/). The second runs tsgen, which writes the TypeScript reference to [generated/ts](../generated/ts/). Both are generated from [libs](../libs/), so make corrections there and not in the generated files
 
 
 ### Notes
