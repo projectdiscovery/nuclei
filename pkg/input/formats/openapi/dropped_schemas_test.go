@@ -37,6 +37,8 @@ func TestOpenAPIAllOfAroundNonObject(t *testing.T) {
 		"maximum":                 {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-2}]}`, float64(-3)},
 		"exclusive maximum":       {`{"type":"integer","allOf":[{"maximum":-3},{"maximum":-3,"exclusiveMaximum":true}]}`, float64(-4)},
 		"multipleOf":              {`{"type":"integer","minimum":4,"allOf":[{"multipleOf":5}]}`, float64(5)},
+		"two multipleOf":          {`{"allOf":[{"type":"integer","minimum":1,"multipleOf":4},{"multipleOf":6}]}`, float64(12)},
+		"three multipleOf":        {`{"type":"integer","minimum":1,"multipleOf":4,"allOf":[{"multipleOf":6},{"allOf":[{"multipleOf":10}]}]}`, float64(60)},
 		"format in a member":      {`{"allOf":[{"type":"string","maxLength":100},{"format":"email"}]}`, "email@example.com"},
 		"format next to it":       {`{"type":"string","format":"uuid","allOf":[{"type":"string"}]}`, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"},
 		"example in a member":     {`{"allOf":[{"type":"string","example":"abc"},{"format":"email"}]}`, "abc"},
@@ -263,6 +265,48 @@ func TestOpenAPIAdditionalPropertiesInCombinedSchema(t *testing.T) {
 	} {
 		require.Equal(t, expected, bodyOfTop(t, "3.0.0", `"Top":`+schema), schema)
 	}
+}
+
+// A property that is declared or required under the name of the sample entry is
+// not a sample, so it stays even if that leaves the object over maxProperties.
+func TestOpenAPIPropertyNamedLikeSampleEntry(t *testing.T) {
+	declared := `"type":"object","properties":{"additionalPropertyName":{"type":"integer"},"id":{"type":"integer"}}`
+	entries, id := `{"type":"object","additionalProperties":{"type":"integer"}}`, `{"type":"object","properties":{"id":{"type":"integer"}}}`
+	both := map[string]interface{}{"additionalPropertyName": float64(0), "id": float64(0)}
+	for schema, expected := range map[string]map[string]interface{}{
+		`{"allOf":[{` + declared + `,"required":["additionalPropertyName"]},{"type":"object","maxProperties":1}]}`: both,
+		`{"allOf":[{` + declared + `},{"type":"object","maxProperties":1}]}`:                                       both,
+		`{"allOf":[{"oneOf":[{` + declared + `}]},{"type":"object","maxProperties":1}]}`:                           both,
+		`{"allOf":[{"anyOf":[{` + declared + `}]},{"type":"object","maxProperties":1}]}`:                           both,
+		`{` + declared + `,"maxProperties":1,"allOf":[{"type":"object"}]}`:                                         both,
+		`{"allOf":[` + entries + `,` + id + `,{"required":["additionalPropertyName"]},{"maxProperties":1}]}`:       both,
+		// a read-only property is not sent, so this one is the sample entry
+		`{"allOf":[` + entries + `,` + id + `,{"properties":{"additionalPropertyName":{"readOnly":true}}},{"maxProperties":1}]}`: {"id": float64(0)},
+	} {
+		require.Equal(t, expected, bodyOfTop(t, "3.0.0", `"Top":`+schema), schema)
+	}
+}
+
+// The result must be a multiple of both, unless a float64 cannot hold it or one
+// of them is a fraction. Then the first one is kept.
+func TestOpenAPICommonMultiple(t *testing.T) {
+	for _, tc := range []struct{ a, b, expected float64 }{
+		{4, 6, 12},
+		{6, 3, 6},
+		{5, 5, 5},
+		{1.5, 2, 1.5},
+		{2, 1.5, 2},
+		{4, 0, 4},
+		{1 << 52, 2, 1 << 52},
+		{1<<53 - 1, 1<<53 - 2, 1<<53 - 1},
+		{1e300, 2, 1e300},
+	} {
+		require.Equal(t, tc.expected, *commonMultiple(&tc.a, &tc.b), "%v and %v", tc.a, tc.b)
+	}
+	six := 6.0
+	require.Equal(t, &six, commonMultiple(nil, &six))
+	require.Equal(t, &six, commonMultiple(&six, nil))
+	require.Nil(t, commonMultiple(nil, nil))
 }
 
 // The sample entry must not bring back a read-only property that has its name, and

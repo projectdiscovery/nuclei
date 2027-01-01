@@ -22,6 +22,8 @@ func getSchemaExample(schema *openapi3.Schema) (interface{}, bool) {
 		return schema.Default, true
 	}
 
+	// "const": null is not seen here, because the loader gives nil for it as well
+	// as for a schema without const. A schema with "enum": [null] gives null.
 	if schema.Const != nil {
 		return schema.Const, true
 	}
@@ -428,9 +430,10 @@ func fitOneAlternative(schema *openapi3.Schema, example interface{}, others ...*
 
 // dropSampleEntry removes the sample entry of a map from an object if the schema
 // or one of its allOf members only accepts the object without it, for example
-// because of additionalProperties: false.
+// because of additionalProperties: false. A property that is declared under the
+// same name is not a sample and stays.
 func dropSampleEntry(schema *openapi3.Schema, object map[string]interface{}) map[string]interface{} {
-	if _, ok := object[sampleEntryName]; !ok {
+	if _, ok := object[sampleEntryName]; !ok || declaresProperty(schema, sampleEntryName, make(map[*openapi3.Schema]bool)) {
 		return object
 	}
 	reduced := maps.Clone(object)
@@ -441,6 +444,25 @@ func dropSampleEntry(schema *openapi3.Schema, object map[string]interface{}) map
 		}
 	}
 	return object
+}
+
+// declaresProperty reports whether the schema, or one that it is combined with,
+// declares a property that examples include, or requires it.
+func declaresProperty(schema *openapi3.Schema, name string, seen map[*openapi3.Schema]bool) bool {
+	if schema == nil || seen[schema] {
+		return false
+	}
+	seen[schema] = true
+	if property := schema.Properties[name]; property != nil {
+		if !excludeFromMode(property.Value) {
+			return true
+		}
+	} else if isRequired(schema, name) {
+		return true
+	}
+	return slices.ContainsFunc(slices.Concat(schema.AllOf, schema.OneOf, schema.AnyOf), func(ref *openapi3.SchemaRef) bool {
+		return ref != nil && declaresProperty(ref.Value, name, seen)
+	})
 }
 
 // allOfValue returns a value for a schema whose allOf members are not objects.
@@ -594,9 +616,7 @@ func mergeConstraints(schemas []*openapi3.Schema) (*openapi3.Schema, error) {
 		if merged.Items == nil {
 			merged.Items = schema.Items
 		}
-		if merged.MultipleOf == nil {
-			merged.MultipleOf = schema.MultipleOf
-		}
+		merged.MultipleOf = commonMultiple(merged.MultipleOf, schema.MultipleOf)
 		merged.MinLength = max(merged.MinLength, schema.MinLength)
 		merged.MinItems = max(merged.MinItems, schema.MinItems)
 		if merged.MaxLength == nil || schema.MaxLength != nil && *schema.MaxLength < *merged.MaxLength {
@@ -623,6 +643,32 @@ func mergeConstraints(schemas []*openapi3.Schema) (*openapi3.Schema, error) {
 		}
 	}
 	return &merged, nil
+}
+
+// commonMultiple returns the multipleOf of a value that has to respect both. That
+// is the least common multiple of whole numbers. The first one is kept if one of
+// them is a fraction, or if a float64 cannot hold the result exactly.
+func commonMultiple(a, b *float64) *float64 {
+	if a == nil {
+		return b
+	}
+	const maxExact = 1 << 53
+	whole := func(x *float64) bool {
+		return x != nil && *x >= 1 && *x <= maxExact && *x == math.Trunc(*x)
+	}
+	if !whole(a) || !whole(b) {
+		return a
+	}
+	divisor, rest := int64(*a), int64(*b)
+	for rest != 0 {
+		divisor, rest = rest, divisor%rest
+	}
+	factor := int64(*b) / divisor
+	if factor > maxExact/int64(*a) {
+		return a
+	}
+	multiple := float64(int64(*a) * factor)
+	return &multiple
 }
 
 // commonTypes returns the types that both lists allow. Every integer is a number.
