@@ -318,7 +318,7 @@ func (i *Integration) CreateNewIssue(event *output.ResultEvent) (*filters.Create
 		}
 	}
 	fields := &jira.IssueFields{
-		Assignee:    &jira.User{Name: i.options.AccountID},
+		Assignee:    &jira.User{AccountID: i.options.AccountID},
 		Description: format.CreateReportDescription(event, i, i.options.OmitRaw),
 		Unknowns:    customFields,
 		Labels:      labels,
