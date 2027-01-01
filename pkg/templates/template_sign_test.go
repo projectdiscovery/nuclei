@@ -2,10 +2,16 @@ package templates
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/stretchr/testify/require"
@@ -178,3 +184,62 @@ func TestRefuseIncludeForSigning(t *testing.T) {
 	require.ErrorIs(t, RefuseIncludeForSigning([]byte("payloads:\n  # !include:child.yaml\n")), ErrIncludeCannotBeSigned)
 	require.NoError(t, RefuseIncludeForSigning([]byte("id: plain\ninfo:\n  name: plain\n")))
 }
+
+// The retired key leaked because signing loads templates that are already signed,
+// and loading a signed JavaScript template runs its init code.
+func TestSigningWithProjectDiscoveryKeyRunsNoTemplateCode(t *testing.T) {
+	cert, err := os.ReadFile("signer/testdata/ci.crt")
+	require.NoError(t, err)
+	templateSigner, err := signer.NewTemplateSignerFromFiles("signer/testdata/ci.crt", "signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+
+	oldCert, oldVerifiers, oldLogger := keys.NucleiCert, signer.DefaultTemplateVerifiers, gologger.DefaultLogger
+	keys.NucleiCert, signer.DefaultTemplateVerifiers = cert, []*signer.TemplateSigner{templateSigner}
+	t.Cleanup(func() {
+		keys.NucleiCert, signer.DefaultTemplateVerifiers, gologger.DefaultLogger = oldCert, oldVerifiers, oldLogger
+	})
+
+	logs := &logCapture{}
+	gologger.DefaultLogger = &gologger.Logger{}
+	gologger.DefaultLogger.SetMaxLevel(levels.LevelVerbose)
+	gologger.DefaultLogger.SetFormatter(formatter.NewCLI(true))
+	gologger.DefaultLogger.SetWriter(logs)
+
+	path := filepath.Join(t.TempDir(), "leak.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`id: leak
+
+info:
+  name: Leak
+  author: test
+  severity: info
+
+javascript:
+  - init: |
+      throw new Error("template code ran");
+    code: |
+      Export(true);
+    args:
+      Host: "{{Host}}"
+      Port: "1"
+`), 0o600))
+
+	require.NoError(t, SignTemplate(templateSigner, path))
+	signed, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(signed), "\n"+signer.SignaturePatternV2)
+
+	// CI signs the whole repository again on each push.
+	require.NoError(t, SignTemplate(templateSigner, path))
+	again, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, string(signed), string(again))
+	require.NotContains(t, logs.String(), "template code ran")
+
+	// The same file does run its code when it is loaded normally.
+	_, _, err = getTemplate(path)
+	require.Contains(t, logs.String()+fmt.Sprint(err), "template code ran")
+}
+
+type logCapture struct{ strings.Builder }
+
+func (l *logCapture) Write(data []byte, _ levels.Level) { l.Builder.Write(data) }

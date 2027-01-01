@@ -49,10 +49,13 @@ func TrailingSignature(data []byte) []byte {
 	if idx := bytes.LastIndexByte(trimmed, '\n'); idx != -1 {
 		line = bytes.TrimSpace(trimmed[idx+1:])
 	}
-	if !bytes.HasPrefix(line, []byte(SignaturePattern)) {
+	digest, found := bytes.CutPrefix(line, []byte(SignaturePatternV2))
+	if !found {
+		digest, found = bytes.CutPrefix(line, []byte(SignaturePattern))
+	}
+	if !found {
 		return nil
 	}
-	digest := bytes.TrimPrefix(line, []byte(SignaturePattern))
 	if idx := bytes.IndexByte(digest, ':'); idx != -1 {
 		digest = digest[:idx]
 	}
@@ -128,6 +131,14 @@ func publicKeyFragment(publicKey *ecdsa.PublicKey) (string, error) {
 
 // Sign signs the given template with the template signer and returns the signature
 func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error) {
+	if t.isRetired() {
+		return "", errRetiredKey
+	}
+
+	if t.IsProjectDiscovery() {
+		return t.signProjectDiscovery(data, tmpl)
+	}
+
 	existingSignature, content := ExtractSignatureAndContent(data)
 	content = normalizeTemplateContentForSignature(content)
 
@@ -138,6 +149,11 @@ func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error
 	}
 
 	if tmpl.HasCodeProtocol() || hasJavascript {
+		// Only ProjectDiscovery writes v2 signatures.
+		if signatureLineV2.Match(data) {
+			return "", errResign
+		}
+
 		if len(existingSignature) > 0 {
 			arr := strings.SplitN(string(existingSignature), ":", 3)
 			if len(arr) == 2 {
@@ -198,6 +214,14 @@ func (t *TemplateSigner) sign(data []byte) (string, error) {
 
 // Verify verifies the given template with the template signer
 func (t *TemplateSigner) Verify(data []byte, tmpl SignableTemplate) (bool, error) {
+	if t.isRetired() {
+		return false, errRetiredKey
+	}
+
+	if t.IsProjectDiscovery() {
+		return t.verifyProjectDiscovery(data, tmpl)
+	}
+
 	signature, content := ExtractSignatureAndContent(data)
 	if len(signature) == 0 {
 		return false, errors.New("no signature found")
@@ -341,9 +365,14 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		return nil, err
 	}
 
-	return &TemplateSigner{
+	templateSigner := &TemplateSigner{
 		handler: handler,
-	}, nil
+	}
+	if templateSigner.isRetired() {
+		return nil, errRetiredKey
+	}
+
+	return templateSigner, nil
 }
 
 // NewTemplateSignerFromFiles creates a new signer for signing templates

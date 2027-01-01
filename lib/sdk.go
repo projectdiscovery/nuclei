@@ -278,8 +278,7 @@ func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []by
 	if err != nil {
 		return data, err
 	}
-	_, content := signer.ExtractSignatureAndContent(data)
-	buff := bytes.NewBuffer(content)
+	buff := bytes.NewBuffer(tmplSigner.ContentToSign(data))
 	buff.WriteString("\n" + signatureData)
 	return buff.Bytes(), err
 }

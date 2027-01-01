@@ -75,7 +75,15 @@ func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) er
 		return ErrNotATemplate
 	}
 
-	template, bin, err := getTemplate(templatePath)
+	// Compiling a signed JavaScript template runs its init code, which must never
+	// happen while signing with the ProjectDiscovery key.
+	isProjectDiscovery := templateSigner.IsProjectDiscovery()
+	load := getTemplate
+	if isProjectDiscovery {
+		load = getTemplateWithoutCompiling
+	}
+
+	template, bin, err := load(templatePath)
 	if err != nil {
 		// A template whose requests all come from an include does not parse here:
 		// the parse reads the file as written, and the directive is a comment to
@@ -95,19 +103,53 @@ func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) er
 		return errkit.Wrap(err, "template "+templatePath)
 	}
 	if !template.Verified {
-		_, content := signer.ExtractSignatureAndContent(bin)
+		content := templateSigner.ContentToSign(bin)
 		signatureData, err := templateSigner.Sign(bin, template)
 		if err != nil {
 			return err
 		}
 		buff := bytes.NewBuffer(content)
 		buff.WriteString("\n" + signatureData)
+		if isProjectDiscovery {
+			// never publish a signature that nuclei would refuse
+			if verified, err := templateSigner.Verify(buff.Bytes(), template); err != nil || !verified {
+				return errkit.Newf("new signature does not verify, check that the key and certificate match: %v", err)
+			}
+		}
 		return os.WriteFile(templatePath, buff.Bytes(), 0644)
 	}
 	return nil
 }
 
 func getTemplate(templatePath string) (*Template, []byte, error) {
+	return loadTemplate(templatePath, func(data []byte, options *protocols.ExecutorOptions) (*Template, error) {
+		return ParseTemplateFromReader(bytes.NewReader(data), nil, options)
+	})
+}
+
+// getTemplateWithoutCompiling parses and verifies a template without running
+// any code from it.
+func getTemplateWithoutCompiling(templatePath string) (*Template, []byte, error) {
+	return loadTemplate(templatePath, func(data []byte, options *protocols.ExecutorOptions) (*Template, error) {
+		processed := data
+		for _, preprocessor := range getPreprocessors(nil) {
+			if preprocessor.Exists(processed) {
+				processed, _ = preprocessor.ProcessNReturnData(processed)
+			}
+		}
+
+		template, err := parseTemplateNoVerify(processed, templateFormatForData(data, options), options, true)
+		if err != nil {
+			return nil, err
+		}
+
+		applyTemplateVerification(template, data)
+
+		return template, nil
+	})
+}
+
+func loadTemplate(templatePath string, parse func([]byte, *protocols.ExecutorOptions) (*Template, error)) (*Template, []byte, error) {
 	catalog := disk.NewCatalog(filepath.Dir(templatePath))
 	executerOpts := &protocols.ExecutorOptions{
 		Catalog:      catalog,
@@ -119,7 +161,7 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 	if err != nil {
 		return nil, bin, err
 	}
-	template, err := ParseTemplateFromReader(bytes.NewReader(bin), nil, executerOpts)
+	template, err := parse(bin, executerOpts)
 	if err != nil {
 		return nil, bin, errkit.Wrap(err, "failed to parse template")
 	}

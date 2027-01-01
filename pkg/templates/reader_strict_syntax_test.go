@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,13 +125,15 @@ func TestParseTemplateFromReaderAcceptsSignedJSON(t *testing.T) {
 
 	opts := executerOpts.Copy()
 	opts.Parser = templates.NewParser()
-	signed := readerJSONSource + "\n# digest: 3045022100abcd:0123456789abcdef"
+	for _, pattern := range []string{signer.SignaturePattern, signer.SignaturePatternV2} {
+		signed := readerJSONSource + "\n" + pattern + "3045022100abcd:0123456789abcdef"
 
-	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(signed), nil, opts)
-	require.NoError(t, err)
-	require.Equal(t, "reader-json", parsed.ID)
+		parsed, err := templates.ParseTemplateFromReader(strings.NewReader(signed), nil, opts)
+		require.NoError(t, err)
+		require.Equal(t, "reader-json", parsed.ID)
+	}
 
-	_, err = templates.ParseTemplateFromReader(strings.NewReader(readerJSONSource+"\n"+readerJSONSource), nil, opts)
+	_, err := templates.ParseTemplateFromReader(strings.NewReader(readerJSONSource+"\n"+readerJSONSource), nil, opts)
 	require.Error(t, err, "other trailing data is still rejected")
 }
 

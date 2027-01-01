@@ -1070,10 +1070,11 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 		} else {
 			err = template.unmarshalJSONStrict(data)
 			if err != nil {
-				// A template signed by the SDK ends with a `# digest:` line, a
+				// A template signed by the SDK ends with a signature line, a
 				// comment to the YAML decoder the base used for reader JSON, and
 				// trailing data to the strict JSON decoder.
-				if sig, content := signer.ExtractSignatureAndContent(data); len(sig) > 0 {
+				if sig := signer.TrailingSignature(data); len(sig) > 0 {
+					content := bytes.TrimSuffix(bytes.TrimSpace(data), sig)
 					signed := &Template{}
 					if signedErr := signed.unmarshalJSONStrict(content); signedErr == nil {
 						template, err = signed, nil
