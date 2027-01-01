@@ -169,7 +169,7 @@ func TestDialVerifiedProxyTLSUsesTheProxyName(t *testing.T) {
 	_, err := dialVerifiedTLS(ctx, dial, "tcp", addr, base, time.Second)
 	require.Error(t, err, "the target's names are not on the proxy's certificate")
 
-	conn, err := dialVerifiedProxyTLS(ctx, dial, "tcp", addr, base, time.Second)
+	conn, err := dialVerifiedProxyTLS(ctx, dial, "tcp", addr, roots, time.Second)
 	require.NoError(t, err, "the proxy is verified against its own name")
 	_ = conn.Close()
 }
@@ -180,4 +180,15 @@ func TestHTTPSProxyAddr(t *testing.T) {
 	require.Empty(t, httpsProxyAddr("http://proxy.test:8080"))
 	require.Empty(t, httpsProxyAddr("socks5://proxy.test:1080"))
 	require.Empty(t, httpsProxyAddr(""))
+}
+
+// TestDialVerifiedProxyTLSUsesTheSystemRoots checks that the proxy handshake
+// does not take the target's -client-ca pool: with no roots given, the
+// httptest certificate, which no system root signs, is refused.
+func TestDialVerifiedProxyTLSUsesTheSystemRoots(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	_, err := dialVerifiedProxyTLS(context.Background(), (&net.Dialer{}).DialContext, "tcp", server.Listener.Addr().String(), nil, time.Second)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "could not verify tls certificate")
 }

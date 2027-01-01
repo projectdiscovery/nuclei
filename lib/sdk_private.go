@@ -419,7 +419,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		e.httpxClient = nucleiUtils.GetVerifiedInputLivenessChecker(client.HTTPClient)
+		e.httpxClient = nucleiUtils.GetVerifiedInputLivenessChecker(client.HTTPClient, e.opts.Retries)
 	} else if client, err := httpx.New(&httpxOptions); err != nil {
 		return err
 	} else {

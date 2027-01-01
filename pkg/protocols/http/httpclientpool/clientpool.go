@@ -3,6 +3,7 @@ package httpclientpool
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
@@ -531,7 +532,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 						// net/http dials an https proxy here too: its
 						// certificate is checked against the proxy's name,
 						// never the target's -sni or @tls-sni
-						return dialVerifiedProxyTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig, options.GetTimeouts().DialTimeout)
+						return dialVerifiedProxyTLS(ctx, dialers.Fastdialer.Dial, network, addr, nil, options.GetTimeouts().DialTimeout)
 					}
 					return dialVerifiedTLS(ctx, dialers.Fastdialer.Dial, network, addr, tlsConfig, options.GetTimeouts().DialTimeout)
 				}
@@ -1336,17 +1337,18 @@ func dialVerifiedTLS(ctx context.Context, dial func(context.Context, string, str
 }
 
 // dialVerifiedProxyTLS is dialVerifiedTLS for the connection to an https
-// proxy: the certificate is checked against the proxy's own host name. The
-// target's -sni, @tls-sni and client certificates are left to the tunneled
-// handshake.
-func dialVerifiedProxyTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, base *tls.Config, handshakeTimeout time.Duration) (net.Conn, error) {
+// proxy: the certificate is checked against the proxy's own host name and
+// roots, nil for the system roots. Nothing of the target's configuration
+// applies: its -sni, @tls-sni, client certificates and -client-ca are left to
+// the tunneled handshake.
+func dialVerifiedProxyTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string, roots *x509.CertPool, handshakeTimeout time.Duration) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
 	config := &tls.Config{
 		ServerName: host,
-		RootCAs:    base.RootCAs,
+		RootCAs:    roots,
 		MinVersion: tls.VersionTLS12,
 	}
 	return handshakeVerified(ctx, dial, network, addr, config, handshakeTimeout)

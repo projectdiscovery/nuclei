@@ -84,7 +84,7 @@ func (r *Runner) initializeTemplatesHTTPInput(templateCount int64) (*hybrid.Hybr
 			return nil, errors.Wrap(err, "could not create verified probe client")
 		}
 		probe = func(ctx context.Context, input string) string {
-			return utils.ProbeVerifiedURLWithContext(ctx, input, verified.HTTPClient)
+			return utils.ProbeVerifiedURLWithContext(ctx, input, verified.HTTPClient, r.options.Retries)
 		}
 	}
 
