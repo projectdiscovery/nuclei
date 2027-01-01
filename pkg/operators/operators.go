@@ -788,12 +788,18 @@ func normalizeRawElement(element interface{}) interface{} {
 		}
 		return element
 	case map[string]interface{}:
+		if value == nil {
+			return element
+		}
 		normalized := make(map[string]interface{}, len(value))
 		for key, item := range value {
 			normalized[key] = normalizeRawElement(item)
 		}
 		return normalized
 	case []interface{}:
+		if value == nil {
+			return element
+		}
 		normalized := make([]interface{}, len(value))
 		for i, item := range value {
 			normalized[i] = normalizeRawElement(item)

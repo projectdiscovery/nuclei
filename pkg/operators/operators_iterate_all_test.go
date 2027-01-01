@@ -613,6 +613,12 @@ func TestExecuteIterateAllDSLMatcherOverJSONNumbers(t *testing.T) {
 			"score": json.Number("7"),
 			"tags":  []interface{}{json.Number("1"), json.Number("2.5")},
 		}, corpusRaw))
+	require.Equal(t, map[string]interface{}(nil),
+		elementCorpus(map[string]interface{}(nil), corpusRaw),
+		"nil map element stays nil so it renders as null, not {}")
+	require.Equal(t, []interface{}(nil),
+		elementCorpus([]interface{}(nil), corpusRaw),
+		"nil slice element stays nil so it renders as null, not []")
 	require.Equal(t, "7", elementCorpus(json.Number("7"), corpusJSON),
 		"JSON rendering keeps the decoded number as written")
 }
