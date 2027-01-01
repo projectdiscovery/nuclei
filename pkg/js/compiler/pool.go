@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	syncutil "github.com/projectdiscovery/utils/sync"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libbytes"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libcompress"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libcrypto"
@@ -57,6 +60,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/gojs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/goconsole"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -276,6 +280,12 @@ func newSourceLoader(runtime *goja.Runtime) require.SourceLoader {
 
 		normalizedPath, err := protocolstate.NormalizePathWithExecutionId(executionID, path)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !filepath.IsAbs(path) {
+				templateDir := config.DefaultConfig.GetTemplateDir()
+				if filepathutil.IsPathWithinDirectory(filepath.Join(templateDir, path), templateDir) {
+					return nil, require.ModuleFileDoesNotExistError
+				}
+			}
 			return nil, err
 		}
 

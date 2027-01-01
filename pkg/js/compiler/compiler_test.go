@@ -77,6 +77,74 @@ func TestRequireTemplateModuleAllowedWithoutLFA(t *testing.T) {
 	require.Equal(t, "sandbox-ok", result["value"])
 }
 
+func TestRequireTemplateResolutionWithoutLFA(t *testing.T) {
+	originalTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	rootDir := t.TempDir()
+	templatesDir := filepath.Join(rootDir, "templates")
+	require.NoError(t, os.MkdirAll(templatesDir, 0o755))
+	configuredTemplatesDir, moduleBaseDir := templateDirAlias(t, templatesDir)
+	config.DefaultConfig.SetTemplatesDir(configuredTemplatesDir)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetTemplatesDir(originalTemplatesDir)
+	})
+
+	writeModuleFile(t, moduleBaseDir, filepath.Join("helpers", "foo.js"), `module.exports = { value: "ext-js" };`)
+	writeModuleFile(t, moduleBaseDir, filepath.Join("helpers", "data.json"), `{"value": "ext-json"}`)
+	writeModuleFile(t, moduleBaseDir, filepath.Join("helpers", "index.js"), `module.exports = { value: "dir-index" };`)
+	writeModuleFile(t, moduleBaseDir, filepath.Join("helpers", "nested.js"), `module.exports = { value: "nested-ok" };`)
+	writeModuleFile(t, moduleBaseDir, filepath.Join("helpers", "entry.js"), `var n = require("./nested"); module.exports = { value: n.value };`)
+	writeModuleFile(t, rootDir, "outside.js", `module.exports = { value: "outside-secret" };`)
+
+	t.Run("extensionless js", func(t *testing.T) {
+		script := `var m = require("./helpers/foo"); ExportAs("value", m.value); true;`
+		result, err := executeScript(t, t.Name(), false, script)
+		require.NoError(t, err)
+		require.Equal(t, "ext-js", result["value"])
+	})
+
+	t.Run("extensionless json", func(t *testing.T) {
+		script := `var m = require("./helpers/data"); ExportAs("value", m.value); true;`
+		result, err := executeScript(t, t.Name(), false, script)
+		require.NoError(t, err)
+		require.Equal(t, "ext-json", result["value"])
+	})
+
+	t.Run("directory index", func(t *testing.T) {
+		script := `var m = require("./helpers"); ExportAs("value", m.value); true;`
+		result, err := executeScript(t, t.Name(), false, script)
+		require.NoError(t, err)
+		require.Equal(t, "dir-index", result["value"])
+	})
+
+	t.Run("nested relative require", func(t *testing.T) {
+		script := `var m = require("./helpers/entry"); ExportAs("value", m.value); true;`
+		result, err := executeScript(t, t.Name(), false, script)
+		require.NoError(t, err)
+		require.Equal(t, "nested-ok", result["value"])
+	})
+
+	t.Run("relative traversal outside templates denied", func(t *testing.T) {
+		script := `var m = require("../outside"); ExportAs("value", m.value); true;`
+		_, err := executeScript(t, t.Name(), false, script)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "could not resolve and clean path")
+	})
+
+	t.Run("symlink escape outside templates denied", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks require elevated privileges on Windows")
+		}
+		outsideDir := t.TempDir()
+		writeModuleFile(t, outsideDir, "secret.js", `module.exports = { value: "symlink-secret" };`)
+		require.NoError(t, os.Symlink(outsideDir, filepath.Join(moduleBaseDir, "escape")))
+
+		script := `var m = require("./escape/secret"); ExportAs("value", m.value); true;`
+		_, err := executeScript(t, t.Name(), false, script)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "could not resolve and clean path")
+	})
+}
+
 func TestRequireLocalFileAccessAllowed(t *testing.T) {
 	modulePath := writeModuleFile(t, t.TempDir(), "outside.js", `module.exports = { value: "outside-ok" };`)
 	script := fmt.Sprintf(`var helper = require(%q); ExportAs("value", helper.value); true;`, modulePath)
