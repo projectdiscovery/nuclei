@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httputil"
@@ -26,6 +27,7 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/projectdiscovery/utils/generic"
 	mapsutil "github.com/projectdiscovery/utils/maps"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -527,11 +529,12 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				continue
 			}
 			cloned := req.Clone(req.Context())
+			mediaType := bodyMediaType(content)
 
 			var val interface{}
 
 			if value.Schema == nil || value.Schema.Value == nil {
-				val, _ = generateExampleFromSchema(generateEmptySchemaValue(content))
+				val, _ = generateExampleFromSchema(generateEmptySchemaValue(mediaType))
 			} else {
 				var err error
 
@@ -542,13 +545,13 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			}
 
 			// var body string
-			switch content {
+			switch mediaType {
 			case "application/json":
 				if marshalled, err := json.Marshal(val); err == nil {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
-					cloned.Header.Set("Content-Type", "application/json")
+					cloned.Header.Set("Content-Type", content)
 				}
 			case "application/xml":
 				var marshalled []byte
@@ -566,7 +569,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
-					cloned.Header.Set("Content-Type", "application/xml")
+					cloned.Header.Set("Content-Type", content)
 				} else {
 					gologger.Warning().Msgf("openapi: could not encode xml")
 					continue
@@ -581,7 +584,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					cloned.ContentLength = int64(len(encoded))
 					// body = encoded
 					cloned.Body = io.NopCloser(strings.NewReader(encoded))
-					cloned.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					cloned.Header.Set("Content-Type", content)
 				}
 			case "multipart/form-data":
 				if values, ok := val.(map[string]interface{}); ok {
@@ -610,7 +613,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				// body = str
 				cloned.Body = io.NopCloser(strings.NewReader(str))
 				cloned.ContentLength = int64(len(str))
-				cloned.Header.Set("Content-Type", "text/plain")
+				cloned.Header.Set("Content-Type", content)
 			case "application/octet-stream":
 				str := types.ToString(val)
 				if str == "" {
@@ -667,6 +670,30 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	opts.callback(rr)
 	return nil
+}
+
+// bodyMediaType returns the media type whose encoding a request body of the
+// given content type uses: parameters are dropped, and a "+json" or "+xml" type
+// (RFC 6839) is encoded as JSON or XML. A type that cannot be sent as it is
+// written is returned unchanged, so no encoding matches it: a range such as
+// "application/*+json", an invalid header value, or a charset other than UTF-8.
+func bodyMediaType(content string) string {
+	mediaType, params, err := mime.ParseMediaType(content)
+	if err != nil || strings.Contains(mediaType, "*") || !httpguts.ValidHeaderFieldValue(content) {
+		return content
+	}
+	switch strings.ToLower(params["charset"]) {
+	case "", "utf-8":
+	default:
+		return content
+	}
+	switch {
+	case strings.HasSuffix(mediaType, "+json"):
+		return "application/json"
+	case strings.HasSuffix(mediaType, "+xml"), mediaType == "text/xml":
+		return "application/xml"
+	}
+	return mediaType
 }
 
 // multipartBoundaryFor returns a deterministic boundary that does not occur
