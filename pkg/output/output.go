@@ -646,10 +646,69 @@ type JSONLogRequest struct {
 	Error     string      `json:"error"`
 	Kind      string      `json:"kind,omitempty"`
 	Attrs     interface{} `json:"attrs,omitempty"`
+
+	// The fields below are written only with -trace-log-detail (see RequestDetail).
+	Method        string     `json:"method,omitempty"`
+	StatusCode    int        `json:"status_code,omitempty"`
+	ResponseBytes *int       `json:"response_bytes,omitempty"`
+	DurationMs    *int64     `json:"duration_ms,omitempty"`
+	SentAt        *time.Time `json:"sent_at,omitempty"`
+	FinalURL      string     `json:"final_url,omitempty"`
+	FinalMethod   string     `json:"final_method,omitempty"`
+	ServedFrom    string     `json:"served_from,omitempty"`
+}
+
+// RequestDetail is what a protocol knows about one sent request beyond its URL
+// and error: written to the trace log when -trace-log-detail is set.
+type RequestDetail struct {
+	Method string
+	// StatusCode is 0 when no response was received.
+	StatusCode int
+	// ResponseBytes is the size of the response body as read (decompressed, as
+	// matchers see it), -1 when no response was received or its body could not be read.
+	ResponseBytes int
+	// Duration is the last exchange, as a template's `duration` reads it: for a
+	// failed send, the time until it failed. It is zero when no request reached
+	// the target (see ServedFrom), and then left out of the log.
+	Duration time.Duration
+	// SentAt is zero when no request reached the target (see ServedFrom).
+	SentAt time.Time
+	// FinalURL is the URL of the request that got the response, set when
+	// redirects were followed; FinalMethod is its method when it changed.
+	// StatusCode and ResponseBytes are always the final response's.
+	FinalURL    string
+	FinalMethod string
+	// ServedFrom says where a response that did not come from the target came
+	// from: "shared" (another template's response to the same request),
+	// "cache" (the HTTP cache) or "project" (the project file).
+	ServedFrom string
+}
+
+// RequestDetailWriter is implemented by writers that can log a request's detail.
+type RequestDetailWriter interface {
+	RequestWithDetail(templatePath, input, requestType string, detail *RequestDetail, requestErr error)
+}
+
+// LogRequest logs a sent request to the writer, with its detail when the
+// writer supports it and detail is not nil, else as Request does.
+func LogRequest(w Writer, templatePath, input, requestType string, detail *RequestDetail, requestErr error) {
+	if detail != nil {
+		if dw, ok := w.(RequestDetailWriter); ok {
+			dw.RequestWithDetail(templatePath, input, requestType, detail, requestErr)
+			return
+		}
+	}
+	w.Request(templatePath, input, requestType, requestErr)
 }
 
 // Request writes a log the requests trace log
 func (w *StandardWriter) Request(templatePath, input, requestType string, requestErr error) {
+	w.RequestWithDetail(templatePath, input, requestType, nil, requestErr)
+}
+
+// RequestWithDetail writes a log to the requests trace log, with the request's
+// detail when it is not nil.
+func (w *StandardWriter) RequestWithDetail(templatePath, input, requestType string, detail *RequestDetail, requestErr error) {
 	if w.traceFile == nil && w.errorFile == nil && w.JSONLogRequestHook == nil {
 		return
 	}
@@ -658,6 +717,25 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	if w.timestamp {
 		ts := time.Now()
 		request.Timestamp = &ts
+	}
+	if detail != nil {
+		request.Method = detail.Method
+		request.StatusCode = detail.StatusCode
+		if detail.ResponseBytes >= 0 {
+			size := detail.ResponseBytes
+			request.ResponseBytes = &size
+		}
+		if detail.Duration > 0 {
+			durationMs := detail.Duration.Milliseconds()
+			request.DurationMs = &durationMs
+		}
+		if !detail.SentAt.IsZero() {
+			sentAt := detail.SentAt
+			request.SentAt = &sentAt
+		}
+		request.FinalURL = detail.FinalURL
+		request.FinalMethod = detail.FinalMethod
+		request.ServedFrom = detail.ServedFrom
 	}
 	data, err := json.Marshal(request)
 	if err != nil {

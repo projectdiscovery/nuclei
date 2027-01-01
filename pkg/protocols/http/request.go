@@ -2257,6 +2257,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// refused reports that an attempt was answered with a status the limiter
 	// reads as overload, even when a Retry-After resend then got another answer.
 	refused := false
+	// exchangeStarted is when the last exchange began, the send time the trace
+	// log reports.
+	exchangeStarted := time.Now()
+	// traceRequest writes the trace log line of this request with its detail.
+	// resp is the final response, nil when none came.
+	traceRequest := func(resp *http.Response, statusCode, responseBytes int, err error) {
+		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(),
+			request.traceDetail(generatedRequest, resp, fromCache && !sent, exchangeStarted, exchangeDuration, statusCode, responseBytes), err)
+	}
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
 		var ticket *hostlimit.Ticket
@@ -2292,6 +2301,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				resp, err := generatedRequest.pipelinedClient.DoRaw(
 					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
 					generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
@@ -2312,6 +2322,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(pipelineBase)
 				startSendTimeout()
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				if sentOnce {
 					rewindRequestBody(generatedRequest.request)
 				}
@@ -2380,6 +2391,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
 			exchangeStart := time.Now()
+			exchangeStarted = exchangeStart
 			// the body is built per attempt, so a resend sends the whole payload
 			// rather than the reader the refused attempt exhausted
 			attempt := *rawOpts
@@ -2552,6 +2564,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				startSendTimeout()
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				resp, err := executingClient.Do(generatedRequest.request)
 				if err != nil {
 					if kept := httpclientpool.TakeRedirectFallback(attemptContext); kept != nil {
@@ -2622,6 +2635,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(revertContext)
 				startSendTimeout()
 				revertStart := time.Now()
+				exchangeStarted = revertStart
 				resp, err = executingClient.Do(generatedRequest.request)
 				if err != nil {
 					if kept := httpclientpool.TakeRedirectFallback(revertContext); kept != nil {
@@ -2708,7 +2722,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
 			_ = resp.Body.Close()
 		}
-		request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
+		// a response can come with an error (a redirect wait that failed): its
+		// status is still reported, its body is already closed
+		errStatus := 0
+		if resp != nil {
+			errStatus = resp.StatusCode
+		}
+		traceRequest(resp, errStatus, -1, err)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
@@ -2761,7 +2781,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	gologger.Verbose().Msgf("[%s] Sent HTTP request to %s", request.options.TemplateID, formedURL)
-	request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
+	// with -trace-log-detail the request is logged once its response is read (status, size)
+	traced := !request.options.Options.TraceLogDetail
+	if traced {
+		request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
+	}
 
 	duration := exchangeDuration
 
@@ -2808,6 +2832,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	for respChain.Has() {
 		// fill buffers, read response body and reuse connection
 		if err := respChain.Fill(); err != nil {
+			if !traced {
+				traceRequest(resp, resp.StatusCode, -1, err)
+			}
 			return errors.Wrap(err, "could not generate response chain")
 		}
 
@@ -2921,6 +2948,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand
+
+		if !traced {
+			traceRequest(resp, statusCode, respChain.Body().Len(), nil)
+			traced = true
+		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
 			// try getting cname
@@ -3471,4 +3503,69 @@ func authoredBodyKnownNames(ignoreList, values, payloads map[string]interface{},
 	}
 
 	return known
+}
+
+// traceDetail returns what the trace log writes about a sent request with
+// -trace-log-detail, or nil without it. resp is the final response, nil when
+// none came, and fromProject is set when it came from the project file.
+// elapsed is the last exchange, as the template's `duration` measures it,
+// without the waits before or between attempts. responseBytes is -1 when no
+// response body was read.
+func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *http.Response, fromProject bool, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int) *output.RequestDetail {
+	if !request.options.Options.TraceLogDetail {
+		return nil
+	}
+	var method string
+	switch {
+	case generatedRequest.rawRequest != nil:
+		method = generatedRequest.rawRequest.Method
+	case generatedRequest.request != nil:
+		method = generatedRequest.request.Method
+	}
+	detail := &output.RequestDetail{
+		Method:        method,
+		StatusCode:    statusCode,
+		ResponseBytes: responseBytes,
+		Duration:      elapsed,
+		SentAt:        sentAt,
+	}
+	// The status and size are the final response's, so a followed redirect
+	// names the request that got it.
+	if resp != nil && resp.Request != nil && resp.Request.Response != nil && resp.Request.URL != nil {
+		detail.FinalURL = resp.Request.URL.String()
+		if !strings.EqualFold(resp.Request.Method, method) {
+			detail.FinalMethod = resp.Request.Method
+		}
+	}
+	switch {
+	case fromProject:
+		detail.ServedFrom = "project"
+	case httpclientpool.ServedShared(resp):
+		detail.ServedFrom = "shared"
+	case httpcache.ServedFromCache(resp):
+		detail.ServedFrom = "cache"
+	}
+	// A request no response of which came from the target was never sent, and
+	// it had no exchange to time: what was timed was a lookup, or the wait for
+	// another template's send.
+	if fromProject || (detail.ServedFrom != "" && !reachedTarget(resp)) {
+		detail.SentAt = time.Time{}
+		detail.Duration = 0
+	}
+	return detail
+}
+
+// reachedTarget reports whether any response in resp's redirect chain came
+// from the target, rather than from another template's response or the HTTP
+// cache.
+func reachedTarget(resp *http.Response) bool {
+	for cur := resp; cur != nil; cur = cur.Request.Response {
+		if !httpclientpool.ServedShared(cur) && !httpcache.ServedFromCache(cur) {
+			return true
+		}
+		if cur.Request == nil {
+			break
+		}
+	}
+	return false
 }
