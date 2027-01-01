@@ -9,7 +9,7 @@ The Very First before making any type of contribution to javascript runtime in n
 
 ## Documentation/Typo Contribution
 
-Most of JavaScript API Reference documentation is auto-generated with help of code-generation and [jsdocgen](./devtools/jsdocgen/README.md) and hence any type of documentation contribution are always welcome and can be done by editing [JavaScript jsdoc](./generated/js/) files
+The JavaScript API reference is auto-generated from the Go doc comments in [libs](./libs/) into [generated/ts](./generated/ts/) by [tsgen](./devtools/tsgen/README.md). Documentation contributions are always welcome: edit the doc comments in `libs`, then run `make jsupdate-all` from the repository root to regenerate the reference. Please do not edit the generated files directly.
 
 
 ## Improving Existing Libraries(aka node_modules)
@@ -18,7 +18,7 @@ Improving existing libraries includes adding new functions, types, fixing bugs e
 
 1. Do suggested changes in targeted package in [libs](./libs/) directory
 2. Refer [devtools](./devtools/README.md) to autogenerate bindings and documentation
-3. Check for errors / improve documentation in generated documentation in [generated/js/*](./generated/js/*) directory
+3. Run `make jsupdate-all` from the repository root and check the regenerated reference in [generated/ts](./generated/ts/)
 
 ## Adding New Libraries(aka node_modules)
 
@@ -27,7 +27,7 @@ Libraries/node_modules represent adding new protocol or something similar and sh
 1. Refer any existing library in [libs](./libs/) directory to understand style and structure of node_modules
 2. Create new package in [libs](./libs/) directory with suggested protocol / library 
 3. Refer [devtools](./devtools/README.md) to autogenerate bindings and documentation
-4. Check for errors / improve documentation in generated documentation in [generated/js/*](./generated/js/*) directory
+4. Run `make jsupdate-all` from the repository root and check the regenerated reference in [generated/ts](./generated/ts/)
 5. Import newly created library with '_' import in [compiler](./compiler/compiler.go)
 
 
@@ -47,7 +47,7 @@ go based helpers are written in go and can import any go library if required. Mi
 
 ### Updating / Publishing Docs
 
-JavaScript Protocol Documentation is auto-generated using [jsdoc] and is hosted at [js-proto-docs](https://projectdiscovery.github.io/js-proto-docs/). To update documentation, please follow steps mentioned at [projectdiscovery/js-proto-docs](https://github.com/projectdiscovery/js-proto-docs)
+The JavaScript protocol reference is generated into [generated/ts](./generated/ts/) from the Go doc comments in [libs](./libs/). Run `make jsupdate-all` from the repository root to regenerate it after changing doc comments. The published documentation is hosted at [js-proto-docs](https://projectdiscovery.github.io/js-proto-docs/); to update the published site, please follow the steps mentioned at [projectdiscovery/js-proto-docs](https://github.com/projectdiscovery/js-proto-docs)
 
 
 ### Go Code Guidelines
