@@ -12,6 +12,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -182,7 +183,7 @@ func mergeRequestCookies(rebuilt, current *retryablehttp.Request, fuzzedKey, fuz
 
 	var merged []string
 	var injected bool
-	for _, pair := range rawCookiePairs(current.Header.Values("Cookie")) {
+	for _, pair := range rawCookiePairs(current) {
 		if name, _, _ := strings.Cut(pair, "="); strings.TrimSpace(name) == fuzzedKey {
 			// servers disagree on which duplicate wins, so every occurrence of
 			// the fuzzed name carries the payload to keep the probe meaningful
@@ -204,13 +205,23 @@ func mergeRequestCookies(rebuilt, current *retryablehttp.Request, fuzzedKey, fuz
 	}
 }
 
-func rawCookiePairs(headers []string) []string {
+// rawCookiePairs returns the live request's cookie pairs. A request rebuilt by
+// the cookie component carries its structured fields, which keep a fuzzed
+// payload with an unmatched quote or a semicolon in its own cookie. Otherwise
+// the header is split with quote-aware boundaries.
+func rawCookiePairs(req *retryablehttp.Request) []string {
+	headers := req.Header.Values("Cookie")
+	fields := httputil.CookieFields(req.Request)
+	if strings.Join(fields, "; ") != strings.Join(headers, "; ") {
+		fields = nil
+		for _, header := range headers {
+			fields = append(fields, httputil.SplitCookieHeader(header)...)
+		}
+	}
 	var pairs []string
-	for _, header := range headers {
-		for _, pair := range strings.Split(header, ";") {
-			if pair = strings.TrimSpace(pair); pair != "" {
-				pairs = append(pairs, pair)
-			}
+	for _, pair := range fields {
+		if pair = strings.TrimSpace(pair); pair != "" {
+			pairs = append(pairs, pair)
 		}
 	}
 	return pairs
