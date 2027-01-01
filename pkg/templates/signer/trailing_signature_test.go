@@ -26,6 +26,16 @@ func TestTrailingSignature(t *testing.T) {
 			expected: true,
 		},
 		{
+			name:     "trailing current signature",
+			data:     "id: a\n# digest-v2: 4a0a0047:fragment\n",
+			expected: true,
+		},
+		{
+			name:     "trailing current marker without a hex digest",
+			data:     "id: a\n# digest-v2: see the signing docs\n",
+			expected: false,
+		},
+		{
 			name:     "marker quoted in the body",
 			data:     "id: a\ninfo:\n  # digest: see the signing docs\n  name: a\n",
 			expected: false,
