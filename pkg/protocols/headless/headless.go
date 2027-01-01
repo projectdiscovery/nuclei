@@ -48,6 +48,11 @@ type Request struct {
 	//   StopAtFirstMatch stops the execution of the requests and template as soon as a match is found.
 	StopAtFirstMatch bool `yaml:"stop-at-first-match,omitempty" json:"stop-at-first-match,omitempty" jsonschema:"title=stop at first match,description=Stop the execution after a match is found"`
 
+	// SkipSecretFile skips secret-file auth on this request. It is set for the
+	// duration of a dynamic secret's login template so the login request cannot
+	// resolve the same secret it is fetching (and deadlock on its fetch lock).
+	SkipSecretFile bool `yaml:"-" json:"-"`
+
 	// Operators for the current request go here.
 	operators.Operators `yaml:",inline,omitempty" json:",inline,omitempty"`
 	CompiledOperators   *operators.Operators `yaml:"-" json:"-"`

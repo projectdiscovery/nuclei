@@ -40,6 +40,7 @@ func GetPlaygroundServer() *PlaygroundServer {
 	mux.HandleFunc("POST /user", patchUnsanitizedUserHandler)
 	mux.HandleFunc("GET /blog/posts", getPostsHandler)
 
+	registerAuthRoutes(mux)
 	registerAnalyzerRoutes(mux)
 
 	handler := recoverPlaygroundRequest(logPlaygroundRequest(mux))
