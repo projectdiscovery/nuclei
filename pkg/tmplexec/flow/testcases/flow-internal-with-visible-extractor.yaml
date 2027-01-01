@@ -1,0 +1,36 @@
+id: flow-internal-with-visible-extractor
+
+info:
+  name: Internal extractor next to a visible extractor
+  author: pdteam
+  severity: info
+
+flow: http(1) && http(2)
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/first"
+
+    extractors:
+      - type: regex
+        name: token
+        internal: true
+        group: 1
+        regex:
+          - "token=([a-z0-9]+)"
+
+      - type: regex
+        name: version
+        group: 1
+        regex:
+          - "version=([0-9.]+)"
+
+  - method: GET
+    path:
+      - "{{BaseURL}}/second?token={{token}}"
+
+    matchers:
+      - type: word
+        words:
+          - "token-accepted"
