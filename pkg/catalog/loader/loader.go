@@ -2,8 +2,8 @@ package loader
 
 import (
 	"fmt"
-	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +27,7 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/utils/errkit"
@@ -352,7 +353,10 @@ func (store *Store) ReadTemplateFromURI(uri string, remote bool) ([]byte, error)
 			_ = resp.Body.Close()
 		}()
 
-		return io.ReadAll(resp.Body)
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			return nil, fmt.Errorf("could not fetch %s: unexpected status %s", remoteTemplates[0], resp.Status)
+		}
+		return boundedread.ReadAll(resp.Body, boundedread.MaxSpecFileSize)
 	} else {
 		return os.ReadFile(uri)
 	}
