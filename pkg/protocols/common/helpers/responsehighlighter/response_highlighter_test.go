@@ -3,6 +3,7 @@ package responsehighlighter
 import (
 	"encoding/hex"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -293,5 +294,32 @@ func TestHighlightSearchesARepeatedMatchOnce(t *testing.T) {
 		require.Equal(t, dump, stripEscapeSequences(got.hexDump))
 	case <-time.After(60 * time.Second):
 		t.Fatal("Highlight is quadratic in the copies of a repeated match")
+	}
+}
+
+// Building the dump copied every row already written for each new row, so the
+// memory it moved grew with the square of the body. The text has to stay the
+// same and the buffer has to be allocated once, whatever the number of rows.
+func TestHexDumpStringAllocatesOnce(t *testing.T) {
+	dump := hex.Dump([]byte(strings.Repeat("0123456789abcde\x00", 512)))
+	parsed, err := toHighLightedHexDump(dump, []string{"no such text"})
+	require.NoError(t, err)
+	require.Equal(t, dump, parsed.String())
+
+	allocs := testing.AllocsPerRun(10, func() { _ = parsed.String() })
+	require.LessOrEqual(t, allocs, 1.0)
+}
+
+func BenchmarkHighlightHexDump(b *testing.B) {
+	op := &operators.Result{Matches: map[string][]string{"word": {"abc"}}}
+	for _, size := range []int{10 << 10, 100 << 10, 400 << 10} {
+		dump := hex.Dump([]byte(strings.Repeat("ok abc abc abc \x00", size/16)))
+		b.Run(strconv.Itoa(size>>10)+"KB", func(b *testing.B) {
+			b.SetBytes(int64(size))
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = Highlight(op, dump, false, true)
+			}
+		})
 	}
 }
