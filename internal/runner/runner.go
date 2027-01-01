@@ -410,13 +410,7 @@ func New(options *types.Options) (*Runner, error) {
 	resumeCfg := types.NewResumeCfg()
 	if runner.options.ShouldLoadResume() {
 		runner.Logger.Info().Msg("Resuming from save checkpoint")
-		file, err := os.ReadFile(runner.options.Resume)
-		if err != nil {
-			return nil, err
-		}
-
-		err = json.Unmarshal(file, &resumeCfg)
-		if err != nil {
+		if err := loadResumeFile(runner.options.Resume, resumeCfg); err != nil {
 			return nil, err
 		}
 
@@ -1482,4 +1476,18 @@ func newInteractshHTTPClient(options *types.Options) *retryablehttp.Client {
 	}
 	// in testing it was found most of times when interactsh failed, it was due to failure in registering /polling requests
 	return retryablehttp.NewClient(httpOpts)
+}
+
+// loadResumeFile reads the -resume checkpoint at path into resumeCfg. The errors
+// name the file, so a truncated or missing checkpoint is not reported as a bare
+// decoder or open error.
+func loadResumeFile(path string, resumeCfg *types.ResumeCfg) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return errors.Wrapf(err, "could not read resume file %q", path)
+	}
+	if err := json.Unmarshal(data, resumeCfg); err != nil {
+		return errors.Wrapf(err, "could not parse resume file %q", path)
+	}
+	return nil
 }
