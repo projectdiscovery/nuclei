@@ -38,6 +38,7 @@ func (bk *customTemplateS3Bucket) Download(ctx context.Context) {
 		Prefix: &bk.prefix,
 	})
 
+	failedObjects := 0
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(context.TODO())
 		if err != nil {
@@ -47,9 +48,13 @@ func (bk *customTemplateS3Bucket) Download(ctx context.Context) {
 		for _, obj := range page.Contents {
 			if err := downloadToFile(s3Manager, downloadPath, bk.bucketName, aws.ToString(obj.Key)); err != nil {
 				gologger.Error().Msgf("error downloading s3 bucket %s %s", bk.bucketName, err)
-				return
+				failedObjects++
 			}
 		}
+	}
+	if failedObjects > 0 {
+		gologger.Warning().Msgf("AWS bucket %s was cloned with %d failed object(s) at %s", bk.bucketName, failedObjects, downloadPath)
+		return
 	}
 	gologger.Info().Msgf("AWS bucket %s was cloned successfully at %s", bk.bucketName, downloadPath)
 }

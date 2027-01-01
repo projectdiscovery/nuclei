@@ -1,12 +1,19 @@
 package customtemplates
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -222,4 +229,38 @@ func FuzzSafeJoinWithinDirectory(f *testing.F) {
 				relPath, got, rel)
 		}
 	})
+}
+
+func TestS3DownloadContinuesAfterFailure(t *testing.T) {
+	previous := config.DefaultConfig.CustomS3TemplatesDirectory
+	t.Cleanup(func() { config.DefaultConfig.CustomS3TemplatesDirectory = previous })
+
+	for name, failingKey := range map[string]string{"denied object": "denied.yaml", "unsafe key": "../unsafe.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/bucket", "/bucket/":
+					_, _ = fmt.Fprintf(w, `<ListBucketResult><Contents><Key>%s</Key></Contents><Contents><Key>ok.yaml</Key></Contents></ListBucketResult>`, failingKey)
+				case "/bucket/ok.yaml":
+					_, _ = fmt.Fprint(w, "id: ok")
+				default:
+					http.Error(w, `<Error><Code>AccessDenied</Code></Error>`, http.StatusForbidden)
+				}
+			}))
+			defer server.Close()
+
+			config.DefaultConfig.CustomS3TemplatesDirectory = t.TempDir()
+			client := s3.New(s3.Options{
+				BaseEndpoint: aws.String(server.URL),
+				Credentials:  aws.AnonymousCredentials{},
+				Region:       "us-east-1",
+				UsePathStyle: true,
+			})
+			(&customTemplateS3Bucket{s3Client: client, bucketName: "bucket"}).Download(context.Background())
+
+			got, err := os.ReadFile(filepath.Join(config.DefaultConfig.CustomS3TemplatesDirectory, "bucket", "ok.yaml"))
+			require.NoError(t, err)
+			require.Equal(t, "id: ok", string(got))
+		})
+	}
 }
