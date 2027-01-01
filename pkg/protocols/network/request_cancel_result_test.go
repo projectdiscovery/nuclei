@@ -156,14 +156,37 @@ func TestReplyCollectedAfterCancelIsNotMatched(t *testing.T) {
 	}
 }
 
-// a step whose read is satisfied as the cancel lands is not the whole answer:
-// the final read still runs, so a negative matcher on the data part does not
-// report content that never arrived
+// cancelledOnSignal reports its cancellation as soon as the test says so, before
+// its Done channel closes. That is the state a real cancel leaves while the
+// read's watcher has not woken yet: a step read that returns its bytes then sees
+// the cancel, with no timing deciding which comes first.
+type cancelledOnSignal struct {
+	context.Context
+	cancelled atomic.Bool
+}
+
+func (ctx *cancelledOnSignal) Err() error {
+	if ctx.cancelled.Load() {
+		return context.Canceled
+	}
+	return ctx.Context.Err()
+}
+
+// a step whose read is satisfied as the cancel lands is reported as the
+// cancellation, not matched: the data part is empty because the host sent
+// nothing after the step's reply, so a negative matcher on it would report
+// content that never arrived
 func TestCancelledRequestDoesNotMatchAnEmptyDataPart(t *testing.T) {
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := &cancelledOnSignal{Context: parent}
+
+	// the scan is cancelled after the step was sent and before its reply is
+	// written, so the step read gets every byte it asked for and then sees the
+	// cancel; nothing follows the reply
 	address, received := networkCancelServer(t, func(conn net.Conn) {
+		ctx.cancelled.Store(true)
 		_, _ = conn.Write([]byte("pong"))
-		time.Sleep(50 * time.Millisecond)
-		_, _ = conn.Write([]byte("NOAUTH"))
 		<-t.Context().Done()
 	})
 
@@ -174,8 +197,6 @@ func TestCancelledRequestDoesNotMatchAnEmptyDataPart(t *testing.T) {
 	}}, &Input{Data: "ping", Read: 4})
 
 	var results atomic.Int32
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		done <- request.ExecuteWithResults(contextargs.NewWithInput(ctx, address), nil, nil, func(event *output.InternalWrappedEvent) {
@@ -190,7 +211,6 @@ func TestCancelledRequestDoesNotMatchAnEmptyDataPart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the peer did not receive the request")
 	}
-	cancel()
 
 	select {
 	case err := <-done:
