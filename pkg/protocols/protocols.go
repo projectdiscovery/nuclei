@@ -774,7 +774,7 @@ func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *match
 	}
 
 	partItem, ok := data[part]
-	if !ok && matcher.Type.MatcherType != matchers.DSLMatcher {
+	if !ok && matcher.NeedsPart() {
 		return false, nil
 	}
 	item := types.ToString(partItem)
@@ -793,6 +793,8 @@ func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *match
 		return matcher.Result(matcher.MatchDSLWithOptions(data, ctx)), nil
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(item)), []string{}
+	case matchers.ErrorMatcher:
+		return matcher.ResultWithMatchedSnippet(matcher.MatchError(data))
 	}
 	return false, nil
 }

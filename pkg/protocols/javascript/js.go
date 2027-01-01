@@ -35,6 +35,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/requesterr"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
@@ -128,7 +129,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		compiled.ExcludeMatchers = options.ExcludeMatchers
 		compiled.TemplateID = options.TemplateID
 		for _, matcher := range compiled.Matchers {
-			if matcher.Part == "" && matcher.Type.MatcherType != matchers.DSLMatcher {
+			if matcher.Part == "" && matcher.Type.MatcherType != matchers.DSLMatcher && matcher.Type.MatcherType != matchers.ErrorMatcher {
 				matcher.Part = "response"
 			}
 		}
@@ -872,6 +873,12 @@ func (request *Request) executeRequestWithPayloads(
 		},
 	)
 	ticket.Release(hostlimit.Outcome{})
+	if requesterr.Cancelled(err) {
+		// a script that ended with its scan is not a failure to report: it is
+		// still a processed request, but it makes no event for a matcher
+		request.options.Progress.IncrementRequests()
+		return err
+	}
 	if err != nil {
 		// shouldn't fail even if it returned error instead create a failure event
 		results = compiler.ExecuteResult{"success": false, "error": err.Error()}
@@ -907,6 +914,10 @@ func (request *Request) executeRequestWithPayloads(
 	if genErr != nil {
 		return genErr
 	}
+	if err != nil {
+		// Make classified failure fields available to later protocol steps.
+		requesterr.Annotate(data, err, 0)
+	}
 
 	// add and get values from templatectx
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), data)
@@ -923,7 +934,13 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	if _, ok := data["error"]; ok {
-		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(data, payloadValues), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+		eventData := generators.MergeMaps(data, payloadValues)
+		if err != nil {
+			// Template context is merged above and may contain stale namespaced
+			// values, so ensure the emitted event retains the current failure.
+			requesterr.Annotate(eventData, err, 0)
+		}
+		event := eventcreator.CreateEventWithAdditionalOptions(request, eventData, request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
 			wrappedEvent.OperatorsResult.PayloadValues = payload
 		})
 		callback(event)
