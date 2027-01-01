@@ -108,6 +108,8 @@ type StandardWriter struct {
 	JSONLogRequestHook func(*JSONLogRequest)
 
 	resultCount atomic.Int32
+	// outputErr is the first failure to write or close the output file.
+	outputErr atomic.Pointer[error]
 }
 
 var _ Writer = &StandardWriter{}
@@ -460,10 +462,14 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 			data = decolorizerRegex.ReplaceAll(data, []byte(""))
 		}
 		if _, writeErr := w.outputFile.Write(data); writeErr != nil {
+			w.keepOutputError(writeErr)
 			return errors.Wrap(writeErr, "could not write to output")
 		}
 		if w.AddNewLinesOutputFile && w.json {
-			_, _ = w.outputFile.Write([]byte("\n"))
+			if _, writeErr := w.outputFile.Write([]byte("\n")); writeErr != nil {
+				w.keepOutputError(writeErr)
+				return errors.Wrap(writeErr, "could not write to output")
+			}
 		}
 	}
 	w.resultCount.Add(1)
@@ -737,7 +743,9 @@ func (w *StandardWriter) Colorizer() *aurora.Aurora {
 // Close closes the output writing interface
 func (w *StandardWriter) Close() {
 	if w.outputFile != nil {
-		_ = w.outputFile.Close()
+		if err := w.outputFile.Close(); err != nil {
+			w.keepOutputError(err)
+		}
 	}
 	if w.traceFile != nil {
 		_ = w.traceFile.Close()
@@ -745,6 +753,20 @@ func (w *StandardWriter) Close() {
 	if w.errorFile != nil {
 		_ = w.errorFile.Close()
 	}
+}
+
+// OutputError returns the first error from writing or closing the output file,
+// or nil if the file holds every result written to it. Call it after Close to
+// include close errors.
+func (w *StandardWriter) OutputError() error {
+	if err := w.outputErr.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+func (w *StandardWriter) keepOutputError(err error) {
+	w.outputErr.CompareAndSwap(nil, &err)
 }
 
 // WriteFailure writes the failure event for template to file and/or screen.
