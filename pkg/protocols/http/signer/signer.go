@@ -22,14 +22,19 @@ type SignerArgs interface {
 func NewSigner(args SignerArgs) (signer Signer, err error) {
 	switch signerArgs := args.(type) {
 	case *AWSOptions:
-		awsSigner, err := NewAwsSigner(signerArgs)
-		if err != nil {
-			awsSigner, err = NewAwsSignerFromConfig(signerArgs)
-			if err != nil {
-				return nil, err
-			}
+		// Static credentials must be supplied as a pair. Do not fall back to
+		// ambient credentials when a caller has supplied only one half: that
+		// could sign a request with credentials from the host unexpectedly.
+		hasAccessKey := signerArgs.AwsID != ""
+		hasSecretKey := signerArgs.AwsSecretToken != ""
+		if hasAccessKey != hasSecretKey {
+			return nil, errors.New("aws access key ID and secret access key must be provided together")
 		}
-		return awsSigner, err
+
+		if hasAccessKey {
+			return NewAwsSigner(signerArgs)
+		}
+		return NewAwsSignerFromConfig(signerArgs)
 	default:
 		return nil, errors.New("unknown signature arguments type")
 	}

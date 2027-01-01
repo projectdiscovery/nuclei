@@ -199,3 +199,61 @@ func TestAWSSignerSignHTTPReplacesNonCanonicalContentSHA256Header(t *testing.T) 
 		})
 	}
 }
+
+func TestNewSignerRejectsPartialStaticAWSCredentials(t *testing.T) {
+	// Ambient credentials are intentionally present. A partial static
+	// credential pair must fail instead of silently using these host values.
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-test-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-test-secret-key")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	tests := []struct {
+		name string
+		opts AWSOptions
+	}{
+		{
+			name: "missing access key ID",
+			opts: AWSOptions{AwsSecretToken: "static-test-secret"},
+		},
+		{
+			name: "missing secret access key",
+			opts: AWSOptions{AwsID: "static-test-access-key"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewSigner(&tt.opts)
+			require.Error(t, err)
+			require.Nil(t, got)
+			require.EqualError(t, err, "aws access key ID and secret access key must be provided together")
+		})
+	}
+}
+
+func TestNewSignerUsesAmbientAWSCredentialsWhenStaticCredentialsAreAbsent(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-test-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-test-secret-key")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	got, err := NewSigner(&AWSOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+}
+
+func TestNewSignerPrefersCompleteStaticAWSCredentials(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-test-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-test-secret-key")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	got, err := NewSigner(&AWSOptions{
+		AwsID:          "static-test-access-key",
+		AwsSecretToken: "static-test-secret-key",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	awsSigner, ok := got.(*AWSSigner)
+	require.True(t, ok)
+	require.Equal(t, "static-test-access-key", awsSigner.creds.AccessKeyID)
+}
