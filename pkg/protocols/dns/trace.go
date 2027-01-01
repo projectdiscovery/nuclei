@@ -368,11 +368,12 @@ func trace(ctx context.Context, executionID string, options *types.Options, clie
 		servers = []string{server}
 
 		if nextCname != "" {
-			seenCName[nextCname]++
-			if seenCName[nextCname] > retryabledns.DefaultMaxPerCNAMEFollows {
+			canonical := dns.CanonicalName(nextCname)
+			seenCName[canonical]++
+			if seenCName[canonical] > retryabledns.DefaultMaxPerCNAMEFollows {
 				break
 			}
-			host = nextCname
+			host = canonical
 		}
 	}
 	if err := traceContextErr(ctx); err != nil {
