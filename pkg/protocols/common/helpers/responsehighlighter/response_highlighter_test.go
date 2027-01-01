@@ -295,3 +295,10 @@ func TestHighlightSearchesARepeatedMatchOnce(t *testing.T) {
 		t.Fatal("Highlight is quadratic in the copies of a repeated match")
 	}
 }
+
+func TestCreateStatusCodeSnippet(t *testing.T) {
+	require.Equal(t, "HTTP/1.1 200", CreateStatusCodeSnippet("HTTP/1.1 200 OK\r\n", 200))
+	require.Equal(t, "", CreateStatusCodeSnippet("HTTP/1.1 200 OK\r\n", 404))
+	require.Equal(t, "", CreateStatusCodeSnippet("HTTP/1.1", 1234567890))
+	require.Equal(t, "", CreateStatusCodeSnippet("not an http response", 200))
+}
