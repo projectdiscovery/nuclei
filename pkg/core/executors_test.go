@@ -751,7 +751,7 @@ func TestExecuteTemplatesOnTargetUnblocksCancelledAcquire(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.executeTemplatesOnTarget(ctx, []*templates.Template{{Executer: gate}, {Executer: &gateExecuter{started: make(chan struct{})}}}, &contextargs.MetaInput{Input: "a"}, &matched)
+		e.executeTemplatesOnTarget(ctx, []*templates.Template{{Executer: gate}, {Executer: &gateExecuter{started: make(chan struct{})}}}, &contextargs.MetaInput{Input: "a"}, &matched, nil)
 	}()
 
 	select {

@@ -370,13 +370,15 @@ func TestHostSprayResume(t *testing.T) {
 		cfg := types.NewResumeCfg()
 		engine, _ := newTaskEngine(scanstrategy.HostSpray, nil, nil, cfg)
 		release, done := startHostSprayHeldOnB(t.Context(), t, engine, inputs)
+		waitCompleted(t, cfg, "t2")
 		saved := savedWhenInFlight(t, cfg, hostSprayResumeID, 1)
 
 		release()
 		<-done
 
+		// t2 ended on every target, so the resumed scan skips it
 		got := resumedHostSprayRuns(t, resumeFromSaved(t, saved), inputs)
-		assert.ElementsMatch(t, []string{"t1@b", "t2@b", "t1@c", "t2@c"}, got, "pairs of the resumed scan")
+		assert.ElementsMatch(t, []string{"t1@b", "t1@c"}, got, "pairs of the resumed scan")
 	})
 
 	t.Run("cancelled", func(t *testing.T) {
@@ -387,6 +389,7 @@ func TestHostSprayResume(t *testing.T) {
 		defer cancel()
 
 		release, done := startHostSprayHeldOnB(ctx, t, engine, inputs)
+		waitCompleted(t, cfg, "t2")
 		savedWhenInFlight(t, cfg, hostSprayResumeID, 1)
 		cancel()
 		release()
@@ -400,7 +403,7 @@ func TestHostSprayResume(t *testing.T) {
 		assert.Equal(t, []uint32{1}, slices.Sorted(maps.Keys(info.InFlight)), "positions in flight")
 
 		got := resumedHostSprayRuns(t, resumeFromSaved(t, saved), inputs)
-		assert.ElementsMatch(t, []string{"t1@b", "t2@b", "t1@c", "t2@c"}, got, "pairs of the resumed scan")
+		assert.ElementsMatch(t, []string{"t1@b", "t1@c"}, got, "pairs of the resumed scan")
 	})
 
 	t.Run("finished", func(t *testing.T) {
@@ -474,7 +477,8 @@ func TestHostSprayResumeAcrossRuns(t *testing.T) {
 
 		resumed, _ := newTaskEngine(scanstrategy.HostSpray, nil, nil, resumeFromSaved(t, saved))
 		got := append(hostSprayRuns(resumed, inputs, "fp"), hostSprayRuns(resumed, inputs, "t1", "t2")...)
-		assert.ElementsMatch(t, pairsOf(inputs, "fp", "t1", "t2"), got, "pairs of the resumed scan")
+		// fp ended on every target in the first run, so its run skips it
+		assert.ElementsMatch(t, pairsOf(inputs, "t1", "t2"), got, "pairs of the resumed scan")
 	})
 
 	t.Run("two runs end around an interrupted one", func(t *testing.T) {

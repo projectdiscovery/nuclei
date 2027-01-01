@@ -339,7 +339,14 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 }
 
 // executeTemplatesOnTarget execute given templates on given single target
-func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
+//
+// ended, when set, is called for each template that ended on target without
+// cancellation, including those that don't apply to it.
+func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool, ended func(*templates.Template)) {
+	if ended == nil {
+		ended = func(*templates.Template) {}
+	}
+
 	// all templates are executed on single target
 
 	// Host spray keeps a pool of its own: -c is per host in this mode, as
@@ -360,6 +367,8 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		}
 
 		if !e.inScope(tpl, target) {
+			ended(tpl)
+
 			continue
 		}
 
@@ -368,6 +377,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		// templates that send only to the target are skipped without one.
 		if reported && sendsOnlyToTarget(tpl) {
 			e.tasksDone(1)
+			ended(tpl)
 
 			continue
 		}
@@ -394,6 +404,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			}
 
 			e.tasksDone(1)
+			ended(tpl)
 
 			continue
 		}
@@ -428,6 +439,11 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 				e.options.Logger.Warning().Msgf("[%s] Could not execute step on %s: %s\n", template.ID, value.Input, err)
 			}
 			results.CompareAndSwap(false, match)
+
+			// a template that cancellation cut off didn't end
+			if ctx.Err() == nil {
+				ended(template)
+			}
 		}(tpl, target, sg, usesSharedTemplateBudget)
 	}
 }
