@@ -26,17 +26,24 @@ var (
 	SignatureFmt        = SignaturePattern + "%x" + ":%v" // `#digest: <signature>:<fragment>`
 )
 
-// ExtractSignatureAndContent extracts the signature (if present) and returns the content without the signature
+// ExtractSignatureAndContent extracts the signature (if present) and returns
+// the content without the signature. Only a signature line at the end of the
+// template counts: a '# digest: ' line in the body, such as a shell comment
+// in a code source, is content and stays in the signed bytes.
 func ExtractSignatureAndContent(data []byte) (signature, content []byte) {
-	dataStr := string(data)
-	if idx := strings.LastIndex(dataStr, SignaturePattern); idx != -1 {
-		signature = []byte(strings.TrimSpace(dataStr[idx:]))
-		content = bytes.TrimSpace(data[:idx])
-	} else {
-		content = data
+	trimmed := bytes.TrimSpace(data)
+	line := trimmed
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx != -1 {
+		line = bytes.TrimSpace(trimmed[idx+1:])
+		if bytes.HasPrefix(line, []byte(SignaturePattern)) {
+			return line, bytes.TrimSpace(trimmed[:idx])
+		}
+		return nil, trimmed
 	}
-	content = bytes.TrimSpace(content)
-	return signature, content
+	if bytes.HasPrefix(line, []byte(SignaturePattern)) {
+		return line, nil
+	}
+	return nil, trimmed
 }
 
 // TrailingSignature returns the signature when data ends with one: the last
