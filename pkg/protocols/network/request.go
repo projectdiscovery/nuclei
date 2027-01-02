@@ -681,6 +681,8 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 			if request.CompiledOperators != nil {
 				values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{input.Name: bufferStr}, request.Extract)
 				maps.Copy(payloads, values)
+				// The next steps render from interimValues.
+				maps.Copy(interimValues, values)
 			}
 		} else {
 			stepDurations = append(stepDurations, time.Since(timeStart))
