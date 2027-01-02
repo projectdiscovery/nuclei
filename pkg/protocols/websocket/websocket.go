@@ -492,12 +492,15 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
 	reqBuilder := &strings.Builder{}
 	inputEvents := make(map[string]interface{})
+	// Inputs render from a copy, because payloadValues is also the metadata of
+	// the finding and internal extractor values do not belong there.
+	renderValues := maps.Clone(payloadValues)
 
 	requestOptions := request.options
 	for _, req := range request.Inputs {
 		reqBuilder.Grow(len(req.Data))
 
-		result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: req.Data, Values: payloadValues})
+		result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: req.Data, Values: renderValues})
 		if dataErr != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -551,8 +554,8 @@ func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Co
 			if request.CompiledOperators != nil {
 				values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{req.Name: bufferStr}, request.Extract)
 				maps.Copy(inputEvents, values)
-				// The next inputs render from payloadValues.
-				maps.Copy(payloadValues, values)
+				// The next inputs render from renderValues.
+				maps.Copy(renderValues, values)
 			}
 		}
 	}

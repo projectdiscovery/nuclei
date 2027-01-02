@@ -20,7 +20,8 @@ import (
 
 // TestWebSocketInputUsesExtractedValue covers a conversation that answers the
 // server with a value from its previous reply: an internal extractor reads it
-// from one input's reply and a later input sends it.
+// from one input's reply and a later input sends it. The value stays out of the
+// finding's metadata.
 func TestWebSocketInputUsesExtractedValue(t *testing.T) {
 	options := testutils.DefaultOptions
 	testutils.Init(options)
@@ -63,8 +64,14 @@ func TestWebSocketInputUsesExtractedValue(t *testing.T) {
 	require.NoError(t, request.Compile(executerOpts))
 
 	ctxArgs := contextargs.NewWithInput(context.Background(), target)
-	require.NoError(t, request.ExecuteWithResults(ctxArgs, nil, nil, func(*output.InternalWrappedEvent) {}))
+	var metadata map[string]interface{}
+	require.NoError(t, request.ExecuteWithResults(ctxArgs, nil, nil, func(event *output.InternalWrappedEvent) {
+		require.NotNil(t, event.OperatorsResult)
+		metadata = event.OperatorsResult.PayloadValues
+	}))
 
 	require.Equal(t, "HELLO", <-received)
 	require.Equal(t, "USE abc123", <-received)
+	require.NotEmpty(t, metadata)
+	require.NotContains(t, metadata, "token")
 }
