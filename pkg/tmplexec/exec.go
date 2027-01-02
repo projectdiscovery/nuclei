@@ -3,7 +3,9 @@ package tmplexec
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/flow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/generic"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/multiproto"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -40,6 +43,12 @@ var _ protocols.Executer = &TemplateExecuter{}
 // NewTemplateExecuter creates a new request TemplateExecuter for list of requests
 func NewTemplateExecuter(requests []protocols.Request, options *protocols.ExecutorOptions) (*TemplateExecuter, error) {
 	e := &TemplateExecuter{requests: requests, options: options, results: &atomic.Bool{}}
+	// a request id is how a flow addresses a request and how the values of one
+	// block are named for the blocks after it, so two blocks of a protocol
+	// cannot share one: the second would silently replace or lose the first
+	if err := CheckDuplicateRequestIDs(requests, options.Flow != ""); err != nil {
+		return nil, err
+	}
 	if options.Flow != "" {
 		// we use a dummy input here because goal of flow executor at this point is to just check
 		// syntax and other things are correct before proceeding to actual execution
@@ -88,11 +97,24 @@ func (e *TemplateExecuter) Compile() error {
 	return e.engine.Compile()
 }
 
+// TemplateOptions returns the options of the template the requests belong
+// to, which name it.
+func (e *TemplateExecuter) TemplateOptions() *protocols.ExecutorOptions {
+	return e.options
+}
+
+// ProtocolRequests returns the compiled requests in execution order.
+func (e *TemplateExecuter) ProtocolRequests() []protocols.Request {
+	return e.requests
+}
+
 // Requests returns the total number of requests the rule will perform
 func (e *TemplateExecuter) Requests() int {
 	var count int
 	for _, request := range e.requests {
-		count += request.Requests()
+		// A block's count is clamped at MaxInt, so the sum of several of them
+		// has to saturate rather than wrap into a negative total.
+		count = utils.SaturatingAddInt(count, request.Requests())
 	}
 	return count
 }
@@ -137,7 +159,22 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		e.options.RemoveTemplateCtx(ctx.Input.MetaInput)
 	}()
 
+	// The result callback is no longer called under the scan context's lock, so
+	// a template that runs its requests in parallel can reach this from more
+	// than one goroutine. The last matcher event is the one a failed scan is
+	// reported from, so it is kept behind its own lock.
+	var lastMatcherEventMu sync.Mutex
 	var lastMatcherEvent *output.InternalWrappedEvent
+	setLastMatcherEvent := func(event *output.InternalWrappedEvent) {
+		lastMatcherEventMu.Lock()
+		lastMatcherEvent = event
+		lastMatcherEventMu.Unlock()
+	}
+	getLastMatcherEvent := func() *output.InternalWrappedEvent {
+		lastMatcherEventMu.Lock()
+		defer lastMatcherEventMu.Unlock()
+		return lastMatcherEvent
+	}
 	writeFailureCallback := func(event *output.InternalWrappedEvent, matcherStatus bool) {
 		if !matched.Load() && matcherStatus {
 			if err := e.options.Output.WriteFailure(event); err != nil {
@@ -147,7 +184,16 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
+	// A caller can install a callback before running a template: a workflow
+	// step collects the extracts a later step may reference that way. The
+	// template's own callback is installed over it below, so the caller's is
+	// kept here and called with every event first.
+	callerOnResult := ctx.OnResult
+
 	ctx.OnResult = func(event *output.InternalWrappedEvent) {
+		if callerOnResult != nil {
+			callerOnResult(event)
+		}
 		callbackCalled.Store(true)
 		if event == nil {
 			// something went wrong
@@ -173,7 +219,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		// in that case we can skip it, otherwise we've to show failure in
 		// case of matcher-status flag.
 		if !event.HasOperatorResult() && event.InternalEvent != nil {
-			lastMatcherEvent = event
+			setLastMatcherEvent(event)
 		} else {
 			var isGlobalMatchers bool
 			isGlobalMatchers, _ = event.InternalEvent["global-matchers"].(bool)
@@ -186,7 +232,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			if wr && !isGlobalMatchers {
 				matched.Store(true)
 			} else {
-				lastMatcherEvent = event
+				setLastMatcherEvent(event)
 			}
 		}
 	}
@@ -199,7 +245,10 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// so in compile step earlier we compile it to validate javascript syntax and other things
 	// and while executing we create new instance of flow executor everytime
 	if e.options.Flow != "" {
-		flowexec, err := flow.NewFlowExecutor(e.requests, ctx, e.options, executed, e.program)
+		// the flow engine records whether any request produced an operator
+		// result, which includes an internal extraction that writes nothing;
+		// that is not a match, so it must not feed the flag Execute reports
+		flowexec, err := flow.NewFlowExecutor(e.requests, ctx, e.options, e.results, e.program)
 		if err != nil {
 			ctx.LogError(err)
 			return false, fmt.Errorf("could not create flow executor: %s", err)
@@ -214,11 +263,12 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	}
 	ctx.LogError(errx)
 
-	if lastMatcherEvent != nil {
+	if lastMatcherEvent := getLastMatcherEvent(); lastMatcherEvent != nil {
 		lastMatcherEvent.Lock()
 		defer lastMatcherEvent.Unlock()
 
-		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage())
+		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage(), e.hasJavascript())
+		lastMatcherEvent.InternalEvent["template-verifier"] = e.options.TemplateVerifier
 
 		writeFailureCallback(lastMatcherEvent, e.options.Options.MatcherStatus)
 	}
@@ -235,17 +285,18 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		fakeEvent := &output.InternalWrappedEvent{
 			Results: []*output.ResultEvent{
 				{
-					TemplateID:   e.options.TemplateID,
-					TemplatePath: e.options.TemplatePath,
-					Info:         e.options.TemplateInfo,
-					Type:         e.getTemplateType(),
-					Host:         fields.Host,
-					Port:         fields.Port,
-					Scheme:       fields.Scheme,
-					URL:          fields.URL,
-					Path:         fields.Path,
-					Timestamp:    time.Now(),
-					Error:        getErrorCause(ctx.GenerateErrorMessage()),
+					TemplateID:       e.options.TemplateID,
+					TemplatePath:     e.options.TemplatePath,
+					TemplateVerifier: e.options.TemplateVerifier,
+					Info:             e.options.TemplateInfo,
+					Type:             e.getTemplateType(),
+					Host:             fields.Host,
+					Port:             fields.Port,
+					Scheme:           fields.Scheme,
+					URL:              fields.URL,
+					Path:             fields.Path,
+					Timestamp:        time.Now(),
+					Error:            getErrorCause(ctx.GenerateErrorMessage(), e.hasJavascript()),
 				},
 			},
 			OperatorsResult: &operators.Result{
@@ -261,7 +312,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 // getErrorCause tries to parse the cause of given error
 // this is legacy support due to use of errorutil in existing libraries
 // but this should not be required once all libraries are updated
-func getErrorCause(err error) string {
+func getErrorCause(err error, keepContext bool) string {
 	if err == nil {
 		return ""
 	}
@@ -278,7 +329,7 @@ func getErrorCause(err error) string {
 		cause = errkit.Append(errkit.New("could not get error cause"), errx)
 	}
 	// parseScanError prettifies the error message and removes everything except the cause
-	return parseScanError(cause.Error())
+	return parseScanError(cause.Error(), keepContext)
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -306,6 +357,18 @@ func (e *TemplateExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.
 	return ctx.GenerateResult(), errx
 }
 
+// hasJavascript reports whether the template runs a javascript request, alone
+// or inside a flow or multi-protocol template. Their errors are the script's
+// own text and keep their context.
+func (e *TemplateExecuter) hasJavascript() bool {
+	for _, request := range e.requests {
+		if request.Type().String() == "javascript" {
+			return true
+		}
+	}
+	return false
+}
+
 // getTemplateType returns the template type of the template
 func (e *TemplateExecuter) getTemplateType() string {
 	if len(e.requests) == 0 {
@@ -318,4 +381,57 @@ func (e *TemplateExecuter) getTemplateType() string {
 		return "multiprotocol"
 	}
 	return e.requests[0].Type().String()
+}
+
+// CheckDuplicateRequestIDs rejects a template in which two requests share an
+// id, or a flow template has a request with a numeric id that collides with
+// another request's position. Every engine names the values a request hands to
+// later requests by its id alone, so a shared id, including one shared across
+// protocols, lets the second request's values replace the first's. The flow
+// executor also keys requests by id, falling back to the 1-based position, so a
+// numeric collision makes one request unreachable.
+func CheckDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
+	kind := "template"
+	if flow {
+		kind = "flow template"
+	}
+
+	counts := make(map[string]int, len(requests))
+	for _, request := range requests {
+		counts[request.Type().String()]++
+	}
+	type seenRequest struct {
+		proto string
+		block int
+	}
+	seen := make(map[string]seenRequest, len(requests))
+	positions := make(map[string]int, len(requests))
+	for _, request := range requests {
+		proto := request.Type().String()
+		positions[proto]++
+		id := request.GetID()
+		if id == "" {
+			continue
+		}
+		// Both engines store a request's values under its id alone, so an id
+		// shared across protocols replaces one block's values in flow too.
+		key := id
+		if first, dup := seen[key]; dup {
+			if first.proto != proto {
+				return fmt.Errorf("duplicate request id %q at %s block %d and %s block %d in %s", id, first.proto, first.block, proto, positions[proto], kind)
+			}
+			return fmt.Errorf("duplicate %s request id %q at blocks %d and %d in %s", proto, id, first.block, positions[proto], kind)
+		}
+		seen[key] = seenRequest{proto: proto, block: positions[proto]}
+		if !flow {
+			continue
+		}
+		// A numeric id equal to another request's position shadows it: an
+		// earlier position is overwritten when the id is registered, a later
+		// one overwrites the id when the position is registered.
+		if n, err := strconv.Atoi(id); err == nil && strconv.Itoa(n) == id && n >= 1 && n <= counts[proto] && n != positions[proto] {
+			return fmt.Errorf("numeric %s request id %q at block %d collides with the request at position %d in %s", proto, id, positions[proto], n, kind)
+		}
+	}
+	return nil
 }

@@ -9,9 +9,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	generalTypes "github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/scanstrategy"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	syncutil "github.com/projectdiscovery/utils/sync"
 )
@@ -35,24 +38,13 @@ func (e *Engine) ExecuteWithResults(ctx context.Context, templatesList []*templa
 func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider, noCluster bool) *atomic.Bool {
 	results := &atomic.Bool{}
 	selfcontainedWg := &sync.WaitGroup{}
+	httpclientpool.ResetSharedResponses(e.options)
 
-	totalReqBeforeCluster := getRequestCount(templatesList) * int(target.Count())
+	totalReqBeforeCluster := utils.SaturatingMulInt(getRequestCount(templatesList), int(target.Count()))
 
-	// attempt to cluster templates if noCluster is false
-	var finalTemplates []*templates.Template
-	clusterCount := 0
-	if !noCluster {
-		var clusterMappings map[string][]string
-		finalTemplates, clusterCount, clusterMappings = templates.ClusterTemplates(templatesList, e.executerOpts)
-		// Store cluster mappings in executerOpts for SDK access (thread-safe)
-		if clusterMappings != nil {
-			e.executerOpts.ClusterMappings = types.NewClusterMappingsMap(clusterMappings)
-		}
-	} else {
-		finalTemplates = templatesList
-	}
+	finalTemplates, clusterCount := e.clusterTemplates(templatesList, noCluster)
 
-	totalReqAfterClustering := getRequestCount(finalTemplates) * int(target.Count())
+	totalReqAfterClustering := utils.SaturatingMulInt(getRequestCount(finalTemplates), int(target.Count()))
 
 	if !noCluster && totalReqAfterClustering < totalReqBeforeCluster {
 		e.Logger.Info().Msgf("Templates clustered: %d (Reduced %d Requests)", clusterCount, totalReqBeforeCluster-totalReqAfterClustering)
@@ -63,18 +55,14 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 		return &atomic.Bool{}
 	}
 
-	if e.executerOpts.Progress != nil {
-		// Notes:
-		// workflow requests are not counted as they can be conditional
-		// templateList count is user requested templates count (before clustering)
-		// totalReqAfterClustering is total requests count after clustering
-		e.executerOpts.Progress.Init(target.Count(), len(templatesList), e.expectedRequests(finalTemplates, target, totalReqAfterClustering))
-	}
-
-	if stringsutil.EqualFoldAny(e.options.ScanStrategy, scanstrategy.Auto.String(), "") {
-		// TODO: this is only a placeholder, auto scan strategy should choose scan strategy
-		// based on no of hosts , templates , stream and other optimization parameters
-		e.options.ScanStrategy = scanstrategy.TemplateSpray.String()
+	// Both strategies dispatch in list order, so ordering the list orders the
+	// scan. Tiered is the default; only an explicit path keeps the load order.
+	if e.options.ExecutionOrder != generalTypes.ExecutionOrderPath {
+		var counts [tierCount]int
+		finalTemplates, counts = orderTemplates(finalTemplates)
+		if e.Logger != nil {
+			e.Logger.Info().Msgf("Execution order: tiered (%s)", tierSummary(counts))
+		}
 	}
 
 	filtered := []*templates.Template{}
@@ -88,13 +76,39 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 		}
 	}
 
+	if e.executerOpts.Progress != nil {
+		// Notes:
+		// workflow requests are not counted as they can be conditional
+		// templateList count is user requested templates count (before clustering)
+		// totalReqAfterClustering is total requests count after clustering
+		requests, tasks := e.expectedWork(finalTemplates, filtered, target, totalReqAfterClustering)
+		e.executerOpts.Progress.Init(target.Count(), len(templatesList), requests)
+		// a self-contained template runs once
+		e.addTaskTotal(tasks + int64(len(selfContained)))
+	}
+
+	// Resolved for this scan rather than stored on the engine: two scans can run
+	// on one engine at once, and the strategy is the scan's, not the engine's.
+	strategy := e.options.ScanStrategy
+	if stringsutil.EqualFoldAny(strategy, scanstrategy.Auto.String(), "") {
+		// TODO: this is only a placeholder, auto scan strategy should choose scan strategy
+		// based on no of hosts , templates , stream and other optimization parameters
+		strategy = scanstrategy.TemplateSpray.String()
+	}
+
+	// The pool belongs to this scan: -c and -headc are scan settings, so the
+	// self-contained templates and the ones running on targets share one
+	// budget, and a scan running on the same engine at the same time keeps its
+	// own. Building it per engine instead made -c a cap across every scan.
+	pool := e.GetWorkPool()
+
 	// Execute All SelfContained in parallel
-	e.executeAllSelfContained(ctx, selfContained, results, selfcontainedWg)
+	e.executeAllSelfContained(ctx, pool, selfContained, results, selfcontainedWg)
 
 	strategyResult := &atomic.Bool{}
-	switch e.options.ScanStrategy {
+	switch strategy {
 	case scanstrategy.TemplateSpray.String():
-		strategyResult = e.executeTemplateSpray(ctx, filtered, target)
+		strategyResult = e.executeTemplateSpray(ctx, pool, filtered, target)
 	case scanstrategy.HostSpray.String():
 		strategyResult = e.executeHostSpray(ctx, filtered, target)
 	}
@@ -106,13 +120,15 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 }
 
 // executeTemplateSpray executes scan using template spray strategy where targets are iterated over each template
-func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
+func (e *Engine) executeTemplateSpray(ctx context.Context, pool *WorkPool, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
 	results := &atomic.Bool{}
 
-	// wp is workpool that contains different waitgroups for
-	// headless and non-headless templates
-	wp := e.GetWorkPool()
-	defer wp.Wait()
+	// The pool is the scan's, so these templates share -c / -headc with the
+	// self-contained templates of the same scan. This loop waits only for the
+	// goroutines it started, never on the pool itself: another part of the scan
+	// adds to the same pool while this one runs.
+	var dispatched sync.WaitGroup
+	defer dispatched.Wait()
 
 	for _, template := range templatesList {
 
@@ -123,7 +139,7 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 		}
 
 		// resize check point - nop if there are no changes
-		wp.RefreshWithConfig(e.GetWorkPoolConfig())
+		wp := e.scanPool(ctx, pool)
 
 		templateType := template.Type()
 		var wg *syncutil.AdaptiveWaitGroup
@@ -143,7 +159,9 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 				return results
 			}
 		}
+		dispatched.Add(1)
 		go func(tpl *templates.Template, sharedBudget bool) {
+			defer dispatched.Done()
 			defer wg.Done()
 			if sharedBudget {
 				defer e.options.ReleaseTemplateThread()
@@ -151,7 +169,7 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 			// All other request types are executed here
 			// Note: executeTemplateWithTargets creates goroutines and blocks
 			// given template is executed on all targets
-			e.executeTemplateWithTargets(ctx, tpl, target, results)
+			e.executeTemplateWithTargets(ctx, pool, tpl, target, results)
 		}(template, usesSharedTemplateBudget)
 	}
 	return results
@@ -160,8 +178,16 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 // executeHostSpray executes scan using host spray strategy where templates are iterated over each target
 func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
 	results := &atomic.Bool{}
-	wp, _ := syncutil.New(syncutil.WithSize(e.options.BulkSize + e.options.HeadlessBulkSize))
-	defer wp.Wait()
+	wp := newPool(e.options.BulkSize + e.options.HeadlessBulkSize) //nolint:varnamelen // wp names the pool throughout
+
+	// Targets are the positions here, and each target runs every template. A
+	// resumed scan skips the targets before the lowest one in flight at the
+	// interrupt, as the template-spray loop does for each template.
+	currentInfo, resumeFromInfo := e.hostSprayResumeInfo()
+	// the window indexes this run's target list here too
+	resumeFromInfo = e.resumeWindowOrNone("host-spray", target.Count(), resumeFromInfo)
+
+	var index uint32
 
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		select {
@@ -170,33 +196,103 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 		default:
 		}
 
-		wp.Add()
+		position := index
+		index++
+
+		if resumeFromInfo.IsCompleted() || position < resumeFromInfo.GetSkipUnder() {
+			e.options.Logger.Debug().Msgf("Skipping %q: Resume - Target already processed", value.Input)
+			e.tasksDone(int64(getSelectedCount(templatesList, e.selectionFor(value))))
+
+			return true
+		}
+
+		currentInfo.Lock()
+		currentInfo.InFlight[position] = struct{}{}
+		currentInfo.Unlock()
+
+		if err := wp.AddWithContext(ctx); err != nil {
+			return false
+		}
+
 		go func(targetval *contextargs.MetaInput) {
 			defer wp.Done()
 			e.executeTemplatesOnTarget(ctx, templatesList, targetval, results)
+
+			// A target that cancellation cut off didn't finish. It stays in flight,
+			// so the resumed scan runs it again.
+			if ctx.Err() == nil {
+				currentInfo.Lock()
+				delete(currentInfo.InFlight, position)
+				currentInfo.Unlock()
+			}
 		}(value)
 		return true
 	})
+	wp.Wait()
+
+	// A cancelled loop never took the remaining targets, so the scan isn't
+	// complete.
+	if ctx.Err() == nil {
+		currentInfo.Lock()
+		currentInfo.Completed = true
+		currentInfo.Unlock()
+	}
+
 	return results
 }
 
-// expectedRequests counts only the template and target pairs that per-target
-// profiles select, so progress reflects the requests that will be sent.
-func (e *Engine) expectedRequests(templatesList []*templates.Template, target provider.InputProvider, unscoped int) int64 {
+// hostSprayResumeID keys the progress of a host-spray scan among the template
+// IDs of the resume file. A template ID can't hold an @, so it never collides.
+const hostSprayResumeID = "@host-spray"
+
+// clusterTemplates merges templates that send identical requests unless
+// noCluster is set, and returns the templates to run with the number merged.
+func (e *Engine) clusterTemplates(templatesList []*templates.Template, noCluster bool) ([]*templates.Template, int) {
+	if noCluster {
+		return templatesList, 0
+	}
+	finalTemplates, clusterCount, clusterMappings := templates.ClusterTemplates(templatesList, e.executerOpts)
+	// Store cluster mappings in executerOpts for SDK access (thread-safe)
+	if clusterMappings != nil {
+		e.executerOpts.ClusterMappings = types.NewClusterMappingsMap(clusterMappings)
+	}
+	return finalTemplates, clusterCount
+}
+
+// expectedWork returns the requests and the tasks the target-bound templates
+// will run. It counts only the template and target pairs that per-target
+// profiles select, so progress reflects the work that will be done. A task is
+// one template, cluster or workflow run on one target.
+func (e *Engine) expectedWork(templatesList, targetBound []*templates.Template, target provider.InputProvider, unscopedRequests int) (requests, tasks int64) {
 	scope := e.executerOpts.TargetScope
 	if scope == nil {
-		return int64(unscoped)
+		return int64(unscopedRequests), target.Count() * int64(len(targetBound))
 	}
 	targets := make(map[protocols.TemplateSelection]int64)
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		targets[scope.For(value)]++
 		return true
 	})
-	var total int64
 	for selection, count := range targets {
-		total += count * int64(getSelectedRequestCount(templatesList, selection))
+		requests = utils.SaturatingAddInt64(requests, utils.SaturatingMulInt64(count, int64(getSelectedRequestCount(templatesList, selection))))
+		tasks = utils.SaturatingAddInt64(tasks, utils.SaturatingMulInt64(count, int64(getSelectedCount(targetBound, selection))))
 	}
-	return total
+	return requests, tasks
+}
+
+// getSelectedCount returns the number of templates selection selects; a nil
+// selection selects every template.
+func getSelectedCount(templates []*templates.Template, selection protocols.TemplateSelection) int {
+	if selection == nil {
+		return len(templates)
+	}
+	count := 0
+	for _, template := range templates {
+		if template.SelectedBy(selection) {
+			count++
+		}
+	}
+	return count
 }
 
 // returns total requests count
@@ -217,7 +313,7 @@ func getSelectedRequestCount(templates []*templates.Template, selection protocol
 		if selection != nil && !template.SelectedBy(selection) {
 			continue
 		}
-		count += template.TotalRequests
+		count = utils.SaturatingAddInt(count, template.TotalRequests)
 	}
 	return count
 }

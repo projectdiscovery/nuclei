@@ -4,16 +4,20 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
-	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 
 	"github.com/kitabisa/go-ci"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -49,12 +53,20 @@ type FlowExecutor struct {
 
 	// logic related variables
 	results *atomic.Bool
+	// matched is per-executor, and one executor serves exactly one
+	// target x template pair, so this is per-target state; it drives
+	// stop-at-first-match across the whole flow execution
+	matched *atomic.Bool
 	allErrs mapsutil.SyncLockMap[string, error]
 	// these are keys whose values are meant to be flatten before executing
 	// a request ex: if dynamic extractor returns ["value"] it will be converted to "value"
-	flattenKeys []string
+	// the result callback of a parallel request writes it from several goroutines
+	flattenKeys   []string
+	flattenKeysMu sync.Mutex
 
-	executed *mapsutil.SyncLockMap[string, struct{}]
+	// runner runs each request of the flow: it derives the block's input and
+	// counts its runs, which settle progress at the end of the flow
+	runner *utils.Runner
 }
 
 // NewFlowExecutor creates a new flow executor from a list of requests
@@ -86,13 +98,14 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 			allprotos[templateTypes.JavascriptProtocol.String()] = append(allprotos[templateTypes.JavascriptProtocol.String()], req)
 		case templateTypes.OfflineHTTPProtocol:
 			// offlinehttp is run in passive mode but templates are same so instead of using offlinehttp() we use http() in flow
-			allprotos[templateTypes.HTTPProtocol.String()] = append(allprotos[templateTypes.OfflineHTTPProtocol.String()], req)
+			allprotos[templateTypes.HTTPProtocol.String()] = append(allprotos[templateTypes.HTTPProtocol.String()], req)
 		default:
 			return nil, fmt.Errorf("invalid request type %s", req.Type().String())
 		}
 	}
 	f := &FlowExecutor{
 		allProtocols: allprotos,
+		matched:      &atomic.Bool{},
 		options:      options,
 		allErrs: mapsutil.SyncLockMap[string, error]{
 			ReadOnly: atomic.Bool{},
@@ -102,7 +115,7 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 		results:        results,
 		ctx:            ctx,
 		program:        program,
-		executed:       mapsutil.NewSyncLockMap[string, struct{}](),
+		runner:         utils.NewCountingRunner(options, requests),
 	}
 	return f, nil
 }
@@ -111,6 +124,9 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 func (f *FlowExecutor) Compile() error {
 	if f.results == nil {
 		f.results = new(atomic.Bool)
+	}
+	if f.matched == nil {
+		f.matched = new(atomic.Bool)
 	}
 
 	// load all variables and evaluate with existing data
@@ -194,9 +210,9 @@ func (f *FlowExecutor) Compile() error {
 			}
 
 			// before executing any protocol function flatten tracked values
-			if len(f.flattenKeys) > 0 {
+			if flattenKeys := f.flattenKeysSnapshot(); len(flattenKeys) > 0 {
 				ctx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
-				for _, key := range f.flattenKeys {
+				for _, key := range flattenKeys {
 					if value, ok := ctx.Get(key); ok {
 						ctx.Set(key, flatten(value))
 					}
@@ -228,11 +244,15 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	}
 
 	// get a new runtime from pool
-	runtime := GetJSRuntime(f.options.Options)
+	runtime, err := GetJSRuntimeContext(ctx.Context(), f.options.Options)
+	if err != nil {
+		return err
+	}
 	defer func() {
-		// whether to reuse or not depends on the whether script modifies
-		// global scope or not,
-		PutJSRuntime(runtime, compiler.CanRunAsIIFE(f.options.Flow))
+		// Flow templates execute arbitrary user-authored scripts that can modify
+		// globals, built-ins, and prototypes. Never return a contaminated runtime
+		// to the shared pool; replenish with a fresh runtime (#7986).
+		PutJSRuntime(runtime, false)
 	}()
 	defer func() {
 		// remove set builtin
@@ -262,7 +282,12 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	if err := runtime.Set("set", func(call goja.FunctionCall) goja.Value {
 		varName := call.Argument(0).Export()
 		varValue := call.Argument(1).Export()
-		f.options.GetTemplateCtx(f.ctx.Input.MetaInput).Set(types.ToString(varName), varValue)
+		templateCtx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
+		templateCtx.Set(types.ToString(varName), varValue)
+		// `template` mirrors the template context and is refreshed after every
+		// protocol call; refresh it here too, so a flow can read back a value
+		// it just set instead of only from the next request on
+		_ = runtime.Set("template", templateCtx.GetAll())
 		return goja.Null()
 	}); err != nil {
 		return err
@@ -285,9 +310,14 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	runtime.SetContextValue("executionId", f.options.Options.ExecutionId)
 
 	// pass flow and execute the js vm and handle errors
-	_, err := runtime.RunProgram(f.program)
+	_, err = protocolstate.RunProgram(runtime, f.program)
 	f.reconcileProgress()
 	if err != nil {
+		// The runtime hands back its own exception, whose text runs the script:
+		// rendering it here, in LogError and in the wrapped error, would run script
+		// code on this goroutine, outside the recover that stopped the run. It is
+		// turned into the text it stands for first, once, where that is safe.
+		err = protocolstate.ScriptError(err)
 		ctx.LogError(err)
 		return errkit.Wrapf(err, "failed to execute flow\n%v\n", f.options.Flow)
 	}
@@ -300,16 +330,11 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	return nil
 }
 
+// reconcileProgress settles progress, whose total assumed each request runs
+// once: requests the flow never ran count as processed, as protocols do for
+// skipped requests, and extra runs of a request are added to the total
 func (f *FlowExecutor) reconcileProgress() {
-	for proto, list := range f.allProtocols {
-		for idx, req := range list {
-			key := requestKey(proto, req, strconv.Itoa(idx+1))
-			if _, seen := f.executed.Get(key); !seen {
-				// never executed → pretend it finished so that stats match
-				f.options.Progress.SetRequests(uint64(req.Requests()))
-			}
-		}
-	}
+	f.runner.ReconcileProgress()
 }
 
 // GetRuntimeErrors returns all runtime errors (i.e errors from all protocol combined)
@@ -348,6 +373,65 @@ func (f *FlowExecutor) ReadDataFromFile(payload string) ([]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// requestValues returns the values a request is handed: the template context,
+// with a value an extractor produced more than once reduced to its first match.
+//
+// The context itself keeps the whole list, because a flow reads it as an array
+// (iterate(template["imports"])), while a request renders {{name}} into a URL or
+// a body, where a list has no meaning: without this a multi-value extract sent
+// the next request to a path holding the whole list, "[a b]", where the other
+// engines send the first value.
+//
+// A request that iterates all values is the exception: it sends one request per
+// value of the list, so it is handed the whole list and expands it itself.
+func (f *FlowExecutor) requestValues(req protocols.Request) output.InternalEvent {
+	values := f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()
+
+	if iterating, ok := req.(iteratingRequest); ok && iterating.IteratesAllValues() {
+		return output.InternalEvent(values)
+	}
+
+	for _, key := range f.flattenKeysSnapshot() {
+		switch value := values[key].(type) {
+		case []string:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		case []any:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		}
+	}
+
+	return output.InternalEvent(values)
+}
+
+// iteratingRequest is a request that sends one request per value of a value an
+// extractor produced more than once, so it needs the list rather than its first
+// match.
+type iteratingRequest interface {
+	IteratesAllValues() bool
+}
+
+// addFlattenKey records a key to flatten before the next request. A key is
+// recorded once, however many results export it.
+func (f *FlowExecutor) addFlattenKey(key string) {
+	f.flattenKeysMu.Lock()
+	defer f.flattenKeysMu.Unlock()
+	if slices.Contains(f.flattenKeys, key) {
+		return
+	}
+	f.flattenKeys = append(f.flattenKeys, key)
+}
+
+// flattenKeysSnapshot returns a copy of the keys to flatten.
+func (f *FlowExecutor) flattenKeysSnapshot() []string {
+	f.flattenKeysMu.Lock()
+	defer f.flattenKeysMu.Unlock()
+	return slices.Clone(f.flattenKeys)
 }
 
 // Name returns the type of engine

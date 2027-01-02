@@ -203,16 +203,18 @@ func init() {
 	MODELInfoDoc.Fields[3].Name = "description"
 	MODELInfoDoc.Fields[3].Type = "string"
 	MODELInfoDoc.Fields[3].Note = ""
-	MODELInfoDoc.Fields[3].Description = "Description of the template.\n\nYou can go in-depth here on what the template actually does."
+	MODELInfoDoc.Fields[3].Description = "Description of the template.\n\nYou can go in-depth here on what the template actually does.\n\nDescription, impact and remediation may hold {{placeholders}} filled for\neach finding: named extractors, payloads, variables and DSL helpers\n(network helpers excluded), and the result fields host, port, ip, url,\nscheme, path, matched-at, matcher-name and extractor-name, which win over\nvalues of the same name. Use join(\", \", name) for an extractor with\nseveral values, and brackets for a hyphenated name inside a helper:\nto_upper([matcher-name]). Unknown placeholders stay as written, and so\ndoes a field whose expression fails. Global matcher templates match on\nother templates' responses, so only the result fields fill their text."
 	MODELInfoDoc.Fields[3].Comments[encoder.LineComment] = "Description of the template."
 
 	MODELInfoDoc.Fields[3].AddExample("", "Bower is a package manager which stores package information in the bower.json file")
 
 	MODELInfoDoc.Fields[3].AddExample("", "Subversion ALM for the enterprise before 8.8.2 allows reflected XSS at multiple locations")
+
+	MODELInfoDoc.Fields[3].AddExample("", "Redis {{version}} on {{host}}:{{port}} accepts the default password")
 	MODELInfoDoc.Fields[4].Name = "impact"
 	MODELInfoDoc.Fields[4].Type = "string"
 	MODELInfoDoc.Fields[4].Note = ""
-	MODELInfoDoc.Fields[4].Description = "Impact of the template.\n\nYou can go in-depth here on impact of the template."
+	MODELInfoDoc.Fields[4].Description = "Impact of the template.\n\nYou can go in-depth here on impact of the template.\n\nSupports the same placeholders as description."
 	MODELInfoDoc.Fields[4].Comments[encoder.LineComment] = "Impact of the template."
 
 	MODELInfoDoc.Fields[4].AddExample("", "Successful exploitation of this vulnerability could allow an attacker to execute arbitrary SQL queries, potentially leading to unauthorized access, data leakage, or data manipulation.")
@@ -245,7 +247,7 @@ func init() {
 	MODELInfoDoc.Fields[9].Name = "remediation"
 	MODELInfoDoc.Fields[9].Type = "string"
 	MODELInfoDoc.Fields[9].Note = ""
-	MODELInfoDoc.Fields[9].Description = "Remediation steps for the template.\n\nYou can go in-depth here on how to mitigate the problem found by this template."
+	MODELInfoDoc.Fields[9].Description = "Remediation steps for the template.\n\nYou can go in-depth here on how to mitigate the problem found by this template.\n\nSupports the same placeholders as description."
 	MODELInfoDoc.Fields[9].Comments[encoder.LineComment] = "Remediation steps for the template."
 
 	MODELInfoDoc.Fields[9].AddExample("", "Change the default administrative username and password of Apache ActiveMQ by editing the file jetty-realm.properties")
@@ -436,6 +438,14 @@ func init() {
 			Value: "HTTP response body received from server (default)",
 		},
 		{
+			Key:   "raw_body",
+			Value: "HTTP response body as received, before content decoding",
+		},
+		{
+			Key:   "raw_response",
+			Value: "HTTP response headers followed by raw_body",
+		},
+		{
 			Key:   "content_length",
 			Value: "HTTP Response content length",
 		},
@@ -466,6 +476,10 @@ func init() {
 		{
 			Key:   "cipher",
 			Value: "TLS cipher suite negotiated for the HTTP connection",
+		},
+		{
+			Key:   "key_exchange",
+			Value: "TLS key exchange group negotiated for the HTTP connection",
 		},
 		{
 			Key:   "sni",
@@ -1103,7 +1117,7 @@ func init() {
 	MATCHERSMatcherDoc.Fields[15].Name = "min-confidence"
 	MATCHERSMatcherDoc.Fields[15].Type = "float64"
 	MATCHERSMatcherDoc.Fields[15].Note = ""
-	MATCHERSMatcherDoc.Fields[15].Description = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to\ncount as a match. Defaults to 0."
+	MATCHERSMatcherDoc.Fields[15].Description = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to\ncount as a match. Defaults to 0.5. Set it to 0 to accept any stated\nconfidence. A verdict that states no confidence never matches."
 	MATCHERSMatcherDoc.Fields[15].Comments[encoder.LineComment] = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to"
 	MATCHERSMatcherDoc.Fields[16].Name = "inputs"
 	MATCHERSMatcherDoc.Fields[16].Type = "[]string"
@@ -1940,6 +1954,10 @@ func init() {
 			Value: "Issuer organization is the organization of the certificate issuer",
 		},
 		{
+			Key:   "key_exchange",
+			Value: "Key exchange is the TLS key exchange group negotiated in the handshake",
+		},
+		{
 			Key:   "not_after",
 			Value: "Timestamp after which the remote cert expires",
 		},
@@ -2170,7 +2188,7 @@ func init() {
 			Value: "Protocol operation duration in seconds",
 		},
 	}
-	WHOISRequestDoc.Fields = make([]encoder.Doc, 3)
+	WHOISRequestDoc.Fields = make([]encoder.Doc, 4)
 	WHOISRequestDoc.Fields[0].Name = "id"
 	WHOISRequestDoc.Fields[0].Type = "string"
 	WHOISRequestDoc.Fields[0].Note = ""
@@ -2186,6 +2204,11 @@ func init() {
 	WHOISRequestDoc.Fields[2].Note = ""
 	WHOISRequestDoc.Fields[2].Description = "description: |\n 	 Optional WHOIS server URL.\n\n 	 If present, specifies the WHOIS server to execute the Request on.\n   Otherwise, nil enables bootstrapping"
 	WHOISRequestDoc.Fields[2].Comments[encoder.LineComment] = " description: |"
+	WHOISRequestDoc.Fields[3].Name = "retries"
+	WHOISRequestDoc.Fields[3].Type = "whois.int"
+	WHOISRequestDoc.Fields[3].Note = ""
+	WHOISRequestDoc.Fields[3].Description = "Retries is the number of times the query is sent again when it fails.\n\nDefaults to the scan's retries value. A cancelled scan is not retried."
+	WHOISRequestDoc.Fields[3].Comments[encoder.LineComment] = "Retries is the number of times the query is sent again when it fails."
 
 	CODERequestDoc.Type = "code.Request"
 	CODERequestDoc.Comments[encoder.LineComment] = " Request is a request for the SSL protocol"

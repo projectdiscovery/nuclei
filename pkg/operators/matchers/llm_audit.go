@@ -5,6 +5,10 @@ import (
 	"encoding/hex"
 )
 
+// AuditEventKey holds the per-response llm audits inside InternalEvent. It is
+// read back when the result event is built and never copied into output.
+const AuditEventKey = "__llm_audit"
+
 // LLMAudit records what the model was asked and what it answered.
 //
 // An llm verdict is not reproducible the way a regex match is: the same
@@ -21,8 +25,10 @@ type LLMAudit struct {
 	PromptHash string `json:"prompt-hash,omitempty"`
 	// Verdict is the answer the model gave, from the matcher's allowed set.
 	Verdict string `json:"verdict,omitempty"`
-	// Confidence is the model's confidence in that verdict, 0 to 1.
-	Confidence float64 `json:"confidence,omitempty"`
+	// Confidence is the model's confidence in that verdict, 0 to 1. It is a
+	// pointer so a stated 0 stays in the emitted audit while a missing
+	// confidence stays absent.
+	Confidence *float64 `json:"confidence,omitempty"`
 }
 
 // modelNamer is implemented by clients that can name the model they call, so

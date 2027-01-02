@@ -3,7 +3,7 @@
 /**
  * SMBClient is a client for SMB servers.
  * Unauthenticated discovery uses zgrab2 / fingerprintx.
- * Authenticated share I/O uses goimpacket via smbsession.
+ * Authenticated share I/O uses goimpacket via pkg/js/libs/smbsession.
  * @example
  * ```javascript
  * const smb = require('nuclei/smb');
@@ -28,7 +28,7 @@ export class SMBClient {
     * log(to_json(info));
     * ```
     */
-    public ConnectSMBInfoMode(host: string, port: number): SMBLog | null | null {
+    public ConnectSMBInfoMode(host: string, port: number): SMBLog | null {
         return null;
     }
     
@@ -46,7 +46,7 @@ export class SMBClient {
     * log(to_json(metadata));
     * ```
     */
-    public ListSMBv2Metadata(host: string, port: number): ServiceSMB | null | null {
+    public ListSMBv2Metadata(host: string, port: number): ServiceSMB | null {
         return null;
     }
     
@@ -69,6 +69,7 @@ export class SMBClient {
     public Authenticate(host: string, port: number, user: string, password: string): AuthenticationResult | null {
         return null;
     }
+    
 
     /**
     * ListShares tries to connect to provided host and port
@@ -88,6 +89,7 @@ export class SMBClient {
     public ListShares(host: string, port: number, user: string, password: string): string[] | null {
         return null;
     }
+    
 
     /**
     * ListDir lists files and directories under path on the given share
@@ -104,9 +106,11 @@ export class SMBClient {
     public ListDir(host: string, port: number, user: string, password: string, share: string, dir: string): ShareEntry[] | null {
         return null;
     }
+    
 
     /**
-    * ReadFile reads a file from share/path into a string, capped at 10 MiB.
+    * ReadFile reads a file from share/path into a string, capped at 10 MiB
+    * (nmap smb-ls / smb-cat style content fetch).
     * @example
     * ```javascript
     * const smb = require('nuclei/smb');
@@ -118,6 +122,7 @@ export class SMBClient {
     public ReadFile(host: string, port: number, user: string, password: string, share: string, filePath: string): string | null {
         return null;
     }
+    
 
     /**
     * ListTree recursively lists files under path on share up to a fixed depth
@@ -133,6 +138,7 @@ export class SMBClient {
     public ListTree(host: string, port: number, user: string, password: string, share: string, dir: string): ShareEntry[] | null {
         return null;
     }
+    
 
     /**
     * ListProtocols discovers which SMB dialects/capabilities the server
@@ -148,6 +154,27 @@ export class SMBClient {
     public ListProtocols(host: string, port: number): ProtocolInfo | null {
         return null;
     }
+    
+
+    /**
+    * ListSharesWithOptions lists SMB share names using SMBOptions.
+    * Supports domain, pass-the-hash, workstation, and SPN overrides.
+    * @example
+    * ```javascript
+    * const smb = require('nuclei/smb');
+    * const client = new smb.SMBClient();
+    * const opts = new smb.SMBOptions();
+    * opts.Host = 'acme.com';
+    * opts.Port = 445;
+    * opts.User = 'Administrator';
+    * opts.Domain = 'ACME';
+    * const shares = client.ListSharesWithOptions(opts);
+    * ```
+    */
+    public ListSharesWithOptions(opts: SMBOptions): string[] | null {
+        return null;
+    }
+    
 
     /**
     * DetectSMBGhost tries to detect SMBGhost vulnerability
@@ -166,40 +193,52 @@ export class SMBClient {
 
 }
 
+
+
 /**
  * AuthenticationResult describes a completed SMB session setup.
  * Success also includes guest and null sessions. To validate credentials,
  * require Success && !IsGuest && !IsNullSession.
  */
 export interface AuthenticationResult {
+    
     Success?: boolean,
+    
     IsGuest?: boolean,
+    
     IsNullSession?: boolean,
 }
 
-/**
- * ShareEntry is a single file or directory on an SMB share.
- */
-export interface ShareEntry {
-    Name?: string,
-    Size?: number,
-    IsDir?: boolean,
-    ModTime?: string,
-}
+
 
 /**
- * ProtocolInfo summarises dialects and capabilities discovered during
- * SMB negotiation (nmap smb-protocols style).
+ * SMBOptions represents configuration for authenticated SMB operations.
+ * @example
+ * ```javascript
+ * const smb = require('nuclei/smb');
+ * const opts = new smb.SMBOptions();
+ * opts.Host = 'acme.com';
+ * opts.Port = 445;
+ * opts.User = 'Administrator';
+ * opts.Password = 'password';
+ * opts.Domain = 'ACME';
+ * ```
  */
-export interface ProtocolInfo {
-    SMB1Supported?: boolean,
-    SMB2Supported?: boolean,
-    Version?: string,
-    Dialect?: string,
-    HasNTLM?: boolean,
-    NativeOS?: string,
-    NTLM?: string,
-    GroupName?: string,
+export interface SMBOptions {
+    
+    Host?: string,
+    
+    Port?: number,
+    
+    User?: string,
+    
+    Password?: string,
+    
+    Hash?: string,
+    
+    Domain?: string,
+    
+    Timeout?: number,
 }
 
 
@@ -247,9 +286,43 @@ export interface NegotiationLog {
 
 
 /**
+ * ProtocolInfo summarises dialects and capabilities discovered during
+ * SMB negotiation (nmap smb-protocols style).
+ * @example
+ * ```javascript
+ * const smb = require('nuclei/smb');
+ * const client = new smb.SMBClient();
+ * const info = client.ListProtocols('acme.com', 445);
+ * log(to_json(info));
+ * ```
+ */
+export interface ProtocolInfo {
+    
+    SMB1Supported?: boolean,
+    
+    SMB2Supported?: boolean,
+    
+    Version?: string,
+    
+    Dialect?: string,
+    
+    HasNTLM?: boolean,
+    
+    NativeOS?: string,
+    
+    NTLM?: string,
+    
+    GroupName?: string,
+}
+
+
+
+/**
  * SMBCapabilities Interface
  */
 export interface SMBCapabilities {
+    
+    Encryption?: boolean,
     
     DFSSupport?: boolean,
     
@@ -262,8 +335,6 @@ export interface SMBCapabilities {
     Persist?: boolean,
     
     DirLeasing?: boolean,
-    
-    Encryption?: boolean,
 }
 
 
@@ -273,8 +344,6 @@ export interface SMBCapabilities {
  */
 export interface SMBLog {
     
-    NTLM?: string,
-    
     GroupName?: string,
     
     HasNTLM?: boolean,
@@ -283,13 +352,15 @@ export interface SMBLog {
     
     NativeOs?: string,
     
-    Version?: SMBVersions,
+    NTLM?: string,
     
     Capabilities?: SMBCapabilities,
     
     NegotiationLog?: NegotiationLog,
     
     SessionSetupLog?: SessionSetupLog,
+    
+    Version?: SMBVersions,
 }
 
 
@@ -315,8 +386,6 @@ export interface SMBVersions {
  */
 export interface ServiceSMB {
     
-    OSVersion?: string,
-    
     NetBIOSComputerName?: string,
     
     NetBIOSDomainName?: string,
@@ -330,6 +399,8 @@ export interface ServiceSMB {
     SigningEnabled?: boolean,
     
     SigningRequired?: boolean,
+    
+    OSVersion?: string,
 }
 
 
@@ -339,11 +410,11 @@ export interface ServiceSMB {
  */
 export interface SessionSetupLog {
     
-    SetupFlags?: number,
-    
     TargetName?: string,
     
     NegotiateFlags?: number,
+    
+    SetupFlags?: number,
     
     HeaderLog?: HeaderLog,
 }

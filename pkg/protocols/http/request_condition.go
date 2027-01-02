@@ -3,6 +3,9 @@ package http
 import (
 	"regexp"
 	"slices"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 )
 
 var (
@@ -21,7 +24,7 @@ func (request *Request) NeedsRequestCondition() bool {
 		}
 		// an llm matcher compares responses through inputs, which is where it
 		// references {{body_1}} and friends
-		if checkRequestConditionExpressions(matcher.Inputs...) {
+		if checkRequestConditionInputs(matcher.Inputs...) {
 			return true
 		}
 	}
@@ -38,5 +41,17 @@ func (request *Request) NeedsRequestCondition() bool {
 }
 
 func checkRequestConditionExpressions(expressions ...string) bool {
-	return slices.ContainsFunc(expressions, reRequestCondition.MatchString)
+	return slices.ContainsFunc(expressions, func(expression string) bool {
+		return reRequestCondition.MatchString(matchers.WithoutStringLiterals(expression))
+	})
 }
+
+// checkRequestConditionInputs looks only at the placeholders of llm inputs, the
+// same ones ResolveLLMInputs substitutes. Inputs are templates rather than DSL,
+// so the text around a placeholder is never a reference.
+func checkRequestConditionInputs(inputs ...string) bool {
+	return slices.ContainsFunc(inputs, func(input string) bool {
+		return slices.ContainsFunc(protocols.LLMInputPlaceholders(input), reRequestCondition.MatchString)
+	})
+}
+

@@ -122,30 +122,30 @@ func (d *SwaggerDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 	}
 
 	// Generate filename and content based on original format
-	var filename string
+	var pattern string
 	var content []byte
 
 	if isYAML {
-		filename = fmt.Sprintf("swagger-spec-%d.yaml", time.Now().Unix())
+		pattern = "swagger-spec-*.yaml"
 		content, err = yaml.Marshal(spec)
 		if err != nil {
 			return "", errors.Wrap(err, "failed to marshal modified YAML spec")
 		}
 	} else {
-		filename = fmt.Sprintf("swagger-spec-%d.json", time.Now().Unix())
+		pattern = "swagger-spec-*.json"
 		content, err = json.Marshal(spec)
 		if err != nil {
 			return "", errors.Wrap(err, "failed to marshal modified JSON spec")
 		}
 	}
 
-	filePath := filepath.Join(swaggerDir, filename)
-
-	// Write file
-	file, err := os.Create(filePath)
+	// A unique name per download: a name built from the clock second made two
+	// specs downloaded in the same second overwrite each other.
+	file, err := os.CreateTemp(swaggerDir, pattern)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to create file")
 	}
+	filePath := file.Name()
 
 	defer func() {
 		_ = file.Close()

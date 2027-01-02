@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
@@ -31,6 +33,12 @@ type Parser struct {
 	// This cache contains references to heap objects and should be purged when
 	// no longer needed.
 	compiledTemplatesCache *Cache
+
+	compiledTemplatesLoadGroup singleflight.Group
+
+	// remoteSnapshots holds accepted remote template responses per validation
+	// policy so stores sharing this parser avoid refetching the same URL.
+	remoteSnapshots map[string]*utils.RemoteTemplateSnapshots
 
 	sync.Mutex
 }
@@ -79,6 +87,23 @@ func (p *Parser) Purge() {
 	defer p.Unlock()
 	p.parsedTemplatesCache.Purge()
 	p.compiledTemplatesCache.Purge()
+	p.remoteSnapshots = nil
+}
+
+// RemoteSnapshots returns the remote template snapshot store shared by all
+// callers using this parser under the same validation policy.
+func (p *Parser) RemoteSnapshots(policyKey string) *utils.RemoteTemplateSnapshots {
+	p.Lock()
+	defer p.Unlock()
+	if p.remoteSnapshots == nil {
+		p.remoteSnapshots = make(map[string]*utils.RemoteTemplateSnapshots)
+	}
+	snapshots, ok := p.remoteSnapshots[policyKey]
+	if !ok {
+		snapshots = &utils.RemoteTemplateSnapshots{}
+		p.remoteSnapshots[policyKey] = snapshots
+	}
+	return snapshots
 }
 
 // PurgeCompiled releases execution-specific compiled templates without
@@ -102,7 +127,7 @@ func (p *Parser) CompiledCache() *Cache {
 func (p *Parser) ParsedCount() int {
 	p.Lock()
 	defer p.Unlock()
-	return len(p.parsedTemplatesCache.items.Map)
+	return p.parsedTemplatesCache.count()
 }
 
 func (p *Parser) CompiledCount() int {
@@ -134,6 +159,12 @@ func (p *Parser) LoadTemplate(templatePath string, t any, extraTags []string, ca
 		panic("not a template")
 	}
 
+	return MatchLoadFilters(template, templatePath, tagFilter, extraTags)
+}
+
+// MatchLoadFilters applies the checks LoadTemplate runs after parsing, so a
+// caller holding parsed templates can filter them without parsing again.
+func MatchLoadFilters(template *Template, templatePath string, tagFilter *TagFilter, extraTags []string) (bool, error) {
 	if len(template.Workflows) > 0 {
 		return false, nil
 	}
@@ -163,43 +194,85 @@ func (p *Parser) LoadTemplate(templatePath string, t any, extraTags []string, ca
 
 // ParseTemplate parses a template and returns a *templates.Template structure
 func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
-	value, _, err := p.parsedTemplatesCache.Has(templatePath)
-	if value != nil {
-		return value, err
+	if utils.ShouldBypassTemplateCache(templatePath, catalog) {
+		return p.parseTemplate(templatePath, catalog)
 	}
 
-	// Multiple engine executions can share the parsed cache. Coalesce their
-	// concurrent first access so an immutable template is read and parsed once.
-	// Recheck inside the flight because another caller may have populated the
-	// cache between the optimistic lookup above and becoming the flight leader.
+	cached, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+	if cached != nil && !fileutil.FileExists(templatePath) {
+		// A source without local bytes has nothing on disk to compare against.
+		return cached, err
+	}
+
+	// Coalesce concurrent reads and parses of the same source. For a local file,
+	// stat data alone cannot justify reusing parsed metadata: the loader applies
+	// tag and severity filters before compilation checks the source.
 	key := fmt.Sprintf("%t:%s", p.NoStrictSyntax, templatePath)
 	loaded, loadErr, _ := p.parsedTemplatesCache.loads.Do(key, func() (any, error) {
-		cached, _, cachedErr := p.parsedTemplatesCache.Has(templatePath)
-		if cached != nil {
+		cached, raw, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+
+		source, err := readTemplateSource(templatePath, catalog)
+		if err != nil {
+			return nil, err
+		}
+		// An entry without source bytes was parsed from expanded content, which
+		// also comes from included files this file does not describe. Reuse it
+		// only when its bytes are the file's own and unchanged.
+		if cached != nil && len(raw) > 0 && bytes.Equal(source, raw) {
 			return cached, cachedErr
 		}
-		return p.parseTemplate(templatePath, catalog)
+		return p.parseTemplateData(templatePath, source, true)
 	})
 	return loaded, loadErr
 }
 
-func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
-
+func readTemplateSource(templatePath string, catalog catalog.Catalog) ([]byte, error) {
 	reader, err := utils.ReaderFromPathOrURL(templatePath, catalog)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = reader.Close()
-	}()
+	defer func() { _ = reader.Close() }()
+	return io.ReadAll(reader)
+}
 
-	sourceData, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
+// parseTemplate parses a source the cache does not serve, such as a remote
+// template. A bypassed source reuses the snapshot the run already took, and a
+// source read here is kept as the snapshot the rest of the run verifies
+// against.
+func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
+	bypassCache := utils.ShouldBypassTemplateCache(templatePath, catalog)
+	var sourceData []byte
+	if bypassCache {
+		if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
+			if cached, found := snapStore.GetRemoteTemplateSnapshot(templatePath); found {
+				sourceData = cached
+			}
+		}
 	}
+	if sourceData == nil {
+		read, err := readTemplateSource(templatePath, catalog)
+		if err != nil {
+			return nil, err
+		}
+		sourceData = read
+		if bypassCache {
+			if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
+				sourceData = snapStore.SetRemoteTemplateSnapshot(templatePath, sourceData)
+			}
+		}
+	}
+	return p.parseTemplateData(templatePath, sourceData, false)
+}
+
+func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, cache bool) (any, error) {
+	var err error
 
 	data := sourceData
 	cacheSource := true
+	// set when the file as written carries an include directive: the parsed
+	// template then describes content the file does not hold, so a cache keyed on
+	// the file, such as the metadata index, cannot store it
+	carriesDirective := false
 
 	// For local YAML files, check if preprocessing is needed.
 	if fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML {
@@ -208,15 +281,28 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 			return nil, err
 		}
 
-		cacheSource = bytes.Equal(data, sourceData)
+		// A directive whose file was missing is left in place by preprocessing, so
+		// the bytes match while the parse still depends on a file that may appear
+		// later. Those bytes cannot answer for the parse: the entry is read again
+		// instead. A source that carries a directive is never cached, and the next
+		// parse expands it again.
+		carriesDirective = yamlutil.HasIncludes(sourceData)
+		cacheSource = bytes.Equal(data, sourceData) && !carriesDirective
+	} else if config.GetTemplateFormatFromExt(templatePath) == config.YAML && yamlutil.HasIncludes(data) {
+		// A template that is not a local file is never preprocessed: a directive names
+		// a file beside the template, and a URL has no directory to resolve it against.
+		// Left alone the directive is a comment, and the template loads without the
+		// payloads or matchers it asked for, so it is refused instead.
+		return nil, fmt.Errorf("template %s is not a local file, so its include directive cannot be expanded", templatePath)
 	}
 
 	template := &Template{}
 
 	switch config.GetTemplateFormatFromExt(templatePath) {
 	case config.JSON:
+		data = bytes.TrimPrefix(data, utf8BOM)
 		if p.NoStrictSyntax {
-			err = json.Unmarshal(data, template)
+			err = json.NewDecoder(bytes.NewReader(data)).Decode(template)
 		} else {
 			err = template.unmarshalJSONStrict(data)
 		}
@@ -233,10 +319,32 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 		return nil, err
 	}
 
-	if cacheSource {
-		p.parsedTemplatesCache.Store(templatePath, template, sourceData, nil)
+	// set after the decode: unmarshalling the source into the template resets the
+	// value, so it is written once the template holds the parsed file
+	template.ExpandedIncludes = carriesDirective
+
+	if !cache {
+		return template, nil
+	}
+
+	// A source whose directives are expanded is not settled: the next parse
+	// expands it again, so neither the raw bytes nor the template are cached, and
+	// metadata read from an include that has since changed cannot come back from
+	// here. A source that is not a local YAML file keeps its directives as
+	// comments, so it is cached as before.
+	expandsIncludes := yamlutil.HasIncludes(sourceData) &&
+		fileutil.FileExists(templatePath) && config.GetTemplateFormatFromExt(templatePath) == config.YAML
+	if expandsIncludes {
+		// a listing of the templates has to find this one, so it is stored; a
+		// parse does not get it back, so the directive is expanded again
+		p.parsedTemplatesCache.StoreUnsettledForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
+	} else if cacheSource {
+		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
 	} else {
-		p.parsedTemplatesCache.StoreWithoutRaw(templatePath, template, nil)
+		// The parse came from data the source was expanded into, so these bytes
+		// cannot rebuild it and are not kept: the entry is read again instead of
+		// being compared with the file that was expanded.
+		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
 	}
 
 	return template, nil

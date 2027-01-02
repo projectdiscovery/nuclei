@@ -70,6 +70,9 @@ func TestCreateReportDescription_MarkdownInjection(t *testing.T) {
 	result := CreateReportDescription(event, &util.MarkdownFormatter{}, false)
 	fmt.Println(result)
 
-	require.NotContains(t, result, "```\r\n\r\nReferences:\r\n- https://rce.ee/pwned")
-	require.NotContains(t, result, "```sh\r\nbash -i >& /dev/tcp")
+	// The response is kept as it is, in a block that the backticks in it cannot
+	// close: only a line of at least as many backticks as the fence would.
+	const fence = "````"
+	require.Contains(t, result, "**Response**\n"+fence+"http\n"+event.Response+"\n"+fence+"\n")
+	require.NotContains(t, event.Response, fence)
 }

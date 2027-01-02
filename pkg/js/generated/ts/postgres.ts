@@ -2,7 +2,7 @@
 
 /**
  * PGClient is a client for Postgres database.
- * Internally client uses go-pg/pg driver.
+ * Internally client uses lib/pq driver.
  * @example
  * ```javascript
  * const postgres = require('nuclei/postgres');
@@ -41,7 +41,15 @@ export class PGClient {
     * const connected = client.Connect('acme.com', 5432, 'username', 'password');
     * ```
     */
-    public Connect(host: string, port: number, username: string): boolean | null {
+    public Connect(host: string, port: number, username: string, password: string): boolean | null {
+        return null;
+    }
+    
+
+    /**
+    * ConnectWithOptions connects to Postgres using the supplied connection options.
+    */
+    public ConnectWithOptions(opts: PostgresOptions): boolean | null {
         return null;
     }
     
@@ -58,7 +66,7 @@ export class PGClient {
     * log(to_json(result));
     * ```
     */
-    public ExecuteQuery(host: string, port: number, username: string): SQLResult | null | null {
+    public ExecuteQuery(host: string, port: number, username: string, password: string, dbName: string, query: string): SQLResult | null {
         return null;
     }
     
@@ -75,11 +83,33 @@ export class PGClient {
     * const connected = client.ConnectWithDB('acme.com', 5432, 'username', 'password', 'dbname');
     * ```
     */
-    public ConnectWithDB(host: string, port: number, username: string): boolean | null {
+    public ConnectWithDB(host: string, port: number, username: string, password: string, dbName: string): boolean | null {
         return null;
     }
     
 
+}
+
+
+
+/**
+ * PostgresOptions defines the connection options for a Postgres database.
+ */
+export interface PostgresOptions {
+    
+    Host?: string,
+    
+    Port?: number,
+    
+    Username?: string,
+    
+    Password?: string,
+    
+    DbName?: string,
+    
+    Timeout?: number,
+    
+    SSLMode?: string,
 }
 
 

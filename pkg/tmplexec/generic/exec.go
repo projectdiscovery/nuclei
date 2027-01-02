@@ -1,14 +1,14 @@
 package generic
 
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"errors"
 	"sync/atomic"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
-	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
 // generic engine as name suggests is a generic template
@@ -42,7 +42,12 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			dynamicValues[key] = value
 		})
 	}
-	previous := mapsutil.NewSyncLockMap[string, any]()
+	runner := utils.NewRunner(g.options, g.requests)
+
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide g.results is shared across targets and stays set after
+	// any earlier target matched, so it must not gate the request loop
+	matched := &atomic.Bool{}
 
 	for _, req := range g.requests {
 		select {
@@ -51,38 +56,35 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 		default:
 		}
 
-		inputItem := ctx.Input.Clone()
-		if g.options.InputHelper != nil && ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(ctx.Input.MetaInput, req.Type()) {
-			if inputItem.MetaInput.Input = g.options.InputHelper.Transform(inputItem.MetaInput.Input, req.Type()); inputItem.MetaInput.Input == "" {
-				return nil
-			}
-		}
-
-		err := req.ExecuteWithResults(inputItem, dynamicValues, output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			// this callback is not concurrent safe so mutex should be used to synchronize
-			if event == nil {
-				// ideally this should never happen since protocol exits on error and callback is not called
-				return
-			}
-
-			utils.FillPreviousEvent(req.GetID(), event, previous)
-
+		// the runner derives the block's input, hands it the values of the
+		// blocks before it, serializes the callback and logs a failure
+		err := runner.Run(ctx, req, dynamicValues, func(event *output.InternalWrappedEvent) {
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
+				// only a real match counts for stop-at-first-match: extractor-only
+				// events (the login-flow pattern) must not stop the remaining requests
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
 			ctx.LogEvent(event)
 		})
-		if err != nil {
-			ctx.LogError(err)
-			gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n", g.options.TemplateID, ctx.Input.MetaInput.PrettyPrint(), err)
+		if errors.Is(err, utils.ErrNoInput) {
+			// this template has nothing to send to this target
+			return nil
 		}
-		if g.options.HostErrorsCache != nil {
-			g.options.HostErrorsCache.MarkFailedOrRemove(g.options.ProtocolType.String(), ctx.Input, err)
+		if err != nil {
+			// a cancelled scan is the exception: the loop returns the context
+			// error, as the multiprotocol engine does, so the cancellation is
+			// not lost when this was the template's only request
+			if ctxErr := ctx.Context().Err(); ctxErr != nil {
+				return ctxErr
+			}
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
-		if g.results.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
+		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
 			break
 		}
 	}

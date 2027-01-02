@@ -207,3 +207,107 @@ func TestIsPathWithinDirectoryWithSymlinkedDirectory(t *testing.T) {
 		t.Fatalf("expected non-existent child %q to be inside real dir %q", missingChildFile, realDir)
 	}
 }
+
+func TestIsHardLinkedRegularFile(t *testing.T) {
+	dir := t.TempDir()
+
+	if IsHardLinkedRegularFile("") {
+		t.Fatal("empty path must return false")
+	}
+	if IsHardLinkedRegularFile(filepath.Join(dir, "missing.txt")) {
+		t.Fatal("nonexistent path must return false")
+	}
+	if IsHardLinkedRegularFile(dir) {
+		t.Fatal("directory must return false")
+	}
+
+	normalFile := filepath.Join(dir, "normal.txt")
+	if err := os.WriteFile(normalFile, []byte("normal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsHardLinkedRegularFile(normalFile) {
+		t.Fatalf("normal single-link file %q must return false", normalFile)
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hardLink := filepath.Join(dir, "hardlink.txt")
+	if err := os.Link(outsideFile, hardLink); err != nil {
+		t.Skipf("hard links not supported on this filesystem: %v", err)
+	}
+	if !IsHardLinkedRegularFile(hardLink) {
+		t.Fatalf("direct hard link %q must return true", hardLink)
+	}
+	thirdLink := filepath.Join(dir, "hardlink-3.txt")
+	if err := os.Link(outsideFile, thirdLink); err != nil {
+		t.Fatal(err)
+	}
+	if !IsHardLinkedRegularFile(thirdLink) {
+		t.Fatalf("three-link file %q must return true", thirdLink)
+	}
+
+	symlinkToNormal := filepath.Join(dir, "sym-normal.txt")
+	if err := os.Symlink(normalFile, symlinkToNormal); err != nil {
+		t.Skipf("symlinks not supported in this environment: %v", err)
+	}
+	if IsHardLinkedRegularFile(symlinkToNormal) {
+		t.Fatalf("symlink %q to single-link file must return false", symlinkToNormal)
+	}
+
+	symlinkToHardLink := filepath.Join(dir, "sym-hardlink.txt")
+	if err := os.Symlink(hardLink, symlinkToHardLink); err != nil {
+		t.Fatal(err)
+	}
+	if !IsHardLinkedRegularFile(symlinkToHardLink) {
+		t.Fatalf("symlink %q to hard-linked regular file must return true", symlinkToHardLink)
+	}
+
+	relativeSymlink := filepath.Join(dir, "sym-rel-hardlink.txt")
+	if err := os.Symlink("hardlink.txt", relativeSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if !IsHardLinkedRegularFile(relativeSymlink) {
+		t.Fatalf("relative symlink %q to hard-linked regular file must return true", relativeSymlink)
+	}
+
+	chainedSymlink := filepath.Join(dir, "sym-chain.txt")
+	if err := os.Symlink(symlinkToHardLink, chainedSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if !IsHardLinkedRegularFile(chainedSymlink) {
+		t.Fatalf("chained symlink %q to hard-linked regular file must return true", chainedSymlink)
+	}
+
+	dirLink := filepath.Join(t.TempDir(), "dir-link")
+	if err := os.Symlink(dir, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if !IsHardLinkedRegularFile(filepath.Join(dirLink, "hardlink.txt")) {
+		t.Fatal("hard-linked file accessed through symlinked parent dir must return true")
+	}
+	if IsHardLinkedRegularFile(dirLink) {
+		t.Fatal("symlink to directory must return false")
+	}
+
+	danglingSymlink := filepath.Join(dir, "dangling.txt")
+	if err := os.Symlink(filepath.Join(dir, "does-not-exist.txt"), danglingSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if IsHardLinkedRegularFile(danglingSymlink) {
+		t.Fatalf("dangling symlink %q must return false", danglingSymlink)
+	}
+
+	loopA := filepath.Join(dir, "loop-a")
+	loopB := filepath.Join(dir, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	if IsHardLinkedRegularFile(loopA) {
+		t.Fatalf("symlink loop %q must return false", loopA)
+	}
+}

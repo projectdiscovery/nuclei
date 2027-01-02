@@ -32,8 +32,10 @@ func TestGeneratorPayloadInteractshMarkerRendersBeforeArgs(t *testing.T) {
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID: "javascript-payload-interactsh",
 	})
+	serverURL, httpClient := testutils.NewInteractshServer(t)
 	client, err := interactsh.New(&interactsh.Options{
-		ServerURL:           options.InteractshURL,
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
 		CacheSize:           options.InteractionsCacheSize,
 		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
 		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
@@ -66,4 +68,20 @@ func TestGeneratorPayloadInteractshMarkerRendersBeforeArgs(t *testing.T) {
 	require.Empty(t, argURLs, "already-rendered payload value should not allocate again from args")
 	require.Equal(t, renderedPayload.InteractURLs[0], args["cb"])
 	require.NotContains(t, args["cb"], "{{interactsh-url}}")
+}
+
+// The beautified script shown in results must keep BigInt literals intact.
+func TestBeautifyKeepsBigIntLiterals(t *testing.T) {
+	src := "const a = 0x44154dc9d4e63bdfn; const b = 1n + 2n; const s = 'v1 n'; w.WriteU64BE(0b101n); const m = 0o17 | 0b11;"
+	got := beautifyJavascript(src)
+	for _, literal := range []string{"0x44154dc9d4e63bdfn", "1n", "2n", "0b101n", "0o17", "0b11"} {
+		require.Contains(t, got, literal)
+	}
+	require.Contains(t, got, "'v1 n'", "strings that only look like split literals are unchanged")
+	require.NotContains(t, got, "bdf n")
+
+	// a string holding the split form of a literal used elsewhere must not
+	// be rewritten; the source is shown unbeautified instead
+	tricky := "const a = '1n'; const s = ' 1 n'; const b = 1n;"
+	require.Equal(t, tricky, beautifyJavascript(tricky))
 }

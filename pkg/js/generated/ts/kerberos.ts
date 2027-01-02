@@ -11,8 +11,10 @@ export function ASRepToHashcat(asrep: any): string | null {
 
 /**
  * CheckKrbError checks if the response bytes from the KDC are a KRBError.
+ * It throws the KRBError when they are and otherwise returns the bytes as a
+ * Uint8Array.
  */
-export function CheckKrbError(b: Uint8Array): Uint8Array | null {
+export function CheckKrbError(b: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
@@ -134,7 +136,7 @@ export class Client {
     * log(resp);
     * ```
     */
-    public GetServiceTicket(User: string): TGS | null {
+    public GetServiceTicket(User: string, Pass: string, SPN: string): TGS | null {
         return null;
     }
     
@@ -188,9 +190,9 @@ export class Config {
  */
 export interface AuthorizationDataEntry {
     
-    ADData?: Uint8Array,
-    
     ADType?: number,
+    
+    ADData?: Uint8Array,
 }
 
 
@@ -236,19 +238,15 @@ export interface Config {
  */
 export interface EncTicketPart {
     
+    AuthTime?: Date,
+    
+    StartTime?: Date,
+    
     EndTime?: Date,
     
     RenewTill?: Date,
     
     CRealm?: string,
-    
-    AuthTime?: Date,
-    
-    StartTime?: Date,
-    
-    Flags?: BitString,
-    
-    Key?: EncryptionKey,
     
     CName?: PrincipalName,
     
@@ -257,6 +255,10 @@ export interface EncTicketPart {
     CAddr?: HostAddress,
     
     AuthorizationData?: AuthorizationDataEntry,
+    
+    Flags?: BitString,
+    
+    Key?: EncryptionKey,
 }
 
 
@@ -318,73 +320,7 @@ export interface HostAddress {
  */
 export interface LibDefaults {
     
-    CCacheType?: number,
-    
-    K5LoginAuthoritative?: boolean,
-    
-    Proxiable?: boolean,
-    
-    RDNS?: boolean,
-    
-    K5LoginDirectory?: string,
-    
-    KDCTimeSync?: number,
-    
-    VerifyAPReqNofail?: boolean,
-    
-    DefaultTGSEnctypes?: string[],
-    
-    DefaultTGSEnctypeIDs?: number[],
-    
-    DNSCanonicalizeHostname?: boolean,
-    
-    Forwardable?: boolean,
-    
-    /**
-    * time in nanoseconds
-    */
-    
-    RenewLifetime?: number,
-    
-    /**
-    * time in nanoseconds
-    */
-    
-    TicketLifetime?: number,
-    
-    DefaultClientKeytabName?: string,
-    
-    DefaultTktEnctypeIDs?: number[],
-    
-    DNSLookupRealm?: boolean,
-    
-    ExtraAddresses?: Uint8Array,
-    
-    DefaultRealm?: string,
-    
-    NoAddresses?: boolean,
-    
-    PreferredPreauthTypes?: number[],
-    
-    PermittedEnctypeIDs?: number[],
-    
-    RealmTryDomains?: number,
-    
-    DefaultKeytabName?: string,
-    
-    DefaultTktEnctypes?: string[],
-    
-    DNSLookupKDC?: boolean,
-    
-    IgnoreAcceptorHostname?: boolean,
-    
-    AllowWeakCrypto?: boolean,
-    
     Canonicalize?: boolean,
-    
-    SafeChecksumType?: number,
-    
-    UDPPreferenceLimit?: number,
     
     /**
     * time in nanoseconds
@@ -392,7 +328,73 @@ export interface LibDefaults {
     
     Clockskew?: number,
     
+    NoAddresses?: boolean,
+    
+    PermittedEnctypeIDs?: number[],
+    
+    /**
+    * time in nanoseconds
+    */
+    
+    RenewLifetime?: number,
+    
+    VerifyAPReqNofail?: boolean,
+    
+    DefaultTktEnctypeIDs?: number[],
+    
+    DNSLookupKDC?: boolean,
+    
+    K5LoginDirectory?: string,
+    
     PermittedEnctypes?: string[],
+    
+    ExtraAddresses?: Uint8Array,
+    
+    IgnoreAcceptorHostname?: boolean,
+    
+    SafeChecksumType?: number,
+    
+    UDPPreferenceLimit?: number,
+    
+    DefaultKeytabName?: string,
+    
+    DefaultRealm?: string,
+    
+    DefaultTGSEnctypeIDs?: number[],
+    
+    Forwardable?: boolean,
+    
+    KDCTimeSync?: number,
+    
+    RealmTryDomains?: number,
+    
+    /**
+    * time in nanoseconds
+    */
+    
+    TicketLifetime?: number,
+    
+    PreferredPreauthTypes?: number[],
+    
+    DefaultClientKeytabName?: string,
+    
+    Proxiable?: boolean,
+    
+    RDNS?: boolean,
+    
+    CCacheType?: number,
+    
+    DefaultTGSEnctypes?: string[],
+    
+    DNSLookupRealm?: boolean,
+    
+    AllowWeakCrypto?: boolean,
+    
+    DefaultTktEnctypes?: string[],
+    
+    DNSCanonicalizeHostname?: boolean,
+    
+    K5LoginAuthoritative?: boolean,
     
     KDCDefaultOptions?: BitString,
 }
@@ -404,9 +406,9 @@ export interface LibDefaults {
  */
 export interface PrincipalName {
     
-    NameString?: string[],
-    
     NameType?: number,
+    
+    NameString?: string[],
 }
 
 
@@ -450,9 +452,9 @@ export interface TGS {
  */
 export interface Ticket {
     
-    TktVNO?: number,
-    
     Realm?: string,
+    
+    TktVNO?: number,
     
     SName?: PrincipalName,
     

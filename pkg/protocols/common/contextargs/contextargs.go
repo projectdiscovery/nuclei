@@ -2,16 +2,19 @@ package contextargs
 
 import (
 	"context"
+	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"sync/atomic"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/portutil"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -28,6 +31,9 @@ type Context struct {
 
 	// CookieJar shared within workflow's http templates
 	CookieJar *cookiejar.Jar
+	// activeJar overrides CookieJar when an execution needs a custom http.CookieJar
+	// (e.g. an isolated copy-on-write jar over CookieJar).
+	activeJar http.CookieJar
 
 	// Args is a workflow shared key-value store
 	args              *mapsutil.SyncLockMap[string, interface{}]
@@ -72,6 +78,60 @@ func NewWithInput(ctx context.Context, input string) *Context {
 // Context returns the context of the current contextargs
 func (ctx *Context) Context() context.Context {
 	return ctx.ctx
+}
+
+type resolveOverrideKey string
+
+func normalizeOverrideHost(host string) string {
+	host = strings.TrimSpace(host)
+	if ascii, err := idna.ToASCII(host); err == nil && ascii != "" {
+		host = ascii
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+// WithCustomIP returns ctx with dials to the hostname of input pinned to its
+// CustomIP. Dials made with ctx to other hosts, such as redirect targets or a
+// proxy, are resolved as usual.
+func WithCustomIP(ctx context.Context, input *MetaInput) context.Context {
+	if input == nil || input.CustomIP == "" {
+		return ctx
+	}
+	hostname := input.Hostname()
+	if hostname == "" {
+		return ctx
+	}
+	ctx = fastdialer.WithResolveOverride(ctx, hostname, input.CustomIP)
+	return context.WithValue(ctx, resolveOverrideKey(normalizeOverrideHost(hostname)), input.CustomIP)
+}
+
+// ResolveOverride returns the CustomIP pinned for hostname in ctx, if any.
+func ResolveOverride(ctx context.Context, hostname string) string {
+	if ctx == nil || hostname == "" {
+		return ""
+	}
+	ip, _ := ctx.Value(resolveOverrideKey(normalizeOverrideHost(hostname))).(string)
+	return ip
+}
+
+// ReplaceValues drops every key in drop, then sets every value in values, so a
+// key that is in both keeps its new value.
+func (ctx *Context) ReplaceValues(values map[string]interface{}, drop []string) {
+	ctx.args.Lock()
+	for _, key := range drop {
+		delete(ctx.args.Map, key)
+	}
+	for key, value := range values {
+		ctx.args.Map[key] = value
+	}
+	ctx.args.Unlock()
+
+	for _, key := range drop {
+		ctx.clearTemplateVariable(key)
+	}
+	for key := range values {
+		ctx.clearTemplateVariable(key)
+	}
 }
 
 // Set the specific key-value pair
@@ -144,9 +204,14 @@ func (ctx *Context) UseNetworkPort(port string, excludePorts string) error {
 		// if template does not contain port, do nothing
 		return nil
 	}
-	target, err := urlutil.Parse(ctx.MetaInput.Input)
+	target, err := parseTarget(ctx.MetaInput.Input)
 	if err != nil {
 		return err
+	}
+	if target.Host == "" {
+		// urlutil.Parse drops the host of a single-label name such as
+		// "https://intranet", which would turn the template port into ":port".
+		target.Host = rawInputHost(ctx.MetaInput.Input)
 	}
 	inputPort := target.Port()
 	if inputPort == "" {
@@ -168,13 +233,32 @@ func (ctx *Context) UseNetworkPort(port string, excludePorts string) error {
 	return nil
 }
 
-// Port returns the port of the target
+// rawInputHost returns the host part of an input without relying on
+// urlutil.Parse: scheme, userinfo, path, query and fragment are stripped.
+func rawInputHost(input string) string {
+	if _, rest, ok := strings.Cut(input, "://"); ok {
+		input = rest
+	}
+	if i := strings.IndexAny(input, "/?#"); i >= 0 {
+		input = input[:i]
+	}
+	if i := strings.LastIndex(input, "@"); i >= 0 {
+		input = input[i+1:]
+	}
+	return input
+}
+
+// Port returns the port of the target. A portless http or https input takes the
+// port its scheme implies, matching MetaInput.Port.
 func (ctx *Context) Port() string {
-	target, err := urlutil.Parse(ctx.MetaInput.Input)
+	target, err := parseTarget(ctx.MetaInput.Input)
 	if err != nil {
 		return ""
 	}
-	return target.Port()
+	if port := target.Port(); port != "" {
+		return port
+	}
+	return defaultPortForScheme(target.Scheme)
 }
 
 // Get the value with specific key if exists
@@ -252,8 +336,32 @@ func (ctx *Context) Clone() *Context {
 		args:              ctx.args.Clone(),
 		templateVariables: ctx.templateVariables.Clone(),
 		CookieJar:         ctx.CookieJar,
+		activeJar:         ctx.activeJar,
 	}
 	return newCtx
+}
+
+// SetActiveCookieJar sets a custom http.CookieJar to use for HTTP requests
+// without replacing CookieJar.
+func (ctx *Context) SetActiveCookieJar(jar http.CookieJar) {
+	ctx.activeJar = jar
+}
+
+// ActiveCookieJar returns the custom active jar if set, or CookieJar otherwise.
+func (ctx *Context) ActiveCookieJar() http.CookieJar {
+	if ctx.activeJar != nil {
+		return ctx.activeJar
+	}
+	if ctx.CookieJar != nil {
+		return ctx.CookieJar
+	}
+	return nil
+}
+
+func (ctx *Context) CloneWithContext(parent context.Context) *Context {
+	cloned := ctx.Clone()
+	cloned.ctx = parent
+	return cloned
 }
 
 // resolvePortList converts a list of port strings (numeric or service names) to numeric port strings.
@@ -273,16 +381,42 @@ func resolvePortList(ports []string) []string {
 
 // GetCopyIfHostOutdated returns a new contextargs if the host is outdated
 func GetCopyIfHostOutdated(ctx *Context, url string) *Context {
+	return copyIfOutdated(ctx, url, false)
+}
+
+// GetCopyIfAddressOutdated is GetCopyIfHostOutdated for the host errors cache.
+// It also copies an input without a scheme when url has one, so that Address
+// gives the port url goes to: a scheme-less input resolves to port 80, while an
+// https url without a port goes to 443, where the transport records failures.
+func GetCopyIfAddressOutdated(ctx *Context, url string) *Context {
+	return copyIfOutdated(ctx, url, true)
+}
+
+// copyIfOutdated returns a copy of ctx for url when ctx has no input, or when
+// url changes the host or the scheme. An input without a scheme matches any
+// scheme unless fillScheme is set.
+func copyIfOutdated(ctx *Context, url string, fillScheme bool) *Context {
 	if ctx.MetaInput.Input == "" {
 		newctx := ctx.Clone()
 		newctx.MetaInput.Input = url
 		return newctx
 	}
-	orig, _ := urlutil.Parse(ctx.MetaInput.Input)
+	orig, _ := parseTarget(ctx.MetaInput.Input)
 	newURL, _ := urlutil.Parse(url)
-	if orig != nil && newURL != nil && orig.Host != newURL.Host {
+
+	if orig == nil || newURL == nil {
+		return ctx
+	}
+
+	schemeChanged := newURL.Scheme != "" && !strings.EqualFold(orig.Scheme, newURL.Scheme) &&
+		(orig.Scheme != "" || fillScheme)
+	if orig.Host != newURL.Host || schemeChanged {
 		newCtx := ctx.Clone()
-		newCtx.MetaInput.Input = newURL.Host
+		if newURL.Scheme != "" {
+			newCtx.MetaInput.Input = newURL.Scheme + "://" + newURL.Host
+		} else {
+			newCtx.MetaInput.Input = newURL.Host
+		}
 		return newCtx
 	}
 	return ctx

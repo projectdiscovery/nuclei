@@ -507,3 +507,36 @@ func TestFilterString(t *testing.T) {
 	emptyFilter := &Filter{}
 	require.Equal(t, "filter=<nil>", emptyFilter.String())
 }
+
+// Template metadata tags and authors are lowercased when templates are parsed
+// (stringslice.Normalize), so filter values must be normalized too. CLI flags
+// already arrive normalized from goflags; SDK filters (lib.WithTemplateFilters)
+// and .nuclei-ignore tags do not, and the legacy templates.TagFilter
+// normalized every value via splitCommaTrim.
+func TestFilterNormalizesUserSuppliedValues(t *testing.T) {
+	metadata := &Metadata{
+		ID:      "apache-rce",
+		Authors: []string{"pdteam"},
+		Tags:    []string{"cve", "dos"},
+	}
+
+	require.True(t, (&Filter{Tags: []string{"CVE"}}).Matches(metadata),
+		"uppercase -tags must still match")
+	require.True(t, (&Filter{Tags: []string{"  Cve  "}}).Matches(metadata),
+		"-tags with surrounding whitespace must still match")
+	require.True(t, (&Filter{Authors: []string{"PDTeam"}}).Matches(metadata),
+		"mixed-case -author must still match")
+	require.False(t, (&Filter{ExcludeTags: []string{"DOS"}}).Matches(metadata),
+		"uppercase -etags must still exclude (fail-open regression)")
+	require.True(t, (&Filter{ExcludeTags: []string{"DOS"}, IncludeTags: []string{"Dos"}}).Matches(metadata),
+		"mixed-case -itags must still re-include an excluded tag")
+}
+
+// Compile must not mutate the caller's slices in place: the loader builds the
+// filter over the store config's tag slices, and those are read elsewhere.
+func TestFilterCompileDoesNotMutateInputSlices(t *testing.T) {
+	tags := []string{"CVE"}
+	filter := &Filter{Tags: tags}
+	require.True(t, filter.Matches(&Metadata{Tags: []string{"cve"}}))
+	require.Equal(t, []string{"CVE"}, tags, "the caller's slice must be left as passed")
+}

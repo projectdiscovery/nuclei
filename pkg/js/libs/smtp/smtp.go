@@ -1,14 +1,19 @@
 package smtp
 
 import (
+	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/smtp"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/projectdiscovery/goja"
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 
@@ -45,32 +50,65 @@ type (
 )
 
 // Constructor for SMTP Client
-// Constructor: constructor(public host: string, public port: string)
+// Constructor: constructor(public host: string, public port: string | number)
 func NewSMTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 	// setup nucleijs utils
 	c := &Client{nj: utils.NewNucleiJS(runtime)}
 	c.nj.ObjectSig = "Client(host, port)" // will be included in error messages
 
 	host, _ := c.nj.GetArg(call.Arguments, 0).(string) // host
-	port, _ := c.nj.GetArg(call.Arguments, 1).(string) // port
+	portArg := c.nj.GetArg(call.Arguments, 1)          // port
+
+	host = strings.TrimSpace(host)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
 
 	// validate arguments
 	c.nj.Require(host != "", "host cannot be empty")
-	c.nj.Require(port != "", "port cannot be empty")
-
-	// validate port
-	portInt, err := strconv.Atoi(port)
-	c.nj.Require(err == nil && portInt > 0 && portInt < 65536, "port must be a valid number")
+	port, empty, ok := parseSMTPPort(portArg)
+	c.nj.Require(!empty, "port cannot be empty")
+	c.nj.Require(ok, "port must be a valid number")
 	c.host = host
 	c.port = port
 
 	executionId := c.nj.ExecutionId()
 
 	// check if this is allowed address
-	c.nj.Require(protocolstate.IsHostAllowed(executionId, host+":"+port), protocolstate.ErrHostDenied.Msgf(host+":"+port).Error())
+	addr := net.JoinHostPort(host, port)
+	c.nj.Require(protocolstate.IsHostAllowed(executionId, addr), protocolstate.ErrHostDenied.Msgf(addr).Error())
 
 	// Link Constructor to Client and return
 	return utils.LinkConstructor(call, runtime, c)
+}
+
+func parseSMTPPort(arg any) (port string, empty bool, valid bool) {
+	switch v := arg.(type) {
+	case nil:
+		return "", true, false
+	case string:
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "", true, false
+		}
+		portInt, err := strconv.Atoi(v)
+		if err != nil || portInt <= 0 || portInt >= 65536 {
+			return "", false, false
+		}
+		return strconv.Itoa(portInt), false, true
+	case int64:
+		if v <= 0 || v >= 65536 {
+			return "", false, false
+		}
+		return strconv.FormatInt(v, 10), false, true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v <= 0 || v >= 65536 {
+			return "", false, false
+		}
+		return strconv.FormatInt(int64(v), 10), false, true
+	default:
+		return "", false, false
+	}
 }
 
 // IsSMTP checks if a host is running a SMTP server.
@@ -145,7 +183,10 @@ func (c *Client) IsOpenRelay(msg *SMTPMessage) (bool, error) {
 	defer func() {
 		_ = conn.Close()
 	}()
-	client, err := smtp.NewClient(conn, c.host)
+	// net/smtp reads with no deadline, and an interrupt cannot stop the runtime inside that
+	// read: closing on cancel is what keeps a server that never answers from pinning it.
+	defer context.AfterFunc(c.nj.Context(), func() { _ = conn.Close() })()
+	client, err := smtp.NewClient(&limitedConn{Conn: conn, remaining: maxReadBytes}, c.host)
 	if err != nil {
 		return false, err
 	}
@@ -203,10 +244,89 @@ func (c *Client) SendMail(msg *SMTPMessage) (bool, error) {
 		auth = smtp.PlainAuth("", msg.user, msg.pass, c.host)
 	}
 
-	// send mail
-	addr := net.JoinHostPort(c.host, c.port)
-	if err := smtp.SendMail(addr, auth, msg.from, msg.to, []byte(msg.String())); err != nil {
+	if err := c.sendMail(auth, msg); err != nil {
 		c.nj.Throw("failed to send mail with message(%s) got %v", msg.String(), err)
 	}
 	return true, nil
+}
+
+// sendMail is smtp.SendMail over the execution's dialer. smtp.SendMail dials on its own,
+// past the network policy, so nothing could bound what it reads or close it on cancel.
+func (c *Client) sendMail(auth smtp.Auth, msg *SMTPMessage) error {
+	executionId := c.nj.ExecutionId()
+	dialer := protocolstate.GetDialersWithId(executionId)
+	if dialer == nil {
+		return fmt.Errorf("dialers not initialized for %s", executionId)
+	}
+
+	conn, err := dialer.Fastdialer.Dial(c.nj.Context(), "tcp", net.JoinHostPort(c.host, c.port))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	defer context.AfterFunc(c.nj.Context(), func() { _ = conn.Close() })()
+
+	client, err := smtp.NewClient(&limitedConn{Conn: conn, remaining: maxReadBytes}, c.host)
+	if err != nil {
+		return err
+	}
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: c.host}); err != nil {
+			return err
+		}
+	}
+	if auth != nil {
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return errors.New("smtp: server doesn't support AUTH")
+		}
+		if err := client.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := client.Mail(msg.from); err != nil {
+		return err
+	}
+	for _, to := range msg.to {
+		if err := client.Rcpt(to); err != nil {
+			return err
+		}
+	}
+	wc, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := wc.Write([]byte(msg.String())); err != nil {
+		return err
+	}
+	if err := wc.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
+}
+
+// maxReadBytes bounds what one connection may read. net/smtp reads replies through
+// net/textproto, which buffers a line until "\n" with no limit; a whole dialogue, TLS
+// handshake included, fits in tens of kilobytes.
+const maxReadBytes = 1 << 20
+
+var errReadLimit = fmt.Errorf("smtp: server sent more than %d bytes", maxReadBytes)
+
+// limitedConn fails reads once remaining is spent.
+type limitedConn struct {
+	net.Conn
+	remaining int64
+}
+
+func (c *limitedConn) Read(b []byte) (int, error) {
+	if c.remaining <= 0 {
+		return 0, errReadLimit
+	}
+	if int64(len(b)) > c.remaining {
+		b = b[:c.remaining]
+	}
+	n, err := c.Conn.Read(b)
+	c.remaining -= int64(n)
+	return n, err
 }

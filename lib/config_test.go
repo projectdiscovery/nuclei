@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	pkgtypes "github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -113,4 +114,16 @@ func TestWithReportingConfigBytes_InvalidYAML(t *testing.T) {
 	rc := []byte("this: is: not: valid: yaml: ::::\n")
 	_, err := NewNucleiEngine(WithReportingConfigBytes(rc))
 	require.Error(t, err)
+}
+
+func TestWithExecutionOrder(t *testing.T) {
+	for _, order := range []string{"", pkgtypes.ExecutionOrderTiered, pkgtypes.ExecutionOrderPath} {
+		ne := &NucleiEngine{opts: pkgtypes.DefaultOptions()}
+		require.NoError(t, WithExecutionOrder(order)(ne), order)
+		require.Equal(t, order, ne.opts.ExecutionOrder)
+	}
+
+	ne := &NucleiEngine{opts: pkgtypes.DefaultOptions()}
+	require.Error(t, WithExecutionOrder("tierd")(ne), "a misspelled order is rejected")
+	require.Empty(t, ne.opts.ExecutionOrder)
 }

@@ -8,9 +8,12 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/dedupe"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/burp"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/har"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/katana"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/openapi"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/raw"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/swagger"
@@ -35,10 +38,14 @@ type HttpMultiFormatOptions struct {
 // HttpInputProvider implements an input provider for nuclei that loads
 // inputs from multiple formats like burp, openapi, postman,proxify, etc.
 type HttpInputProvider struct {
-	format    formats.Format
-	inputData []byte
-	inputFile string
+	format formats.Format
+	// requests are parsed and deduplicated once, when the provider is created.
+	// Iterate runs once per template, and re-parsing the input every time
+	// repeated the warnings of the format for each template and regenerated
+	// every request.
+	requests  []*types.RequestResponse
 	count     int64
+	dupeCount int64
 }
 
 // NewHttpInputProvider creates a new input provider for nuclei from a file
@@ -48,9 +55,12 @@ type HttpInputProvider struct {
 // otherwise it will use the input string
 func NewHttpInputProvider(opts *HttpMultiFormatOptions) (*HttpInputProvider, error) {
 	var format formats.Format
-	for _, provider := range providersList {
-		if provider.Name() == opts.InputMode {
+	for _, newProvider := range providersList {
+		// Use a fresh instance per provider so concurrent callers do not
+		// share format options.
+		if provider := newProvider(); provider.Name() == opts.InputMode {
 			format = provider
+			break
 		}
 	}
 	if format == nil {
@@ -60,6 +70,8 @@ func NewHttpInputProvider(opts *HttpMultiFormatOptions) (*HttpInputProvider, err
 	// Do a first pass over the input to identify any errors
 	// and get the count of the input file as well
 	count := int64(0)
+	dupeCount := int64(0)
+	deduplicator := dedupe.NewRequestDeduplicator()
 	var inputFile *os.File
 	var inputReader io.Reader
 	if opts.InputFile != "" {
@@ -86,31 +98,41 @@ func NewHttpInputProvider(opts *HttpMultiFormatOptions) (*HttpInputProvider, err
 		return nil, errors.New("input file is empty")
 	}
 
+	var requests []*types.RequestResponse
 	parseErr := format.Parse(bytes.NewReader(data), func(request *types.RequestResponse) bool {
+		if deduplicator.IsDuplicate(request) {
+			dupeCount++
+			return true
+		}
 		count++
-		return false
+		requests = append(requests, request)
+		return true
 	}, opts.InputFile)
 	if parseErr != nil {
 		return nil, errors.Wrap(parseErr, "could not parse input file")
 	}
-	return &HttpInputProvider{format: format, inputData: data, inputFile: opts.InputFile, count: count}, nil
+	if dupeCount > 0 {
+		gologger.Info().Msgf("Supplied %s input was automatically deduplicated (%d removed).", opts.InputMode, dupeCount)
+	}
+	return &HttpInputProvider{format: format, requests: requests, count: count, dupeCount: dupeCount}, nil
 }
 
-// Count returns the number of items for input provider
+// Count returns the number of unique items for input provider
 func (i *HttpInputProvider) Count() int64 {
 	return i.count
 }
 
-// Iterate over all inputs in order
+// Iterate over all unique inputs in order
 func (i *HttpInputProvider) Iterate(callback func(value *contextargs.MetaInput) bool) {
-	err := i.format.Parse(bytes.NewReader(i.inputData), func(request *types.RequestResponse) bool {
+	for _, request := range i.requests {
+		// every caller gets its own copy, as templates can change the request
+		request = request.Clone()
 		metaInput := contextargs.NewMetaInput()
 		metaInput.ReqResp = request
 		metaInput.Input = request.URL.String()
-		return callback(metaInput)
-	}, i.inputFile)
-	if err != nil {
-		gologger.Warning().Msgf("Could not parse input file while iterating: %s\n", err)
+		if !callback(metaInput) {
+			return
+		}
 	}
 }
 
@@ -140,21 +162,23 @@ func (i *HttpInputProvider) InputType() string {
 func (i *HttpInputProvider) Close() {}
 
 // Supported Providers
-var providersList = []formats.Format{
-	burp.New(),
-	json.New(),
-	yaml.New(),
-	openapi.New(),
-	swagger.New(),
-	raw.New(),
+var providersList = []func() formats.Format{
+	func() formats.Format { return burp.New() },
+	func() formats.Format { return har.New() },
+	func() formats.Format { return json.New() },
+	func() formats.Format { return yaml.New() },
+	func() formats.Format { return openapi.New() },
+	func() formats.Format { return swagger.New() },
+	func() formats.Format { return raw.New() },
+	func() formats.Format { return katana.New() },
 }
 
 // SupportedFormats returns the list of supported formats in comma-separated
 // manner
 func SupportedFormats() string {
 	var formats []string
-	for _, provider := range providersList {
-		formats = append(formats, provider.Name())
+	for _, newProvider := range providersList {
+		formats = append(formats, newProvider().Name())
 	}
 	return strings.Join(formats, ", ")
 }

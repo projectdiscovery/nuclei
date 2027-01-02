@@ -32,7 +32,17 @@ import (
 var (
 	defaultMaxReadSize, _ = units.FromHumanSize("1Gb")
 	chunkSize, _          = units.FromHumanSize("100Mb")
+	// maxLineSize bounds the memory held for a single line in line mode. A
+	// minified bundle or a data blob can be one multi-megabyte line, but an
+	// unbounded line would let a single hostile file take memory proportional to
+	// its size. A longer line is split into maxLineSize chunks that are matched
+	// independently, so a match that straddles a chunk boundary is not found.
+	maxLineSize int64 = 16 * 1024 * 1024
 )
+
+// chunkStartKey holds the byte position of the current chunk in the file, so
+// matcher offsets are measured from the start of the file
+const chunkStartKey = "file-chunk-start"
 
 // Request contains a File matching mechanism for local disk operations.
 type Request struct {
@@ -81,6 +91,7 @@ type Request struct {
 	mimeTypesChecks     []string
 	extensions          map[string]struct{}
 	denyList            map[string]struct{}
+	denyExtensions      map[string]struct{}
 	denyMimeTypesChecks []string
 
 	// description: |
@@ -119,6 +130,7 @@ var RequestPartDefinitions = map[string]string{
 	"matched":           "Matched is the input which was matched upon",
 	"path":              "Path is the path of file on local filesystem",
 	"type":              "Type is the type of request made",
+	"filesize":          "Size of the file content in bytes, after decompression",
 	"raw,body,all,data": "Raw contains the raw file contents",
 }
 
@@ -145,18 +157,21 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if err := compiled.Compile(); err != nil {
 		return errors.Wrap(err, "could not compile operators")
 	}
+	// llm operators only evaluate once they hold the scan's client; without
+	// it every llm path returns a negative result instead of an error.
+	protocols.BindLLMOperators(compiled, options)
 	request.CompiledOperators = compiled
 
 	// By default, use default max size if not defined
 	switch {
+	case strings.EqualFold(request.MaxSize, "no"):
+		request.maxSize = -1
 	case request.MaxSize != "":
 		maxSize, err := units.FromHumanSize(request.MaxSize)
 		if err != nil {
-			return errors.Wrap(err, "could not compile operators")
+			return errors.Wrap(err, "could not parse max-size")
 		}
 		request.maxSize = maxSize
-	case request.MaxSize == "no":
-		request.maxSize = -1
 	default:
 		request.maxSize = defaultMaxReadSize
 	}
@@ -165,6 +180,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 
 	request.extensions = make(map[string]struct{})
 	request.denyList = make(map[string]struct{})
+	request.denyExtensions = make(map[string]struct{})
 
 	for _, extension := range request.Extensions {
 		switch {
@@ -176,7 +192,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 			if !strings.HasPrefix(extension, ".") {
 				extension = "." + extension
 			}
-			request.extensions[extension] = struct{}{}
+			request.extensions[strings.ToLower(extension)] = struct{}{}
 		}
 	}
 	request.mimeTypesChecks = extractMimeTypes(request.Extensions)
@@ -192,20 +208,31 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if !strings.HasPrefix(excludeItem, ".") {
 			excludeItem = "." + excludeItem
 		}
-		request.denyList[excludeItem] = struct{}{}
+		request.denyExtensions[strings.ToLower(excludeItem)] = struct{}{}
 	}
 	for _, excludeItem := range request.DenyList {
 		request.denyList[excludeItem] = struct{}{}
 		// also add a cleaned version as the exclusion path can be dirty (eg. /a/b/c, /a/b/c/, a///b///c/../d)
 		request.denyList[filepath.Clean(excludeItem)] = struct{}{}
+		// extension rules match case-insensitively (see isInExtensionDenyList); they are
+		// kept apart from denyList so file and directory rules stay case-sensitive
+		if strings.HasPrefix(excludeItem, ".") && !strings.ContainsAny(excludeItem, "/\\") {
+			request.denyExtensions[strings.ToLower(excludeItem)] = struct{}{}
+		}
 	}
 	request.denyMimeTypesChecks = extractMimeTypes(request.DenyList)
 	return nil
 }
 
 func matchAnyMimeTypes(data []byte, mimeTypes []string) bool {
+	// filetype.Is expects a file extension, not a mime type, so detect the type
+	// once and compare its mime value against the configured entries
+	kind, err := filetype.Match(data)
+	if err != nil || kind == filetype.Unknown {
+		return false
+	}
 	for _, mimeType := range mimeTypes {
-		if filetype.Is(data, mimeType) {
+		if kind.MIME.Value == mimeType {
 			return true
 		}
 	}
@@ -230,5 +257,14 @@ func (request *Request) Requests() int {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
 }

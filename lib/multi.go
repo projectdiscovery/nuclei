@@ -39,16 +39,17 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 		Catalog:      base.catalog,
 		IssuesClient: base.rc,
 		RateLimiter:  base.rateLimiter,
-		Interactsh:   base.interactshClient,
-		Colorizer:    aurora.New(aurora.WithColors(true)),
-		ResumeCfg:    types.NewResumeCfg(),
-		Parser:       base.parser,
-		Browser:      base.browserInstance,
-		// Thread-safe executes can run concurrently with different Output writers.
-		// The compiled-template cache shallow-copies requests and mutates shared
-		// ExecutorOptions.Output via UpdateOptions/ApplyNewEngineOptions, which
-		// would otherwise route all findings to whichever call last won the race.
-		DoNotCache: true,
+
+		RequestBodyBudget: base.executerOpts.RequestBodyBudget,
+		Interactsh:        base.interactshClient,
+		Colorizer:         aurora.New(aurora.WithColors(true)),
+		ResumeCfg:         types.NewResumeCfg(),
+		Parser:            base.parser,
+		Browser:           base.browserInstance,
+		DoNotCache:        opts.DoNotCacheTemplates,
+		// secrets from WithAuthProvider or LoadSecretsFromFile, built
+		// (and prefetched) once by the base engine
+		AuthProvider: base.executerOpts.AuthProvider,
 	}
 	if base.interactshClient != nil {
 		u.executerOpts.InteractshScope = base.interactshClient.NewRequestScope()
@@ -56,6 +57,7 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	if opts.ShouldUseHostError() && base.hostErrCache != nil {
 		u.executerOpts.HostErrorsCache = base.hostErrCache
 	}
+	u.executerOpts.AttachScanFeatures()
 	if opts.RateLimitMinute > 0 {
 		opts.RateLimit = opts.RateLimitMinute
 		opts.RateLimitDuration = time.Minute
@@ -132,6 +134,7 @@ func closeEphemeralObjects(u *unsafeOptions) {
 	u.executerOpts.Interactsh = nil
 	u.executerOpts.InteractshScope = nil
 	u.executerOpts.HostErrorsCache = nil
+	u.executerOpts.AuthProvider = nil
 	u.executerOpts.Progress = nil
 	u.executerOpts.Catalog = nil
 	u.executerOpts.Parser = nil
@@ -160,6 +163,10 @@ func NewThreadSafeNucleiEngineCtx(ctx context.Context, opts ...NucleiSDKOptions)
 		}
 	}
 	if err := e.init(ctx); err != nil {
+		// init can fail after an option created state this engine owns, such as
+		// a temporary directory: the caller gets no engine to close, so the
+		// engine closes what it built before it reports the failure
+		e.Close()
 		return nil, err
 	}
 	return &ThreadSafeNucleiEngine{eng: e}, nil
@@ -188,7 +195,8 @@ func (e *ThreadSafeNucleiEngine) GlobalResultCallback(callback func(event *outpu
 // GlobalResultCallback). Not all options are thread-safe.
 func (e *ThreadSafeNucleiEngine) ExecuteNucleiWithOptsCtx(ctx context.Context, targets []string, opts ...NucleiSDKOptions) error {
 	baseOpts := e.eng.opts.Copy()
-	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe}
+	// options may log (WithNetworkConfig does), so give them the engine's logger
+	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe, Logger: e.eng.Logger}
 	for _, option := range opts {
 		if err := option(tmpEngine); err != nil {
 			return err

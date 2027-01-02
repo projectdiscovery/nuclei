@@ -3,6 +3,10 @@ package protocols
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"reflect"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -22,6 +26,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/parser"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	llmclient "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/llm"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -30,15 +35,22 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/httpservice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	unitutils "github.com/projectdiscovery/utils/unit"
 )
 
@@ -101,6 +113,8 @@ type ExecutorOptions struct {
 	Progress progress.Progress
 	// RateLimiter is a rate-limiter for limiting sent number of requests.
 	RateLimiter *ratelimit.Limiter
+	// RequestBodyBudget bounds request-body bytes in flight; nil is no limit.
+	RequestBodyBudget *httpbody.Budget
 	// Catalog is a template catalog implementation for nuclei
 	Catalog catalog.Catalog
 	// ProjectFile is the project file for nuclei
@@ -108,12 +122,25 @@ type ExecutorOptions struct {
 	// Browser is a browser engine for running headless templates
 	Browser *engine.Browser
 	// Interactsh is a client for interactsh oob polling server
-	Interactsh *interactsh.Client
+	Interactsh interactsh.IClient
 	// InteractshScope isolates delayed callbacks and cleanup for one execution
 	// when Interactsh is shared by concurrent engines.
 	InteractshScope *interactsh.RequestScope
 	// HostErrorsCache is an optional cache for handling host errors
 	HostErrorsCache hosterrorscache.CacheInterface
+	// HostBackoff paces a host that signals it is being overloaded, so a scan
+	// slows down for it instead of being blocked outright. Nil disables it.
+	HostBackoff hostbackoff.Pacer
+	// HTTPService answers whether an input port speaks HTTP, for service placement.
+	HTTPService *httpservice.Cache
+	// HostLimit adapts in-flight requests per endpoint to what it can take.
+	HostLimit *hostlimit.Limiter
+	// StreamLimit bounds concurrent raw connections (network, JS) per endpoint.
+	// It is separate from HostLimit so idle sockets that wait for a banner
+	// never hold the slots HTTP requests need.
+	StreamLimit *hostlimit.Limiter
+	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
+	CatchAll *catchall.Detector
 	// Stop execution once first match is found (Assigned while parsing templates)
 	// Note: this is different from Options.StopAtFirstMatch (Assigned from CLI option)
 	StopAtFirstMatch bool
@@ -144,8 +171,11 @@ type ExecutorOptions struct {
 	Flow string
 	// IsMultiProtocol is true if template has more than one protocol
 	IsMultiProtocol bool
-	// templateStore is a map which contains template context for each scan  (i.e input * template-id pair)
-	templateCtxStore *mapsutil.SyncLockMap[string, *contextargs.Context]
+	// templateCtxStore holds the template context of every scan. A workflow
+	// step's subtemplates run at the same time and share the options of their
+	// step, so the store is created by whichever of them asks for a template
+	// context first; the pointer publishes it to the others.
+	templateCtxStore atomic.Pointer[mapsutil.SyncLockMap[string, *contextargs.Context]]
 	// JsCompiler is abstracted javascript compiler which adds node modules and provides execution
 	// environment for javascript templates
 	JsCompiler *compiler.Compiler
@@ -167,6 +197,10 @@ type ExecutorOptions struct {
 	ClusterMappings *templateTypes.ClusterMappingsMap
 	// TargetScope narrows the templates run on each target (per-target profiles)
 	TargetScope TargetScope
+
+	// evalCtx is built lazily from Options, TemplatePath and Catalog and
+	// gives the file() DSL helper its template sandbox.
+	evalCtx atomic.Pointer[dsl.EvalContext]
 }
 
 // TargetScope resolves the template selection that applies to a target.
@@ -199,18 +233,150 @@ func (e *ExecutorOptions) RegisterInteractshRequest(urls []string, data *interac
 // todo: centralizing components is not feasible with current clogged architecture
 // a possible approach could be an internal event bus with pub-subs? This would be less invasive than
 // reworking dep injection from scratch
-func (e *ExecutorOptions) RateLimitTake() {
-	// The code below can race and there isn't a great way to fix this without adding an idempotent
-	// function to the rate limiter implementation. For now, stick with whatever rate is already set.
-	/*
-		if e.RateLimiter.GetLimit() != uint(e.Options.RateLimit) {
-			e.RateLimiter.SetLimit(uint(e.Options.RateLimit))
-			e.RateLimiter.SetDuration(e.Options.RateLimitDuration)
+// RateLimitTake waits for the rate limit of a request to host: that host's own
+// limiter when per-host rate limiting is on, since the global limiter is then
+// unlimited, and the global limiter otherwise or when host is unknown.
+func (e *ExecutorOptions) RateLimitTake(host string) error {
+	return e.RateLimitTakeContext(context.Background(), host)
+}
+
+// RateLimitTakeContext waits for admission or returns when ctx is canceled.
+func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string) error {
+	if e.Options != nil && e.Options.PerHostRateLimit && host != "" {
+		limiter, err := hostratelimit.GetPerHostRateLimiter(e.Options, host)
+		if err != nil {
+			return err
 		}
-	*/
-	if e.RateLimiter != nil {
-		e.RateLimiter.Take()
+		if limiter != nil {
+			if err := limiter.Wait(ctx); err != nil {
+				return err
+			}
+			hostratelimit.RecordPerHostRateLimitRequest(e.Options, host)
+			return nil
+		}
 	}
+	if e.RateLimiter != nil {
+		return e.RateLimiter.TakeContext(ctx)
+	}
+	return nil
+}
+
+// PolicyDialer returns the dialer an embedder handed in, or nil when the scan has
+// an address policy of its own. The default dialer carries the deny list built
+// from -exclude and -restrict-local-network-access; a dialer from an embedder does
+// not, so a protocol that cannot check an address itself keeps the default one for
+// such a scan.
+func (e *ExecutorOptions) PolicyDialer() *fastdialer.Dialer {
+	if e.CustomFastdialer == nil {
+		return nil
+	}
+	if e.hasAddressPolicy() {
+		return nil
+	}
+	return e.CustomFastdialer
+}
+
+// CheckedDialer returns the dialer for a protocol that applies the scan's address
+// policy to each address itself with CheckDialAddress: the embedder's dialer, or
+// nil for the default one. A protocol that takes this dialer has to call
+// CheckDialAddress before every dial.
+func (e *ExecutorOptions) CheckedDialer() *fastdialer.Dialer {
+	return e.CustomFastdialer
+}
+
+// hasAddressPolicy reports whether the scan refuses addresses of its own, through
+// -exclude or -restrict-local-network-access.
+func (e *ExecutorOptions) hasAddressPolicy() bool {
+	return e.Options != nil && (e.Options.RestrictLocalNetworkAccess || len(e.Options.ExcludeTargets) > 0)
+}
+
+// CheckDialAddress applies the scan's address policy to an address about to be
+// dialed through the embedder's dialer. That dialer carries no deny list, so the
+// address is checked here: a literal IP against the policy, a host name against
+// the addresses the dialer resolves it to, and the connection is pinned to the
+// address that was checked, which keeps the name for the TLS handshake. The
+// returned context carries the pin. A scan with no policy of its own, or one
+// using the default dialer, gets its context back unchanged.
+func (e *ExecutorOptions) CheckDialAddress(ctx context.Context, address string) (context.Context, error) {
+	if e.CustomFastdialer == nil || !e.hasAddressPolicy() {
+		return ctx, nil
+	}
+	executionID := ""
+	if e.Options != nil {
+		executionID = e.Options.ExecutionId
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	if net.ParseIP(host) != nil {
+		if !protocolstate.IsHostAllowed(executionID, host) {
+			return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
+		}
+		return context.WithValue(ctx, fastdialer.IP, host), nil
+	}
+
+	// The name is checked before it is resolved: a name the scan excludes is
+	// refused whatever the dialer resolves it to, and an address check alone
+	// would let it through on an allowed address.
+	if !protocolstate.IsHostnameAllowed(executionID, host) {
+		return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
+	}
+
+	// A target that pins its own address keeps it, once the policy accepts it. A
+	// pin that is not an address would be resolved again by the dialer, so the
+	// address that reaches the network would be one the policy never saw.
+	if override := contextargs.ResolveOverride(ctx, host); override != "" {
+		if net.ParseIP(override) == nil {
+			return ctx, fmt.Errorf("the address pinned for %s is not an IP address: %q", host, override)
+		}
+		if !protocolstate.IsHostAllowed(executionID, override) {
+			return ctx, fmt.Errorf("%s is refused by the scan's network policy", override)
+		}
+		return context.WithValue(ctx, fastdialer.IP, override), nil
+	}
+
+	data, err := e.CustomFastdialer.GetDNSData(host)
+	if err != nil {
+		return ctx, err
+	}
+	if address, ok := allowedResolvedAddress(executionID, data.A, data.AAAA); ok {
+		return context.WithValue(ctx, fastdialer.IP, address), nil
+	}
+	return ctx, fmt.Errorf("%s resolves only to addresses the scan's network policy refuses", host)
+}
+
+// allowedResolvedAddress returns the first resolved address the scan's network
+// policy allows. Every address is checked: a name that resolves to a refused one
+// and an allowed one reaches only the allowed one, and a name that resolves only
+// to refused addresses reaches nothing.
+func allowedResolvedAddress(executionID string, ipv4, ipv6 []string) (string, bool) {
+	for _, candidate := range append(append([]string{}, ipv4...), ipv6...) {
+		if protocolstate.IsHostAllowed(executionID, candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// HostBackoffWait pauses for the delay address has earned with HostBackoff.
+func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) error {
+	if e.HostBackoff == nil {
+		return nil
+	}
+	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
+}
+
+// HostBackoffObserveDial reports a connection attempt to address to HostBackoff.
+func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
+	if e.HostBackoff == nil {
+		return
+	}
+	// a canceled dial is the scan stopping, not the host asking for less traffic
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	e.HostBackoff.ObserveDial(hostratelimit.NormalizeHostPort(address), err)
 }
 
 // GetThreadsForNPayloadRequests returns the number of threads to use as default for
@@ -225,7 +391,12 @@ func (e *ExecutorOptions) GetThreadsForNPayloadRequests(totalRequests int, curre
 
 // CreateTemplateCtxStore creates template context store (which contains templateCtx for every scan)
 func (e *ExecutorOptions) CreateTemplateCtxStore() {
-	e.templateCtxStore = &mapsutil.SyncLockMap[string, *contextargs.Context]{
+	e.templateCtxStore.Store(newTemplateCtxStore())
+}
+
+// newTemplateCtxStore returns an empty store.
+func newTemplateCtxStore() *mapsutil.SyncLockMap[string, *contextargs.Context] {
+	return &mapsutil.SyncLockMap[string, *contextargs.Context]{
 		Map:      make(map[string]*contextargs.Context),
 		ReadOnly: atomic.Bool{},
 	}
@@ -234,16 +405,16 @@ func (e *ExecutorOptions) CreateTemplateCtxStore() {
 // RemoveTemplateCtx removes template context of given scan from store
 func (e *ExecutorOptions) RemoveTemplateCtx(input *contextargs.MetaInput) {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		e.templateCtxStore.Delete(scanId)
+	if store := e.templateCtxStore.Load(); store != nil {
+		store.Delete(scanId)
 	}
 }
 
 // HasTemplateCtx returns true if template context exists for given input
 func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		return e.templateCtxStore.Has(scanId)
+	if store := e.templateCtxStore.Load(); store != nil {
+		return store.Has(scanId)
 	}
 	return false
 }
@@ -251,17 +422,20 @@ func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 // GetTemplateCtx returns template context for given input
 func (e *ExecutorOptions) GetTemplateCtx(input *contextargs.MetaInput) *contextargs.Context {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore == nil {
-		// if template context store is not initialized create it
-		e.CreateTemplateCtxStore()
+	// if template context store is not initialized create it
+	store := e.templateCtxStore.Load()
+	if store == nil {
+		e.templateCtxStore.CompareAndSwap(nil, newTemplateCtxStore())
+		store = e.templateCtxStore.Load()
 	}
+
 	// get template context from store
-	templateCtx, ok := e.templateCtxStore.Get(scanId)
+	templateCtx, ok := store.Get(scanId)
 	if !ok {
 		// if template context does not exist create new and add it to store and return it
 		templateCtx = contextargs.New(context.Background())
 		templateCtx.MetaInput = input
-		_ = e.templateCtxStore.Set(scanId, templateCtx)
+		_ = store.Set(scanId, templateCtx)
 	}
 	return templateCtx
 }
@@ -269,7 +443,7 @@ func (e *ExecutorOptions) GetTemplateCtx(input *contextargs.MetaInput) *contexta
 // NewVariablesScope creates a variable evaluation scope with terminal data
 // layers applied in order.
 func (e *ExecutorOptions) NewVariablesScope(values ...map[string]interface{}) *variables.Scope {
-	return variables.NewScope().WithOptions(e.GetOptions()).AddData(values...)
+	return variables.NewScope().WithOptions(e.EvalContext()).AddData(values...)
 }
 
 // AddTemplateCtxToVariablesScope adds template context values to a variable
@@ -282,6 +456,16 @@ func (e *ExecutorOptions) AddTemplateCtxToVariablesScope(input *contextargs.Meta
 	templateCtx := e.GetTemplateCtx(input)
 	scope.AddData(templateCtx.GetAll())
 	scope.AddTemplate(templateCtx.GetTemplateVariables())
+}
+
+// AddTemplateVariablesToVariablesScope marks template variable values in the
+// scope again after request data was added, so they are evaluated with it.
+func (e *ExecutorOptions) AddTemplateVariablesToVariablesScope(input *contextargs.MetaInput, scope *variables.Scope) {
+	if input == nil || scope == nil || !e.HasTemplateCtx(input) {
+		return
+	}
+
+	scope.AddTemplate(e.GetTemplateCtx(input).GetTemplateVariables())
 }
 
 // AddTemplateVars adds vars to template context with given template type as prefix
@@ -349,12 +533,18 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		IssuesClient:                 e.IssuesClient,
 		Progress:                     e.Progress,
 		RateLimiter:                  e.RateLimiter,
+		RequestBodyBudget:            e.RequestBodyBudget,
 		Catalog:                      e.Catalog,
 		ProjectFile:                  e.ProjectFile,
 		Browser:                      e.Browser,
 		Interactsh:                   e.Interactsh,
-		InteractshScope:              e.InteractshScope,
 		HostErrorsCache:              e.HostErrorsCache,
+		InteractshScope:              e.InteractshScope,
+		HostBackoff:                  e.HostBackoff,
+		HTTPService:                  e.HTTPService,
+		HostLimit:                    e.HostLimit,
+		StreamLimit:                  e.StreamLimit,
+		CatchAll:                     e.CatchAll,
 		StopAtFirstMatch:             e.StopAtFirstMatch,
 		Variables:                    e.Variables,
 		Constants:                    e.Constants,
@@ -378,10 +568,90 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		GlobalMatchers:               e.GlobalMatchers,
 		Logger:                       e.Logger,
 		TargetScope:                  e.TargetScope,
+		CustomFastdialer:             e.CustomFastdialer,
 	}
 	copy.ClusterMappings = e.ClusterMappings.Copy()
 	copy.CreateTemplateCtxStore()
 	return copy
+}
+
+// CloneOperators returns a copy of operators with only template-authored fields.
+// Compiled matcher/extractor state is rebuilt per execution by Request.Compile.
+func CloneOperators(src operators.Operators) operators.Operators {
+	value := cloneExportedValue(reflect.ValueOf(src))
+	cloned := value.Interface().(operators.Operators)
+	cloned.TemplateID = ""
+	cloned.ExcludeMatchers = nil
+	return cloned
+}
+
+// CloneMatchers returns a copy of matcher definitions without compiled matcher
+// state so callers can safely compile them for a single execution.
+func CloneMatchers(src []*matchers.Matcher) []*matchers.Matcher {
+	if src == nil {
+		return nil
+	}
+	value := cloneExportedValue(reflect.ValueOf(src))
+	return value.Interface().([]*matchers.Matcher)
+}
+
+func cloneExportedValue(value reflect.Value) reflect.Value {
+	if !value.IsValid() {
+		return value
+	}
+
+	switch value.Kind() {
+	case reflect.Interface:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		cloned := cloneExportedValue(value.Elem())
+		result := reflect.New(value.Type()).Elem()
+		result.Set(cloned)
+		return result
+	case reflect.Pointer:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		cloned := reflect.New(value.Type().Elem())
+		cloned.Elem().Set(cloneExportedValue(value.Elem()))
+		return cloned
+	case reflect.Struct:
+		cloned := reflect.New(value.Type()).Elem()
+		for i := 0; i < value.NumField(); i++ {
+			if value.Type().Field(i).IsExported() {
+				cloned.Field(i).Set(cloneExportedValue(value.Field(i)))
+			}
+		}
+		return cloned
+	case reflect.Slice:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		cloned := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		for i := 0; i < value.Len(); i++ {
+			cloned.Index(i).Set(cloneExportedValue(value.Index(i)))
+		}
+		return cloned
+	case reflect.Map:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		cloned := reflect.MakeMapWithSize(value.Type(), value.Len())
+		iterator := value.MapRange()
+		for iterator.Next() {
+			cloned.SetMapIndex(cloneExportedValue(iterator.Key()), cloneExportedValue(iterator.Value()))
+		}
+		return cloned
+	case reflect.Array:
+		cloned := reflect.New(value.Type()).Elem()
+		for i := 0; i < value.Len(); i++ {
+			cloned.Index(i).Set(cloneExportedValue(value.Index(i)))
+		}
+		return cloned
+	default:
+		return value
+	}
 }
 
 // Request is an interface implemented any protocol based request generator.
@@ -450,7 +720,12 @@ func MakeDefaultResultEvent(request Request, wrapped *output.InternalWrappedEven
 		data := request.MakeResultEventItem(wrapped)
 		results = append(results, data)
 	}
-	return results
+	// Every protocol builds its results here, so attaching the llm audit and
+	// rendering the info at this one point covers findings from all of them
+	// rather than only the protocol that remembers to ask. Each is a no-op when
+	// it has nothing to do: no llm operator ran, or the info has no placeholders.
+	results = AttachLLMAudits(results, wrapped.InternalEvent)
+	return renderInfo(results, wrapped.InternalEvent)
 }
 
 // MakeDefaultExtractFunc performs extracting operation for an extractor on model and returns true or false.
@@ -459,7 +734,7 @@ func MakeDefaultExtractFunc(data map[string]interface{}, extractor *extractors.E
 }
 
 // MakeDefaultExtractFuncWithOptions extracts using the current scan's DSL policy.
-func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *extractors.Extractor, options *types.Options) map[string]struct{} {
+func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *extractors.Extractor, ctx *dsl.EvalContext) map[string]struct{} {
 	part := extractor.Part
 	if part == "" {
 		part = "response"
@@ -481,7 +756,7 @@ func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *e
 	case extractors.XPathExtractor:
 		return extractor.ExtractXPath(itemStr)
 	case extractors.DSLExtractor:
-		return extractor.ExtractDSLWithOptions(data, options)
+		return extractor.ExtractDSLWithOptions(data, ctx)
 	}
 	return nil
 }
@@ -492,7 +767,7 @@ func MakeDefaultMatchFunc(data map[string]interface{}, matcher *matchers.Matcher
 }
 
 // MakeDefaultMatchFuncWithOptions matches using the current scan's DSL policy.
-func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *matchers.Matcher, options *types.Options) (bool, []string) {
+func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *matchers.Matcher, ctx *dsl.EvalContext) (bool, []string) {
 	part := matcher.Part
 	if part == "" {
 		part = "response"
@@ -509,17 +784,49 @@ func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *match
 		result := matcher.Result(matcher.MatchSize(len(item)))
 		return result, nil
 	case matchers.WordsMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(item, nil, options))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(item, nil, ctx))
 	case matchers.RegexMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchRegex(item))
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(item))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, options)), nil
+		return matcher.Result(matcher.MatchDSLWithOptions(data, ctx)), nil
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(item)), []string{}
 	}
 	return false, nil
+}
+
+// MakeDefaultMatchFuncWithExecutorOptions matches using the current scan's DSL
+// policy. It is the entry point a protocol uses when it may carry llm
+// operators, which need the declared values that *types.Options alone does not
+// hold.
+func MakeDefaultMatchFuncWithExecutorOptions(data map[string]interface{}, matcher *matchers.Matcher, e *ExecutorOptions) (bool, []string) {
+	if matcher.GetType() == matchers.LLMMatcher {
+		return MatchLLM(data, matcher, defaultOperatorPart(data, matcher.Part), e)
+	}
+	return MakeDefaultMatchFuncWithOptions(data, matcher, e.EvalContext())
+}
+
+// MakeDefaultExtractFuncWithExecutorOptions is the extractor counterpart of
+// MakeDefaultMatchFuncWithExecutorOptions.
+func MakeDefaultExtractFuncWithExecutorOptions(data map[string]interface{}, extractor *extractors.Extractor, e *ExecutorOptions) map[string]struct{} {
+	if extractor.GetType() == extractors.LLMExtractor {
+		return ExtractLLM(data, extractor, defaultOperatorPart(data, extractor.Part), e)
+	}
+	return MakeDefaultExtractFuncWithOptions(data, extractor, e.EvalContext())
+}
+
+// defaultOperatorPart resolves an operator part against a protocol event whose
+// payload is named "response", matching the default builders above. An llm
+// operator is not rejected when the part is missing: with inputs it compares
+// whole responses instead, and without them an empty corpus is the honest
+// thing to ask about.
+func defaultOperatorPart(data map[string]interface{}, part string) string {
+	if part == "" {
+		part = "response"
+	}
+	return types.ToString(data[part])
 }
 
 func (e *ExecutorOptions) EncodeTemplate() string {
@@ -527,6 +834,37 @@ func (e *ExecutorOptions) EncodeTemplate() string {
 		return base64.StdEncoding.EncodeToString(e.RawTemplate)
 	}
 	return ""
+}
+
+// AttachScanFeatures gives the executor fresh per-scan state for service
+// placement and adaptive concurrency, honouring the Disable options.
+func (e *ExecutorOptions) AttachScanFeatures() {
+	if e == nil || e.Options == nil {
+		return
+	}
+	o := e.Options
+	e.HTTPService, e.HostLimit, e.StreamLimit = nil, nil, nil
+	if !o.DisableServicePlacement {
+		e.HTTPService = httpservice.New(o.ExecutionId)
+	}
+	if !o.DisableAdaptiveConcurrency {
+		e.HostLimit = hostlimit.New(hostlimit.Config{})
+		// Raw connections carry no latency signal, so this limit never grows:
+		// a fixed bound per endpoint, halved when dials start failing.
+		e.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 64, Min: 8, Max: 64})
+	}
+}
+
+// ResetScanState clears the per-scan content of the attached features in place.
+// Compiled templates may hold their own copy of these options, so a long-lived
+// engine must reset the shared instances rather than replace them.
+func (e *ExecutorOptions) ResetScanState() {
+	if e == nil {
+		return
+	}
+	e.HTTPService.Reset()
+	e.HostLimit.Reset()
+	e.StreamLimit.Reset()
 }
 
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
@@ -542,12 +880,18 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.IssuesClient = n.IssuesClient
 	e.Progress = n.Progress
 	e.RateLimiter = n.RateLimiter
+	e.RequestBodyBudget = n.RequestBodyBudget
 	e.Catalog = n.Catalog
 	e.ProjectFile = n.ProjectFile
 	e.Browser = n.Browser
 	e.Interactsh = n.Interactsh
 	e.InteractshScope = n.InteractshScope
 	e.HostErrorsCache = n.HostErrorsCache
+	e.HostBackoff = n.HostBackoff
+	e.HTTPService = n.HTTPService
+	e.HostLimit = n.HostLimit
+	e.StreamLimit = n.StreamLimit
+	e.CatchAll = n.CatchAll
 	e.InputHelper = n.InputHelper
 	e.FuzzParamsFrequency = n.FuzzParamsFrequency
 	e.FuzzStatsDB = n.FuzzStatsDB
@@ -566,10 +910,30 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.ClusterMappings = n.ClusterMappings.Copy()
 }
 
-// GetOptions returns scan options, or nil for an unbound executor.
-func (e *ExecutorOptions) GetOptions() *types.Options {
-	if e == nil {
+// EvalContext returns the DSL evaluation context for this executor: the scan
+// options plus the file() sandbox rooted at the template. It returns nil for
+// an executor without options. The context is rebuilt when Options or
+// TemplatePath change, so a cached template applied to a new engine does not
+// keep the previous scan's sandbox.
+func (e *ExecutorOptions) EvalContext() *dsl.EvalContext {
+	if e == nil || e.Options == nil {
 		return nil
 	}
-	return e.Options
+
+	if cached := e.evalCtx.Load(); cached != nil && cached.Options == e.Options && cached.Files != nil && cached.Files.TemplatePath == e.TemplatePath {
+		return cached
+	}
+
+	// Concurrent first calls may each build a context; any of them is valid
+	// and only the per-context file cache differs.
+	built := &dsl.EvalContext{
+		Options: e.Options,
+		Files: &dsl.FileLoadContext{
+			Options:      e.Options,
+			TemplatePath: e.TemplatePath,
+			Catalog:      e.Catalog,
+		},
+	}
+	e.evalCtx.Store(built)
+	return built
 }

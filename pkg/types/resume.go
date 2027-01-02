@@ -33,6 +33,13 @@ type ResumeCfg struct {
 	sync.RWMutex
 	ResumeFrom map[string]*ResumeInfo `json:"resumeFrom"`
 	Current    map[string]*ResumeInfo `json:"-"`
+	// InputsDigest identifies the ordered input list the saved positions are
+	// indexes into. A position means "the nth input", so the same positions
+	// describe another set of targets once the list changes: the digest is what
+	// lets a resumed scan tell that the checkpoint is not about its own list.
+	// A checkpoint written before the field existed carries none, and cannot be
+	// checked.
+	InputsDigest string `json:"inputsDigest,omitempty"`
 }
 
 type ResumeInfo struct {
@@ -123,9 +130,33 @@ func (resumeCfg *ResumeCfg) Clone() *ResumeCfg {
 	}
 
 	return &ResumeCfg{
-		ResumeFrom: resumeFrom,
-		Current:    current,
+		ResumeFrom:   resumeFrom,
+		Current:      current,
+		InputsDigest: resumeCfg.InputsDigest,
 	}
+}
+
+// Snapshot returns a copy of the progress for a resume file, which saves only
+// ResumeFrom.
+//
+// A template keeps the entry that the scan loaded when the scan did nothing
+// that supersedes it: it never started the template, or it started it but has
+// no target in flight and hasn't completed it, as when an interrupt arrives
+// while the scan still skips the targets that the loaded entry marks as done.
+// A Current entry with nothing in flight says only "run from the first target",
+// which is less than the loaded entry knows. Any other Current entry wins.
+func (resumeCfg *ResumeCfg) Snapshot() *ResumeCfg {
+	snapshot := resumeCfg.Clone()
+
+	for id, current := range snapshot.Current {
+		if _, loaded := snapshot.ResumeFrom[id]; loaded && !current.Completed && len(current.InFlight) == 0 {
+			continue
+		}
+
+		snapshot.ResumeFrom[id] = current
+	}
+
+	return snapshot
 }
 
 // Clone the resume structure
@@ -153,6 +184,39 @@ func (resumeCfg *ResumeCfg) Compile() {
 			resumeInfo.Repeat[index] = struct{}{}
 		}
 		resumeInfo.SkipUnder = min
+		// An interrupt can find a started template with no target in flight, such
+		// as between two targets. Then the file doesn't say how far the scan got,
+		// and skipping every target would lose the ones it never reached.
+		if len(resumeInfo.InFlight) == 0 {
+			resumeInfo.SkipUnder = 0
+		}
 		resumeInfo.DoAbove = max
 	}
+}
+
+// SetInputsDigest records the digest of the input list this scan iterates, so
+// the checkpoint it saves says which list its positions describe.
+func (resumeCfg *ResumeCfg) SetInputsDigest(digest string) {
+	resumeCfg.Lock()
+	defer resumeCfg.Unlock()
+	resumeCfg.InputsDigest = digest
+}
+
+// ApplyInputsDigest records the digest of the input list this run iterates and
+// reports whether the saved positions were written for it. A checkpoint that
+// carries no digest cannot be checked and is trusted. When the digests differ
+// the saved positions describe another list, so they are dropped, and the
+// number of templates whose progress was dropped is returned with the mismatch.
+func (resumeCfg *ResumeCfg) ApplyInputsDigest(digest string) (dropped int, mismatch bool) {
+	resumeCfg.Lock()
+	defer resumeCfg.Unlock()
+
+	mismatch = resumeCfg.InputsDigest != "" && resumeCfg.InputsDigest != digest
+	if mismatch {
+		dropped = len(resumeCfg.ResumeFrom)
+		resumeCfg.ResumeFrom = make(map[string]*ResumeInfo)
+	}
+	resumeCfg.InputsDigest = digest
+
+	return dropped, mismatch
 }

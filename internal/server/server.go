@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/server/scope"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/stats"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/dedupe"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/utils/env"
@@ -30,7 +31,7 @@ type DASTServer struct {
 	httpServer   *http.Server
 	options      *Options
 	tasksPool    *pond.WorkerPool
-	deduplicator *requestDeduplicator
+	deduplicator *dedupe.RequestDeduplicator
 	scopeManager *scope.Manager
 	proxy        *proxy.Proxy
 	startTime    time.Time
@@ -86,7 +87,7 @@ func New(options *Options) (*DASTServer, error) {
 	}
 	// Disable bulk mode and single threaded execution
 	// by auto adjusting in case of default values
-	if options.NucleiExecutorOptions.Options.BulkSize == 25 && options.NucleiExecutorOptions.Options.TemplateThreads == 25 {
+	if opts := options.NucleiExecutorOptions.Options; opts.BulkSize == 25 && (opts.TemplateThreads == 25 || opts.TemplateThreadsAuto) {
 		options.NucleiExecutorOptions.Options.BulkSize = 1
 		options.NucleiExecutorOptions.Options.TemplateThreads = 1
 	}
@@ -96,7 +97,7 @@ func New(options *Options) (*DASTServer, error) {
 	server := &DASTServer{
 		options:      options,
 		tasksPool:    pond.New(maxWorkers, bufferSize),
-		deduplicator: newRequestDeduplicator(),
+		deduplicator: dedupe.NewRequestDeduplicator(),
 		startTime:    time.Now(),
 	}
 	server.setupHandlers(false)

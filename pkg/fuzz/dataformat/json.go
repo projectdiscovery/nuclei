@@ -38,7 +38,7 @@ func (j *JSON) Encode(data KV) (string, error) {
 // Decode decodes the data from JSON format
 func (j *JSON) Decode(data string) (KV, error) {
 	var decoded map[string]interface{}
-	err := json.Unmarshal([]byte(data), &decoded)
+	err := json.UnmarshalUseNumber([]byte(data), &decoded)
 	return KVMap(decoded), err
 }
 

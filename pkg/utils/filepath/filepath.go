@@ -40,21 +40,26 @@ func IsPathWithinAnyDirectory(path string, directories ...string) bool {
 	return false
 }
 
-// IsHardLinkedRegularFile reports whether path is a regular file with more than
-// one hard link. Symlinks and non-regular files return false, as does the case
-// where the link count cannot be determined (e.g. on Windows).
+// IsHardLinkedRegularFile reports whether path, after resolving symlinks,
+// refers to a regular file with more than one hard link. Non-regular files,
+// nonexistent or dangling paths, and cases where the link count cannot be
+// determined return false.
 func IsHardLinkedRegularFile(path string) bool {
 	if path == "" {
 		return false
 	}
-	info, err := os.Lstat(path)
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(resolved)
 	if err != nil {
 		return false
 	}
 	if !info.Mode().IsRegular() {
 		return false
 	}
-	n, ok := hardLinkCount(path, info)
+	n, ok := hardLinkCount(resolved, info)
 	return ok && n > 1
 }
 

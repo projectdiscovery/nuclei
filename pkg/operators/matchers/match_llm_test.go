@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"testing"
 
+	llmclient "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/llm"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +30,7 @@ func llmMatcher(prompt string) *Matcher {
 
 func TestMatchLLMFiresOnExpectedVerdictAboveConfidence(t *testing.T) {
 	m := llmMatcher("admin login form?")
-	m.MinConfidence = 0.8
+	m.MinConfidence = minConfidencePtr(0.8)
 	m.SetLLMClient(&stubLLM{answer: `{"verdict":"yes","confidence":0.94,"evidence":"login form posting to /admin"}`})
 
 	ok, snips := m.MatchLLM("<form ...>", nil, nil)
@@ -39,7 +40,7 @@ func TestMatchLLMFiresOnExpectedVerdictAboveConfidence(t *testing.T) {
 
 func TestMatchLLMDoesNotFireBelowConfidence(t *testing.T) {
 	m := llmMatcher("admin login form?")
-	m.MinConfidence = 0.8
+	m.MinConfidence = minConfidencePtr(0.8)
 	m.SetLLMClient(&stubLLM{answer: `{"verdict":"yes","confidence":0.3}`})
 
 	ok, _ := m.MatchLLM("x", nil, nil)
@@ -98,8 +99,9 @@ func TestMatchLLMTruncatesInput(t *testing.T) {
 	require.NotContains(t, stub.lastGot, "efghijklmnop", "input beyond the token cap must be dropped")
 }
 
-// A model that omits confidence unmarshals to 0. With a 0 floor that counted as
-// a match, so an answer carrying no confidence at all produced findings.
+// A model that omits confidence states no number, so it cannot meet any floor,
+// including the default of 0.5: an answer carrying no confidence at all must
+// not produce findings.
 func TestMatchLLMRejectsVerdictWithoutConfidence(t *testing.T) {
 	m := llmMatcher("admin login form?")
 	m.SetLLMClient(&stubLLM{answer: `{"verdict":"yes"}`})
@@ -140,7 +142,7 @@ func TestValidateLLMRejectsNegative(t *testing.T) {
 func TestValidateLLMRejectsConfidenceOutOfRange(t *testing.T) {
 	for _, confidence := range []float64{-0.1, 1.1} {
 		m := llmMatcher("admin login form?")
-		m.MinConfidence = confidence
+		m.MinConfidence = minConfidencePtr(confidence)
 
 		require.ErrorContains(t, m.validateLLM(), "between 0 and 1", confidence)
 	}
@@ -149,7 +151,7 @@ func TestValidateLLMRejectsConfidenceOutOfRange(t *testing.T) {
 func TestValidateLLMAcceptsBounds(t *testing.T) {
 	for _, confidence := range []float64{0, 0.5, 1} {
 		m := llmMatcher("admin login form?")
-		m.MinConfidence = confidence
+		m.MinConfidence = minConfidencePtr(confidence)
 
 		require.NoError(t, m.validateLLM(), confidence)
 	}
@@ -164,7 +166,7 @@ func (s *namedStubLLM) Model() string { return s.model }
 
 func TestMatchLLMWithAuditRecordsVerdict(t *testing.T) {
 	m := llmMatcher("admin login form?")
-	m.MinConfidence = 0.8
+	m.MinConfidence = minConfidencePtr(0.8)
 	m.SetLLMClient(&namedStubLLM{
 		stubLLM: stubLLM{answer: `{"verdict":"yes","confidence":0.94,"evidence":"login form"}`},
 		model:   "qwen2.5:7b",
@@ -175,7 +177,7 @@ func TestMatchLLMWithAuditRecordsVerdict(t *testing.T) {
 	require.NotNil(t, audit)
 	require.Equal(t, "qwen2.5:7b", audit.Model)
 	require.Equal(t, "yes", audit.Verdict)
-	require.InDelta(t, 0.94, audit.Confidence, 0.0001)
+	require.InDelta(t, 0.94, *audit.Confidence, 0.0001)
 	require.Len(t, audit.PromptHash, 16)
 }
 
@@ -183,13 +185,13 @@ func TestMatchLLMWithAuditRecordsVerdict(t *testing.T) {
 // how someone sees the model was asked and said no.
 func TestMatchLLMWithAuditRecordsRejectedVerdict(t *testing.T) {
 	m := llmMatcher("admin login form?")
-	m.MinConfidence = 0.9
+	m.MinConfidence = minConfidencePtr(0.9)
 	m.SetLLMClient(&stubLLM{answer: `{"verdict":"yes","confidence":0.4}`})
 
 	ok, _, audit := m.MatchLLMWithAudit("<form ...>", nil, nil)
 	require.False(t, ok)
 	require.NotNil(t, audit)
-	require.InDelta(t, 0.4, audit.Confidence, 0.0001)
+	require.InDelta(t, 0.4, *audit.Confidence, 0.0001)
 }
 
 func TestMatchLLMWithAuditReportsNothingOnFailure(t *testing.T) {
@@ -276,4 +278,62 @@ func TestMatchLLMWithoutInputsUsesPart(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, stub.lastGot, "the body")
 	require.NotContains(t, stub.lastGot, "Response 1")
+}
+
+type stubJudge struct {
+	stubLLM
+	verdict  llmclient.Verdict
+	err      error
+	question string
+	labels   []string
+	inputs   []string
+}
+
+func (s *stubJudge) Judge(_ context.Context, question string, labels, inputs []string) (llmclient.Verdict, error) {
+	s.question, s.labels, s.inputs = question, labels, inputs
+	return s.verdict, s.err
+}
+
+func TestMatchLLMPrefersJudgeAndKeepsResponseOutOfQuestion(t *testing.T) {
+	m := llmMatcher("login page for {{Hostname}}?")
+	judge := &stubJudge{verdict: llmclient.Verdict{Label: "yes", Confidence: 0.97, Model: "jev-1.14.0"}}
+	m.SetLLMClient(judge)
+
+	ok, snips, audit := m.MatchLLMWithAudit("<form>", nil, map[string]interface{}{"Hostname": "example.com"})
+	require.True(t, ok)
+	require.Empty(t, snips, "a classifier quotes no evidence")
+	require.Zero(t, judge.calls, "Complete must not be used when the client can judge")
+	require.Equal(t, "login page for example.com?", judge.question)
+	require.Nil(t, judge.labels, "no options means a yes or no question")
+	require.Equal(t, []string{"<form>"}, judge.inputs)
+	require.Equal(t, "jev-1.14.0", audit.Model)
+	require.InDelta(t, 0.97, *audit.Confidence, 1e-9)
+}
+
+func TestMatchLLMJudgeAppliesExpectOptionsAndConfidence(t *testing.T) {
+	m := llmMatcher("same access?")
+	m.Options = []string{"same", "different"}
+	m.Expect = "different"
+	m.MinConfidence = minConfidencePtr(0.9)
+	judge := &stubJudge{verdict: llmclient.Verdict{Label: "different", Confidence: 0.8}}
+	m.SetLLMClient(judge)
+
+	ok, _, audit := m.MatchLLMWithAudit("", []string{"a", "b"}, nil)
+	require.False(t, ok, "below min-confidence")
+	require.NotNil(t, audit)
+	require.Equal(t, []string{"same", "different"}, judge.labels)
+	require.Equal(t, []string{"a", "b"}, judge.inputs)
+
+	judge.verdict.Confidence = 0.95
+	ok, _, _ = m.MatchLLMWithAudit("", []string{"a", "b"}, nil)
+	require.True(t, ok)
+}
+
+func TestMatchLLMJudgeFailsClosed(t *testing.T) {
+	m := llmMatcher("q")
+	m.SetLLMClient(&stubJudge{err: errors.New("boom")})
+
+	ok, _, audit := m.MatchLLMWithAudit("body", nil, nil)
+	require.False(t, ok)
+	require.Nil(t, audit)
 }

@@ -1,9 +1,12 @@
 package ssl
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +26,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
@@ -34,6 +40,7 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/openssl"
 	"github.com/projectdiscovery/utils/errkit"
+	iputil "github.com/projectdiscovery/utils/ip"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
@@ -96,15 +103,18 @@ type Request struct {
 	TLSCipherTypes []string `yaml:"tls_cipher_types,omitempty" json:"tls_cipher_types,omitempty" jsonschema:"title=TLS Cipher Types,description=TLS Cipher Types to enumerate,enum=weak,enum=secure,enum=insecure,enum=all"`
 
 	// cache any variables that may be needed for operation.
-	dialer  *fastdialer.Dialer
-	tlsx    *tlsx.Service
-	options *protocols.ExecutorOptions
+	dialer *fastdialer.Dialer
+	tlsx   *tlsx.Service
+	// tlsxFallback is tried when tlsx fails behind a proxy, where auto mode is
+	// replaced by a ctls to ztls chain because openssl cannot use the proxy.
+	tlsxFallback *tlsx.Service
+	options      *protocols.ExecutorOptions
 }
 
 // TmplClusterKey generates a unique key for the request
 // to be used in the clustering process.
 func (request *Request) TmplClusterKey() uint64 {
-	inp := fmt.Sprintf("%s-%s-%t-%t-%s", request.Address, request.ScanMode, request.TLSCiphersEnum, request.TLSVersionsEnum, strings.Join(request.TLSCipherTypes, ","))
+	inp := fmt.Sprintf("%s-%s-%t-%t-%s-%t", request.Address, request.ScanMode, request.TLSCiphersEnum, request.TLSVersionsEnum, strings.Join(request.TLSCipherTypes, ","), request.operatorsReadRevoked())
 	return xxhash.Sum64String(inp)
 }
 
@@ -118,12 +128,16 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.CustomFastdialer,
+		CustomDialer:    options.PolicyDialer(),
+		TunnelHTTPProxy: true,
 	})
 	if err != nil {
 		return errkit.Wrap(err, "could not get network client")
 	}
 	request.dialer = client
+	// the scan-mode check below ignores case, and tlsx and the checks after it
+	// know only the lower case names
+	request.ScanMode = strings.ToLower(strings.TrimSpace(request.ScanMode))
 	switch {
 	//validate scanmode
 	case request.ScanMode == "":
@@ -134,6 +148,11 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 
 	case request.ScanMode == "openssl" && !openssl.IsAvailable():
 		// if openssl is not installed instead of failing "auto" scanmode is used
+		request.ScanMode = "auto"
+
+	case request.ScanMode == "openssl" && (options.Options.AliveHttpProxy != "" || options.Options.AliveSocksProxy != ""):
+		// openssl mode runs s_client, which would connect to the target
+		// directly and bypass -proxy
 		request.ScanMode = "auto"
 	}
 	if request.TLSCiphersEnum {
@@ -149,7 +168,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		ScanMode:          request.ScanMode,
 		Expired:           true,
 		SelfSigned:        true,
-		Revoked:           true,
+		Revoked:           request.readsRevoked(),
 		MisMatched:        true,
 		MinVersion:        request.MinVersion,
 		MaxVersion:        request.MaxVersion,
@@ -166,9 +185,23 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		TLsCipherLevel:    request.TLSCipherTypes,
 	}
 
+	proxied := options.Options.AliveHttpProxy != "" || options.Options.AliveSocksProxy != ""
+	if proxied && request.ScanMode == "auto" {
+		// auto mode would also try openssl, whose s_client dials the target
+		// directly and bypasses -proxy, so use the Go TLS backends only
+		fallbackOptions := *tlsxOptions
+		fallbackOptions.ScanMode = "ztls"
+		tlsxOptions.ScanMode = "ctls"
+		fallbackService, err := tlsx.New(&fallbackOptions)
+		if err != nil {
+			return errkit.Wrap(err, "could not create tlsx service")
+		}
+		request.tlsxFallback = fallbackService
+	}
+
 	tlsxService, err := tlsx.New(tlsxOptions)
 	if err != nil {
-		return errkit.New("could not create tlsx service")
+		return errkit.Wrap(err, "could not create tlsx service")
 	}
 	request.tlsx = tlsxService
 
@@ -179,9 +212,87 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if err := compiled.Compile(); err != nil {
 			return errkit.Newf("could not compile operators got %v", err)
 		}
+		// llm operators only evaluate once they hold the scan's client; without
+		// it every llm path returns a negative result instead of an error.
+		protocols.BindLLMOperators(compiled, options)
 		request.CompiledOperators = compiled
 	}
 	return nil
+}
+
+// readsRevoked reports whether the template may read the revoked field. Filling
+// it downloads and parses the CRL of every certificate, and some CA CRLs are
+// hundreds of MB, so it is only filled when something can read it: an operator
+// of this request (see operatorsReadRevoked), a revoked or response placeholder
+// in the template info (filled from the event for each finding), or a later
+// request of a multi-protocol or flow template.
+func (request *Request) readsRevoked() bool {
+	if request.options != nil && (request.options.IsMultiProtocol || request.options.Flow != "" ||
+		slices.ContainsFunc(request.options.TemplateInfo.PlaceholderFields(), func(field model.TextField) bool {
+			return field.HasPlaceholders() && (mentionsRevoked([]string{*field.Value}) || matchers.MentionsResponse([]string{*field.Value}))
+		})) {
+		return true
+	}
+	return request.operatorsReadRevoked()
+}
+
+// operatorsReadRevoked reports whether a matcher or extractor of the request can
+// see the revoked field: it names it, or it reads the whole JSON response, which
+// carries the field. Only dsl operators on other fields and json queries of
+// other fields leave it out. A non-dsl matcher without a part is compiled to
+// read "body", which ssl events do not have, so it cannot see the field.
+func (request *Request) operatorsReadRevoked() bool {
+	for _, matcher := range request.Matchers {
+		if mentionsRevoked(append([]string{matcher.Part, matcher.Prompt}, slices.Concat(matcher.DSL, matcher.Words, matcher.Regex, matcher.Binary, matcher.XPath)...)) ||
+			len(matcher.Inputs) > 0 || matcher.NeedsResponse() {
+			return true
+		}
+	}
+	for _, extractor := range request.Extractors {
+		if mentionsRevoked(append([]string{extractor.Part}, slices.Concat(extractor.DSL, extractor.Regex, extractor.KVal, extractor.JSON, extractor.XPath)...)) {
+			return true
+		}
+		switch extractor.GetType() {
+		case extractors.JSONExtractor:
+			if readsWholeResponse(extractor.Part) && !allFieldQueries(extractor.JSON) {
+				return true
+			}
+		case extractors.DSLExtractor, extractors.KValExtractor:
+			if extractor.NeedsResponse() {
+				return true
+			}
+		default:
+			if extractor.NeedsResponse() || readsWholeResponse(extractor.Part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mentionsRevoked(values []string) bool {
+	return slices.ContainsFunc(values, func(value string) bool {
+		return strings.Contains(strings.ToLower(value), "revoked")
+	})
+}
+
+// readsWholeResponse reports whether an operator part is the JSON response.
+func readsWholeResponse(part string) bool {
+	return part == "" || matchers.IsResponseVar(part)
+}
+
+// fieldQuery matches a json query that is only a path of named fields and
+// indexes, such as .issuer_org[0]; anything else, such as `.a // .`, may return
+// the whole object.
+var fieldQuery = regexp.MustCompile(`^\s*(\.[A-Za-z_][A-Za-z0-9_]*(\[\d*\])*)+\s*$`)
+
+func allFieldQueries(queries []string) bool {
+	for _, query := range queries {
+		if !fieldQuery.MatchString(query) {
+			return false
+		}
+	}
+	return true
 }
 
 // Options returns executer options for http request
@@ -197,6 +308,79 @@ func (request *Request) Requests() int {
 // GetID returns the ID for the request if any.
 func (request *Request) GetID() string {
 	return request.ID
+}
+
+// allowedAddress returns the first address of host that the network policy allows.
+func (request *Request) allowedAddress(host string) (string, error) {
+	dnsData, err := request.dialer.GetDNSData(host)
+	if err != nil {
+		return "", err
+	}
+	addresses := append(append([]string{}, dnsData.A...), dnsData.AAAA...)
+	for _, address := range addresses {
+		if protocolstate.IsHostAllowed(request.options.Options.ExecutionId, address) {
+			return address, nil
+		}
+	}
+	return "", protocolstate.ErrHostDenied.Msgf(host)
+}
+
+// connect grabs the tls response, retrying with the fallback backend when one
+// is configured, and stops waiting as soon as ctx is done.
+//
+// tlsx takes no context, so a handshake already in flight cannot be aborted from
+// here: it ends at the deadline tlsx sets on the connection. Running it on its own
+// goroutine means a cancelled scan returns at once instead of waiting that
+// deadline out, which with cipher enumeration is one deadline per cipher. An
+// attempt the cancel abandons is registered with the dialer it uses, so closing
+// the engine waits for it instead of closing the dialer under it.
+func (request *Request) connect(ctx context.Context, host, ip, port string) (*clients.Response, error) {
+	type attempt struct {
+		response *clients.Response
+		err      error
+	}
+
+	// Buffered, so an attempt that is abandoned on cancel still exits when it
+	// finishes rather than blocking on the send.
+	done := make(chan attempt, 1)
+	go func() {
+		response, err := request.connectWithFallback(ctx, host, ip, port)
+		done <- attempt{response: response, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		return result.response, result.err
+	case <-ctx.Done():
+		// Only the attempt this cancel abandons outlives the request, so only
+		// it holds up closing the dialer. A connect the request waits for ends
+		// with it.
+		finish, tracked := protocolstate.TrackDialerAttempt(request.options.Options.ExecutionId)
+		if tracked {
+			go func() {
+				<-done
+				finish()
+			}()
+		}
+		return nil, ctx.Err()
+	}
+}
+
+// connectWithFallback runs the handshake on the configured backend and retries it
+// on the fallback backend when one is configured.
+func (request *Request) connectWithFallback(ctx context.Context, host, ip, port string) (*clients.Response, error) {
+	response, err := request.tlsx.Connect(host, ip, port)
+	if err == nil || request.tlsxFallback == nil {
+		return response, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	fallbackResponse, fallbackErr := request.tlsxFallback.Connect(host, ip, port)
+	if fallbackErr != nil {
+		return nil, fmt.Errorf("%w; fallback: %w", err, fallbackErr)
+	}
+	return fallbackResponse, nil
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -218,6 +402,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	}
+	if request.options.Flow != "" {
+		scope.AddData(dynamicValues)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values
@@ -225,13 +413,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
+	if request.options.Flow != "" {
+		payloadValues = generators.MergeMaps(payloadValues, dynamicValues, variablesMap)
+	}
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	if vardump.EnableVarDump {
 		gologger.Debug().Msgf("SSL Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
 	}
 
-	result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: payloadValues})
+	result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: request.Address, Values: payloadValues})
 	if dataErr != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), dataErr)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -240,6 +431,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	addressToDial := result.Text
+
+	if err := protocolstate.ValidateDialAddress(addressToDial); err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return err
+	}
+
+	if request.isUnresponsiveAddress(input, addressToDial) {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
 
 	host, port, err := net.SplitHostPort(addressToDial)
 	if err != nil {
@@ -252,17 +453,76 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	} else {
 		hostIp = host
 	}
+	if !iputil.IsIP(hostIp) {
+		// The openssl scan mode runs the openssl binary, which resolves a host
+		// name again by itself, so it gets an address the policy allows.
+		address, err := request.allowedAddress(hostIp)
+		if err != nil {
+			requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+			requestOptions.Progress.IncrementFailedRequestsBy(1)
+			return errkit.Wrap(err, "could not resolve host")
+		}
+		hostIp = address
+	} else if !protocolstate.IsHostAllowed(request.options.Options.ExecutionId, hostIp) {
+		// A custom dialer can allow an address that the execution policy denies.
+		err := protocolstate.ErrHostDenied.Msgf(hostIp)
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return err
+	}
+
+	if err := request.options.HostBackoffWait(input.Context(), addressToDial); err != nil {
+		return err
+	}
+	if err := request.options.RateLimitTakeContext(input.Context(), addressToDial); err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "ssl scan canceled")
+		}
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return errkit.Wrap(err, "could not take rate limit")
+	}
+
+	ticket, admitErr := request.options.StreamLimit.Acquire(input.Context(), addressToDial)
+	if admitErr != nil {
+		return errkit.Wrap(admitErr, "could not admit request")
+	}
+	var dialErr error
+	// dialed reports that the connect below actually ran: a request skipped
+	// before it says nothing about the endpoint.
+	var dialed bool
+	defer func() {
+		ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr), Refused: hostlimit.IsRefused(dialErr), Answered: dialed && dialErr == nil})
+	}()
+	if request.isUnresponsiveAddress(input, addressToDial) {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+	if ctxErr := input.Context().Err(); ctxErr != nil {
+		// A cancel ends the scan. It is not a failure of this host, and every
+		// request after it would report the same one.
+		return errors.Wrap(ctxErr, "ssl scan canceled")
+	}
 
 	timeStart := time.Now()
-	response, err := request.tlsx.Connect(host, hostIp, port)
+	dialed = true
+	response, err := request.connect(input.Context(), host, hostIp, port)
+	dialErr = err
 	duration := time.Since(timeStart)
 	if err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			// The connect stopped because the scan was cancelled, not because the
+			// host failed, so it is not observed against the host.
+			return errors.Wrap(ctxErr, "ssl scan canceled")
+		}
+		request.options.HostBackoffObserveDial(addressToDial, err)
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not connect to server")
 	}
+	request.options.HostBackoffObserveDial(addressToDial, nil)
 
 	requestOptions.Output.Request(requestOptions.TemplateID, hostPort, request.Type().String(), err)
+	requestOptions.Progress.IncrementRequests()
 	gologger.Verbose().Msgf("[%s] Sent SSL request to %s", request.options.TemplateID, hostPort)
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
@@ -375,6 +635,7 @@ var RequestPartDefinitions = map[string]string{
 	"issuer_cn":        "Issuer CN is the common name of the certificate issuer",
 	"issuer_dn":        "Issuer DN is the distinguished name of the certificate issuer",
 	"issuer_org":       "Issuer organization is the organization of the certificate issuer",
+	"key_exchange":     "Key exchange is the TLS key exchange group negotiated in the handshake",
 	"not_after":        "Timestamp after which the remote cert expires",
 	"not_before":       "Timestamp before which the certificate is not valid",
 	"probe_status":     "Probe status indicates if the probe was successful",
@@ -392,12 +653,12 @@ var RequestPartDefinitions = map[string]string{
 // true and a list of matched snippets if the matcher type is supports it
 // otherwise false and an empty string slice
 func (request *Request) Match(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
-	return protocols.MakeDefaultMatchFuncWithOptions(data, matcher, request.options.GetOptions())
+	return protocols.MakeDefaultMatchFuncWithExecutorOptions(data, matcher, request.options)
 }
 
 // Extract performs extracting operation for an extractor on model and returns true or false.
 func (request *Request) Extract(data map[string]interface{}, matcher *extractors.Extractor) map[string]struct{} {
-	return protocols.MakeDefaultExtractFuncWithOptions(data, matcher, request.options.GetOptions())
+	return protocols.MakeDefaultExtractFuncWithExecutorOptions(data, matcher, request.options)
 }
 
 // MakeResultEvent creates a result event from internal wrapped event
@@ -450,5 +711,27 @@ func (request *Request) MakeResultEventItem(wrapped *output.InternalWrappedEvent
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// isUnresponsiveAddress reports whether the host errors cache marks address,
+// the one the request dials, unresponsive.
+func (request *Request) isUnresponsiveAddress(input *contextargs.Context, address string) bool {
+	if request.options.HostErrorsCache == nil {
+		return false
+	}
+
+	target := input.Clone()
+	target.MetaInput.Input = address
+
+	return request.options.HostErrorsCache.Check(request.options.ProtocolType.String(), target)
 }

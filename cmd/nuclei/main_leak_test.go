@@ -16,7 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/rs/xid"
 	"github.com/stretchr/testify/require"
-	"github.com/tarunKoyalwar/goleak"
+	"github.com/projectdiscovery/goleak"
 )
 
 const cliLeakTestChildEnv = "NUCLEI_CLI_LEAKTEST_CHILD"

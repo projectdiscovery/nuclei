@@ -22,9 +22,9 @@ ifeq ($(shell go env GOOS),windows)
 endif
 
 .PHONY: all build build-stats clean devtools-all devtools-bindgen devtools-scrapefuncs fuzz fuzz-ci fuzz-tools
-.PHONY: devtools-tsgen docs docgen dsl-docs functional go-build lint lint-strict fuzzplayground syntax-docs
+.PHONY: devtools-tsgen docs docgen dsl-docs functional go-build lint lint-strict fuzzplayground syntax-docs genschema
 .PHONY: integration integration-debug regression jsupdate-all jsupdate-bindgen jsupdate-tsgen memogen scan-charts test test-with-lint
-.PHONY: tidy ts verify download vet template-validate build-fuzz discover-fuzz-packages
+.PHONY: tidy ts verify download vet template-validate build-fuzz discover-fuzz-packages fuzz-ignorelists
 
 all: build
 
@@ -83,6 +83,12 @@ syntax-docs: docgen
 syntax-docs:
 	./bin/docgen SYNTAX-REFERENCE.md nuclei-jsonschema.json
 
+# Regenerate nuclei-jsonschema.json only (skips markdown docs output).
+genschema:
+	rm -f ./bin/docgen
+	$(GOBUILD) -o ./bin/docgen cmd/docgen/docgen.go
+	./bin/docgen /dev/null nuclei-jsonschema.json
+
 # RACE controls the data-race detector (on by default for local runs). CI builds
 # the race variant on a single OS and passes RACE= elsewhere, since data races are
 # OS-independent and the detector costs ~2-3x build+run time on every runner.
@@ -94,7 +100,7 @@ test:
 # Keep this under the GitHub Actions step timeout (50m) so a hung nuclei process
 # is reported by go test instead of the runner killing the job with no test name.
 integration:
-	$(GOTEST) -tags=integration -timeout 40m ./internal/tests/integration
+	$(GOTEST) -tags=integration -timeout 40m -v ./internal/tests/integration
 
 integration-debug:
 	$(GOTEST) -tags=integration ./internal/tests/integration -v $(GO_TEST_ARGS) -args $(INTEGRATION_ARGS)
@@ -112,7 +118,7 @@ functional: build
 		exit 1; \
 	fi; \
 	RELEASE_BINARY="$$release_binary" DEV_BINARY="$(PWD)/bin/nuclei" \
-		$(GOTEST) -tags=functional -timeout 1h ./internal/tests/functional
+		$(GOTEST) -tags=functional -timeout 1h -v ./internal/tests/functional
 
 tidy:
 	$(GOMOD) tidy
@@ -150,7 +156,7 @@ jsupdate-tsgen: GOBUILD_OUTPUT = ./bin/tsgen
 jsupdate-tsgen: GOBUILD_PACKAGES = pkg/js/devtools/tsgen/cmd/tsgen/main.go
 jsupdate-tsgen: go-build
 jsupdate-tsgen:
-	./$(GOBUILD_OUTPUT) -dir pkg/js/libs -out pkg/js/generated/ts
+	./$(GOBUILD_OUTPUT) -dir pkg/js/libs -out pkg/js/generated/ts -bindings pkg/js/generated/go
 
 jsupdate-all: jsupdate-bindgen jsupdate-tsgen
 
@@ -193,6 +199,8 @@ discover-fuzz-packages:
 		printf '%s\n' "$$matrix"; \
 	fi
 
+# go-fuzz-build loads go-fuzz-dep from the main module, so it runs with a copy
+# of go.mod that also requires go-fuzz, at the version of go.tool.mod.
 build-fuzz: fuzz-tools
 	@if [ -z "$(GOFUZZ_PACKAGE)" ]; then echo "GOFUZZ_PACKAGE is required"; exit 1; fi
 	@PACKAGE_DIR="$$( $(GOCMD) list -f '{{.Dir}}' $(GOFUZZ_PACKAGE) 2>/dev/null )" || { \
@@ -213,7 +221,12 @@ build-fuzz: fuzz-tools
 	fi; \
 	mkdir -p "$$WORKDIR/corpus"; \
 	cp -f "$$CORPUS_DIR"/* "$$WORKDIR/corpus/"; \
-	GO111MODULE=on $(GOCMD) tool -modfile=go.tool.mod go-fuzz-build -o "$$BIN_PATH" $(GOFUZZ_PACKAGE)
+	GOFUZZ_VERSION="$$( $(GOCMD) list -modfile=go.tool.mod -m -f '{{.Version}}' github.com/dvyukov/go-fuzz )" || exit 1; \
+	MOD_DIR="$$(mktemp -d)" || exit 1; \
+	trap 'rm -rf "$$MOD_DIR"' EXIT; \
+	$(GOCMD) mod edit -require="github.com/dvyukov/go-fuzz@$$GOFUZZ_VERSION" -print go.mod > "$$MOD_DIR/fuzz.mod" || exit 1; \
+	cat go.sum go.tool.sum > "$$MOD_DIR/fuzz.sum"; \
+	GO111MODULE=on GOFLAGS="$$GOFLAGS -mod=readonly \"-modfile=$$MOD_DIR/fuzz.mod\"" $(GOCMD) tool -modfile=go.tool.mod go-fuzz-build -o "$$BIN_PATH" $(GOFUZZ_PACKAGE)
 
 fuzz: build-fuzz
 	@PACKAGE_DIR="$$( $(GOCMD) list -f '{{.Dir}}' $(GOFUZZ_PACKAGE) 2>/dev/null )" || { \
@@ -281,6 +294,11 @@ memogen: GOBUILD_PACKAGES = cmd/memogen/memogen.go
 memogen: go-build
 memogen:
 	./$(GOBUILD_OUTPUT) -src pkg/js/libs -tpl cmd/memogen/function.tpl
+
+# Regenerate default fuzz ignore lists from seed_*.txt (existing lists).
+# Pass WAPPALYZER=1 to also merge names from wappalyzergo fingerprints.
+fuzz-ignorelists:
+	$(GOCMD) run ./pkg/fuzz/component/cmd/genignorelists $(if $(WAPPALYZER),-wappalyzer,) -out ./pkg/fuzz/component/ignorelists.gen.go
 
 dsl-docs: GOBUILD_OUTPUT = ./bin/scrapefuncs
 dsl-docs: GOBUILD_PACKAGES = pkg/js/devtools/scrapefuncs/main.go

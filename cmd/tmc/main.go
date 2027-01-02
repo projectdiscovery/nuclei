@@ -153,7 +153,10 @@ func process(opts options) error {
 	templateCatalog := disk.NewCatalog(filepath.Dir(opts.input))
 	paths, err := templateCatalog.GetTemplatePath(opts.input)
 	if err != nil {
-		return err
+		if len(paths) == 0 {
+			return err
+		}
+		gologger.Warning().Msgf("could not read every template: %s\n", err)
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -404,11 +407,17 @@ func parseTemplate(catalog catalog.Catalog, templatePath string) (*templates.Tem
 	executorOpts := &protocols.ExecutorOptions{
 		Catalog: catalog,
 		Options: defaultOpts,
+		Parser:  templates.NewParser(),
 	}
 	reader, err := executorOpts.Catalog.OpenFile(templatePath)
 	if err != nil {
 		return nil, err
 	}
+	// The reader is closed here rather than left to the process: on Windows an
+	// open handle keeps the file from being removed, which the tests do.
+	defer func() {
+		_ = reader.Close()
+	}()
 	template, err := templates.ParseTemplateFromReader(reader, nil, executorOpts)
 	if err != nil {
 		return nil, err

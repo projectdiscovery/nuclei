@@ -2,20 +2,12 @@ package dataformat
 
 import (
 	"fmt"
-	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 
-	"github.com/projectdiscovery/gologger"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	urlutil "github.com/projectdiscovery/utils/url"
-)
-
-const (
-	normalizedRegex = `_(\d+)$`
-)
-
-var (
-	reNormalized = regexp.MustCompile(normalizedRegex)
 )
 
 // == Handling Duplicate Query Parameters / Form Data ==
@@ -45,94 +37,69 @@ func (f *Form) IsType(data string) bool {
 }
 
 // Encode encodes the data into Form format
+//
+// Keys recorded as duplicate-parameter aliases by Decode (foo_1, foo_2, ...) are
+// folded back into repeated `foo` parameters. Any other key is encoded as is, so
+// a real parameter that merely looks like an alias (address_1 next to address)
+// keeps its own name.
 func (f *Form) Encode(data KV) (string, error) {
-	params := urlutil.NewOrderedParams()
+	var entries []string
+	// An empty value keeps the "=" only when the form it was decoded from wrote
+	// one: "b=" stays "b=", and a bare "flag" stays "flag". Writing both as a
+	// bare key, or both with an "=", changes a parameter the fuzz rule never
+	// touched.
+	add := func(name, kvKey string, value any) {
+		encodedKey := urlutil.ParamEncode(name)
+		encodedValue := urlutil.ParamEncode(fmt.Sprint(value))
+		if encodedValue == "" && data.isBareKey(kvKey) {
+			entries = append(entries, encodedKey)
+			return
+		}
+		entries = append(entries, encodedKey+"="+encodedValue)
+	}
+	// group the aliases by the base key they stand in for
+	groups := map[string][]duplicateAlias{}
+	data.Iterate(func(key string, _ any) bool {
+		if alias, ok := data.duplicateAliases[key]; ok {
+			alias.key = key
+			groups[alias.base] = append(groups[alias.base], alias)
+		}
+		return true
+	})
+	for _, aliases := range groups {
+		sort.Slice(aliases, func(i, j int) bool { return aliases[i].index < aliases[j].index })
+	}
+
+	emitted := map[string]struct{}{}
+	// emitGroup writes the duplicate values of base in their original order:
+	// every alias by index, followed by the base value itself
+	emitGroup := func(base string) {
+		if _, done := emitted[base]; done {
+			return
+		}
+		emitted[base] = struct{}{}
+		for _, alias := range groups[base] {
+			add(base, alias.key, data.Get(alias.key))
+		}
+		if _, ok := data.Lookup(base); ok {
+			add(base, base, data.Get(base))
+		}
+	}
 
 	data.Iterate(func(key string, value any) bool {
-		params.Add(key, fmt.Sprint(value))
+		if alias, ok := data.duplicateAliases[key]; ok {
+			emitGroup(alias.base)
+			return true
+		}
+		if _, ok := groups[key]; ok {
+			emitGroup(key)
+			return true
+		}
+		add(key, key, value)
 		return true
 	})
 
-	normalized := map[string]map[string]string{}
-	// Normalize the data
-	for _, origKey := range data.OrderedMap.GetKeys() {
-		// here origKey is base key without _1, _2 etc.
-		if origKey != "" && !reNormalized.MatchString(origKey) {
-			params.Iterate(func(key string, value []string) bool {
-				if baseKey, ok := normalizedKeyBase(key); ok && baseKey == origKey {
-					m := map[string]string{}
-					if normalized[origKey] != nil {
-						m = normalized[origKey]
-					}
-					if len(value) == 1 {
-						m[key] = value[0]
-					} else {
-						m[key] = ""
-					}
-					normalized[origKey] = m
-					params.Del(key)
-				}
-				return true
-			})
-		}
-	}
-
-	if len(normalized) > 0 {
-		for k, v := range normalized {
-			maxIndex := -1
-			for key := range v {
-				matches := reNormalized.FindStringSubmatch(key)
-				if len(matches) == 2 {
-					dataIdx, err := strconv.Atoi(matches[1])
-					if err != nil {
-						gologger.Verbose().Msgf("error converting normalized index(%v) to integer: %v", matches[1], err)
-						continue
-					}
-					if dataIdx > maxIndex {
-						maxIndex = dataIdx
-					}
-				}
-			}
-			if maxIndex >= 0 { // Ensure the slice is only created if maxIndex is valid
-				data := make([]string, maxIndex+1) // Ensure the slice is large enough
-				for key, value := range v {
-					matches := reNormalized.FindStringSubmatch(key)
-					if len(matches) == 2 {
-						dataIdx, err := strconv.Atoi(matches[1]) // Error already checked above
-						if err != nil {
-							gologger.Verbose().Msgf("error converting data index to integer: %v", err)
-							continue
-						}
-						// Validate dataIdx to avoid index out of range errors
-						if dataIdx > 0 && dataIdx <= len(data) {
-							data[dataIdx-1] = value // Use dataIdx-1 since slice is 0-indexed
-						} else {
-							gologger.Verbose().Msgf("data index out of range: %d", dataIdx)
-						}
-					}
-				}
-				if len(params.Get(k)) > 0 {
-					data[maxIndex] = fmt.Sprint(params.Get(k)) // Use maxIndex which is the last index
-				}
-				// remove existing
-				params.Del(k)
-				if len(data) > 0 {
-					params.Add(k, data...)
-				}
-			}
-		}
-	}
-
-	encoded := params.Encode()
-	return encoded, nil
-}
-
-func normalizedKeyBase(key string) (string, bool) {
-	match := reNormalized.FindStringIndex(key)
-	if match == nil {
-		return "", false
-	}
-	return key[:match[0]], true
+	return strings.Join(entries, "&"), nil
 }
 
 // Decode decodes the data from Form format
@@ -140,22 +107,67 @@ func (f *Form) Decode(data string) (KV, error) {
 	ordered_params := urlutil.NewOrderedParams()
 	ordered_params.Merge(data)
 
+	// names already used by the request, an alias must never reuse one of them
+	taken := map[string]struct{}{}
+	ordered_params.Iterate(func(key string, _ []string) bool {
+		taken[key] = struct{}{}
+		return true
+	})
+
+	// Which occurrences were written without an "=", in the order they were
+	// written. OrderedParams keeps a key as it was written, so a bare "%66lag"
+	// is recorded under "%66lag", and the values of a repeated parameter keep
+	// their order, so the first of them is the one the first alias stands in
+	// for.
+	bare := map[string][]bool{}
+	for _, segment := range strings.Split(data, "&") {
+		key := segment
+		if eq := strings.Index(segment, "="); eq >= 0 {
+			key = segment[:eq]
+		}
+		bare[key] = append(bare[key], key == segment)
+	}
+	isBare := func(key string, occurrence int) bool {
+		return occurrence < len(bare[key]) && bare[key][occurrence]
+	}
+
 	values := mapsutil.NewOrderedMap[string, any]()
+	kv := KVOrderedMap(&values)
 	ordered_params.Iterate(func(key string, value []string) bool {
 		if len(value) == 1 {
 			values.Set(key, value[0])
+			if isBare(key, 0) {
+				kv.setBareKey(key)
+			}
 		} else {
 			// in case of multiple query params in form data
 			// last value is considered and previous values are exposed with _1, _2, _3 etc.
 			// note that last value will not be included in _1, _2, _3 etc.
+			suffix := 0
 			for i := 0; i < len(value)-1; i++ {
-				values.Set(key+"_"+strconv.Itoa(i+1), value[i])
+				var aliasKey string
+				for {
+					suffix++
+					aliasKey = key + "_" + strconv.Itoa(suffix)
+					if _, used := taken[aliasKey]; !used {
+						break
+					}
+				}
+				taken[aliasKey] = struct{}{}
+				values.Set(aliasKey, value[i])
+				kv.setDuplicateAlias(aliasKey, key, i)
+				if isBare(key, i) {
+					kv.setBareKey(aliasKey)
+				}
 			}
 			values.Set(key, value[len(value)-1])
+			if isBare(key, len(value)-1) {
+				kv.setBareKey(key)
+			}
 		}
 		return true
 	})
-	return KVOrderedMap(&values), nil
+	return kv, nil
 }
 
 // Name returns the name of the encoder

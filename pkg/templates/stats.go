@@ -21,6 +21,10 @@ var templateStatEntries = []templateStatEntry{
 		description: "Found %d templates with runtime error (use -validate flag for further examination)",
 	},
 	{
+		name:        InteractshUnavailableStats,
+		description: "Found %d template[s] that could not run without an interactsh client (check -iserver and network access to the OAST server)",
+	},
+	{
 		name:        SkippedUnverifiedCodeTemplateStats,
 		description: "Found %d unsigned or tampered code template (carefully examine before using it & use -sign flag to sign them)",
 	},
@@ -67,6 +71,10 @@ var templateStatEntries = []templateStatEntry{
 	{
 		name:        SkippedRequestSignatureTemplateStats,
 		description: "Skipping %d templates, HTTP Request signatures can only be used in Signed & Verified templates.",
+	},
+	{
+		name:        SkippedWorkflowStepStats,
+		description: "Skipping %d workflow step[s] that loaded no templates, so their subtemplates will not run (use -v for details)",
 	},
 }
 

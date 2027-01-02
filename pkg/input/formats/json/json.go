@@ -54,7 +54,7 @@ func (j *JSONFormat) SetOptions(options formats.InputFormatOptions) {
 // Parse parses the input and calls the provided callback
 // function for each RawRequest it discovers.
 func (j *JSONFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallback, filePath string) error {
-	decoder := json.NewDecoder(input)
+	decoder := json.NewDecoder(formats.SkipByteOrderMark(input))
 	for {
 		var request proxifyRequest
 		err := decoder.Decode(&request)

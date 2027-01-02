@@ -14,9 +14,15 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/portutil"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
 )
+
+// maxReadSize caps a single network read for read-size and per-input read so
+// a template cannot trigger an out-of-range slice panic or an unbounded
+// allocation. It is large enough for templates that read more than 8 MiB.
+const maxReadSize = 64 * 1024 * 1024
 
 // Request contains a Network protocol request to be made from a template
 type Request struct {
@@ -169,17 +175,30 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
-	var shouldUseTLS bool
 	var err error
+
+	// read-size is template input and only -1 (read all) means anything below
+	// zero. Any other negative size would panic the read allocation at scan
+	// time, so the template is refused here instead.
+	if request.ReadSize < -1 {
+		return errors.Errorf("invalid read-size %d: use -1 to read all, or a positive size", request.ReadSize)
+	}
+	// read-all replaces the size with -1 before the read, so a size that is
+	// never used is not refused for being large.
+	if !request.ReadAll && request.ReadSize > maxReadSize {
+		return errors.Errorf("invalid read-size %d: maximum is %d bytes", request.ReadSize, maxReadSize)
+	}
+	for _, input := range request.Inputs {
+		if input != nil && input.Read > maxReadSize {
+			return errors.Errorf("invalid read %d for input: maximum is %d bytes", input.Read, maxReadSize)
+		}
+	}
 
 	request.options = options
 	for _, address := range request.Address {
 		// check if the connection should be encrypted
-		if strings.HasPrefix(address, "tls://") {
-			shouldUseTLS = true
-			address = strings.TrimPrefix(address, "tls://")
-		}
-		request.addresses = append(request.addresses, addressKV{address: address, tls: shouldUseTLS})
+		trimmed, shouldUseTLS := strings.CutPrefix(address, "tls://")
+		request.addresses = append(request.addresses, addressKV{address: trimmed, tls: shouldUseTLS})
 	}
 	// Pre-compile context-free input DSL functions before executing the request.
 	// Network helpers stay deferred so cached templates cannot retain scan results.
@@ -191,6 +210,15 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	}
 	// Also merge in constants
 	generators.MergeMapsInto(preCompileVars, request.options.Constants)
+	// Drop values that still hold template markers: they are only resolved
+	// per request, so baking a render that uses them would freeze the
+	// unresolved text into the input. Rendering an input that references a
+	// dropped key fails and the input is left for request-time evaluation.
+	for key, value := range preCompileVars {
+		if text, ok := value.(string); ok && strings.Contains(text, "{{") {
+			delete(preCompileVars, key)
+		}
+	}
 
 	for _, input := range request.Inputs {
 		if input.Type.String() != "" {
@@ -254,12 +282,14 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 			return errors.Wrap(err, "could not parse payloads")
 		}
 		// if we have payloads, adjust threads if none specified
-		request.Threads = options.GetThreadsForNPayloadRequests(request.Requests(), request.Threads)
+		// syncutil.New rejects a pool size below 1, so a -pc below 1 sends one
+		// payload at a time, as http and javascript requests do.
+		request.Threads = max(options.GetThreadsForNPayloadRequests(request.Requests(), request.Threads), 1)
 	}
 
 	// Create a client for the class
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.CustomFastdialer,
+		CustomDialer: options.CheckedDialer(),
 	})
 	if err != nil {
 		return errors.Wrap(err, "could not get network client")
@@ -273,6 +303,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if err := compiled.Compile(); err != nil {
 			return errors.Wrap(err, "could not compile operators")
 		}
+		// llm operators only evaluate once they hold the scan's client; without
+		// it every llm path returns a negative result instead of an error.
+		protocols.BindLLMOperators(compiled, options)
 		request.CompiledOperators = compiled
 	}
 	return nil
@@ -282,12 +315,10 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 func (request *Request) Requests() int {
 	requests := len(request.Address)
 	if len(request.ports) > 0 {
-		requests *= len(request.ports)
+		requests = utils.SaturatingMulInt(requests, len(request.ports))
 	}
-	if request.generator != nil {
-		requests *= request.generator.NewIterator().Total()
-	}
-	return requests
+
+	return utils.SaturatingMulInt(requests, request.requestsPerAddress())
 }
 
 func (request *Request) SetDialer(dialer *fastdialer.Dialer) {
@@ -296,5 +327,24 @@ func (request *Request) SetDialer(dialer *fastdialer.Dialer) {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// requestsPerAddress returns the requests sent to each address: one per payload
+// combination, or one.
+func (request *Request) requestsPerAddress() int {
+	if request.generator == nil {
+		return 1
+	}
+
+	return request.generator.NewIterator().Total()
 }

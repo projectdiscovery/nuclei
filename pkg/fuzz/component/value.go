@@ -1,13 +1,18 @@
 package component
 
 import (
+	stdjson "encoding/json"
+	"maps"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/leslie-qiwa/flat"
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
 // Value is a value component containing a single
@@ -20,6 +25,8 @@ type Value struct {
 	parsed     dataformat.KV
 	dataFormat string
 	encoder    dataformat.DataFormat
+	// decoded holds the parsed XML values before any were set
+	decoded map[string]interface{}
 }
 
 // NewValue returns a new value component
@@ -44,6 +51,7 @@ func (v *Value) Clone() *Value {
 		parsed:     v.parsed.Clone(),
 		dataFormat: v.dataFormat,
 		encoder:    v.encoder,
+		decoded:    v.decoded,
 	}
 }
 
@@ -60,6 +68,7 @@ func (v *Value) Parsed() dataformat.KV {
 // SetParsed sets the parsed value map
 func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 	v.dataFormat = dataFormat
+	v.decoded = nil
 	if data.OrderedMap != nil {
 		v.parsed = data
 		return
@@ -71,18 +80,83 @@ func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 	} else {
 		v.parsed = dataformat.KVMap(parsed)
 	}
+	if dataFormat == dataformat.XMLDataFormat {
+		v.decoded = maps.Clone(v.parsed.Map)
+	}
+}
+
+// storedValue returns value in the form it is kept for key. The XML encoder
+// escapes plain string values and writes RawXML as is. Markup payloads, and
+// markup appended to the decoded value such as an analyzer probe, are kept as
+// RawXML with the decoded part escaped. Setting the decoded value back restores
+// the escaped form.
+func (v *Value) storedValue(key, value string) interface{} {
+	if v.dataFormat != dataformat.XMLDataFormat {
+		return value
+	}
+	decoded := v.decoded[key]
+	if list, ok := decoded.([]interface{}); ok && len(list) > 0 {
+		decoded = list[len(list)-1]
+	}
+	if decoded == value {
+		return value
+	}
+	if original, ok := decoded.(string); ok && strings.HasPrefix(value, original) {
+		if suffix := value[len(original):]; dataformat.IsXMLMarkup(suffix) {
+			return dataformat.RawXML(v.Escape(key, original) + suffix)
+		}
+	}
+	if dataformat.IsXMLMarkup(value) {
+		return dataformat.RawXML(value)
+	}
+	return value
+}
+
+// Escape returns value, decoded from key, in the form the encoder writes it,
+// so it can be joined with a payload that is written as is.
+func (v *Value) Escape(key, value string) string {
+	if v.dataFormat != dataformat.XMLDataFormat {
+		return value
+	}
+	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
+	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+}
+
+// EscapePayload escapes a payload joined with decoded values unless the payload
+// is markup, which is kept as is.
+func (v *Value) EscapePayload(key, value string) string {
+	if v.dataFormat != dataformat.XMLDataFormat || dataformat.IsXMLMarkup(value) {
+		return value
+	}
+	return v.Escape(key, value)
 }
 
 // SetParsedValue sets the parsed value for a key
 // in the parsed map
 func (v *Value) SetParsedValue(key, value string) bool {
+	return v.setParsedValue(key, value, v.storedValue(key, value))
+}
+
+// SetRawParsedValue sets value for key the way SetParsedValue does, except
+// that an XML value is always kept as raw XML. It is used for values already
+// in the form the encoder writes, such as a payload joined with escaped parts
+// of the decoded value.
+func (v *Value) SetRawParsedValue(key, value string) bool {
+	var stored interface{} = value
+	if v.dataFormat == dataformat.XMLDataFormat {
+		stored = dataformat.RawXML(value)
+	}
+	return v.setParsedValue(key, value, stored)
+}
+
+func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 	if key == "" {
 		return false
 	}
 
 	origValue := v.parsed.Get(key)
 	if origValue == nil {
-		v.parsed.Set(key, value)
+		v.parsed.Set(key, stored)
 		return true
 	}
 
@@ -95,13 +169,20 @@ func (v *Value) SetParsedValue(key, value string) bool {
 	// otherwise replace it
 	switch v := origValue.(type) {
 	case []interface{}:
-		// update last value
+		// update last value on a copy, the slice is shared with every
+		// clone of this value and with the request it was parsed from
+		v = slices.Clone(v)
 		if len(v) > 0 {
-			v[len(v)-1] = value
+			v[len(v)-1] = stored
 		}
 		origValue = v
-	case string:
-		origValue = value
+	case string, dataformat.RawXML:
+		origValue = stored
+	case json.Number:
+		if !isValidJSONNumber(value) {
+			return false
+		}
+		origValue = json.Number(value)
 	case int, int32, int64, float32, float64:
 		parsed, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
@@ -172,7 +253,7 @@ func (v *Value) Encode() (string, error) {
 	return toEncodeStr, nil
 }
 
-// In go, []int, []string are not implictily converted to []interface{}
+// In go, []int, []string are not implicitly converted to []interface{}
 // when using type assertion and they need to be handled separately.
 func IsTypedSlice(v interface{}) ([]interface{}, bool) {
 	if reflect.ValueOf(v).Kind() == reflect.Slice {
@@ -185,4 +266,15 @@ func IsTypedSlice(v interface{}) ([]interface{}, bool) {
 		return interfaceSlice, true
 	}
 	return nil, false
+}
+
+// isValidJSONNumber reports whether s matches the RFC 8259 JSON number grammar.
+func isValidJSONNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	first, last := s[0], s[len(s)-1]
+	startsLikeNumber := first == '-' || ('0' <= first && first <= '9')
+	endsWithDigit := '0' <= last && last <= '9'
+	return startsLikeNumber && endsWithDigit && stdjson.Valid([]byte(s))
 }

@@ -494,3 +494,46 @@ http:
 		}
 	})
 }
+
+// A JSON template's variables evaluate in declared order, each able to
+// reference the ones before it. A map decode lost that order
+// nondeterministically, baking unresolved markers into stored values, so parse
+// many times: the resolved values must be identical every time.
+func TestParseJSONTemplateVariablesKeepDeclaredOrder(t *testing.T) {
+	const tmpl = `{
+  "id": "JSON-VAR-ORDER",
+  "info": {
+    "name": "json variable order",
+    "author": "anonymous",
+    "severity": "info"
+  },
+  "variables": {
+    "zz": "base",
+    "aa": "{{zz}}-suffix",
+    "bb": "{{zz}}/{{aa}}"
+  },
+  "http": [{
+    "method": "GET",
+    "path": ["{{BaseURL}}"],
+    "matchers": [{"type": "word", "words": ["HTTP"]}]
+  }]
+}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tmpl.json")
+	require.NoError(t, os.WriteFile(path, []byte(tmpl), 0o600))
+
+	for i := 0; i < 50; i++ {
+		parsedAny, err := NewParser().ParseTemplate(path, disk.NewCatalog(""))
+		require.NoError(t, err)
+		parsed, ok := parsedAny.(*Template)
+		require.True(t, ok, "expected *Template, got %T", parsedAny)
+
+		var order []string
+		parsed.Variables.ForEach(func(key string, _ interface{}) { order = append(order, key) })
+		require.Equal(t, []string{"zz", "aa", "bb"}, order)
+
+		values := parsed.Variables.GetAll()
+		require.Equal(t, "base-suffix", values["aa"])
+		require.Equal(t, "base/base-suffix", values["bb"])
+	}
+}

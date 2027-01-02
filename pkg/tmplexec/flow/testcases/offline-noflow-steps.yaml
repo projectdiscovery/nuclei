@@ -1,0 +1,24 @@
+id: offline-noflow-steps
+info:
+  name: Offline steps without flow
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: word
+        words:
+          - "first-marker"
+
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: word
+        words:
+          - "second-marker"

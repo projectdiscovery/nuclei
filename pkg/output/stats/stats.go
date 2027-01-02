@@ -5,10 +5,12 @@
 package stats
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +33,13 @@ type Tracker struct {
 	wafRegexes  atomic.Uint64
 	wafSkips    atomic.Uint64
 	wafDuration atomic.Uint64
+
+	// counterMu serializes get-or-create of the counters above. Each map is
+	// concurrency safe on its own, but the read-then-write pair across a map
+	// is not: when two goroutines race on the first hit for the same key they
+	// each install their own counter, the later Set discards the earlier one,
+	// and every increment already made on the discarded counter is lost.
+	counterMu sync.Mutex
 
 	// internal stuff
 	wafDetector *waf.WafDetector
@@ -99,13 +108,29 @@ func (t *Tracker) GetWAFMetrics() WAFMetrics {
 }
 
 func (t *Tracker) incrementCounter(m *mapsutil.SyncLockMap[string, *atomic.Int32], key string) {
-	if counter, ok := m.Get(key); ok {
-		counter.Add(1)
-	} else {
-		newCounter := new(atomic.Int32)
-		newCounter.Store(1)
-		_ = m.Set(key, newCounter)
+	counter, ok := m.Get(key)
+	if !ok {
+		counter = t.getOrCreateCounter(m, key)
 	}
+	counter.Add(1)
+}
+
+// getOrCreateCounter returns the counter stored for key, creating and storing
+// it when it is still absent. Only creation is serialized, so concurrent first
+// hits for the same key all end up incrementing one counter; the Add itself
+// stays outside the lock.
+func (t *Tracker) getOrCreateCounter(m *mapsutil.SyncLockMap[string, *atomic.Int32], key string) *atomic.Int32 {
+	t.counterMu.Lock()
+	defer t.counterMu.Unlock()
+
+	// Re-check under the lock: another goroutine may have created the counter
+	// between the caller's first Get and this point.
+	if counter, ok := m.Get(key); ok {
+		return counter
+	}
+	counter := new(atomic.Int32)
+	_ = m.Set(key, counter)
+	return counter
 }
 
 type StatsOutput struct {
@@ -170,11 +195,11 @@ func (t *Tracker) DisplayTopStats(noColor bool) {
 
 	if len(stats.WAFStats) > 0 {
 		fmt.Printf("\n%s\n", aurora.Bold(aurora.Yellow("WAF Detections:")))
-		for name, count := range stats.WAFStats {
+		for _, item := range getTopN(stats.WAFStats, len(stats.WAFStats)) {
 			if noColor {
-				fmt.Printf("  %s: %d\n", name, count)
+				fmt.Printf("  %s: %d\n", item.Key, item.Value)
 			} else {
-				fmt.Printf("  %s: %d\n", aurora.Yellow(name), count)
+				fmt.Printf("  %s: %d\n", aurora.Yellow(item.Key), item.Value)
 			}
 		}
 	}
@@ -186,15 +211,19 @@ type kv struct {
 	Value int
 }
 
-// getTopN returns top N items from a map, sorted by value
+// getTopN returns top N items from a map, sorted by value and then by key.
+//
+// The key breaks ties so a scan prints the same summary every run: two counters
+// with the same count would otherwise come out in map order, and the top status
+// codes of one scan would differ between runs that saw the same traffic.
 func getTopN(m map[string]int, n int) []kv {
-	var items []kv
+	items := make([]kv, 0, len(m))
 	for k, v := range m {
 		items = append(items, kv{k, v})
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Value > items[j].Value
+	slices.SortFunc(items, func(a, b kv) int {
+		return cmp.Or(cmp.Compare(b.Value, a.Value), strings.Compare(a.Key, b.Key))
 	})
 
 	if len(items) > n {

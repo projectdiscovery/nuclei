@@ -10,6 +10,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
+// defaultMinConfidence is the floor an llm matcher uses when the template sets no
+// min-confidence of its own.
+const defaultMinConfidence = 0.5
+
 // LLMClient is re-exported for tests and callers that inject a client directly.
 type LLMClient = llmclient.Client
 
@@ -21,22 +25,36 @@ func (matcher *Matcher) SetLLMClient(client LLMClient) {
 	matcher.llmClient = client
 }
 
+// SetLLMAuditKey stores the key this matcher's audit is recorded under. It is
+// the display name its result carries, fixed when the matcher is bound.
+func (matcher *Matcher) SetLLMAuditKey(key string) {
+	matcher.llmAuditKey = key
+}
+
+// LLMAuditKey returns the key set at bind time, or the raw name when the
+// matcher was never bound.
+func (matcher *Matcher) LLMAuditKey() string {
+	if matcher.llmAuditKey != "" {
+		return matcher.llmAuditKey
+	}
+	return matcher.Name
+}
+
 // defaultVerdicts is the verdict set when a matcher declares none.
 var defaultVerdicts = []string{"yes", "no"}
-
-// defaultMinConfidence applies when a matcher sets none. It is deliberately
-// non-zero: a model that omits the confidence field unmarshals to 0, and a 0
-// floor would let that count as a match.
-const defaultMinConfidence = 0.5
 
 // llmVerdict is the structured answer the model is asked to return. Keeping the
 // model to a fixed enum plus a confidence is what turns a fuzzy question into a
 // matcher, and keeps attacker-controlled response bodies from steering it into
 // free-form output.
+//
+// Confidence is a pointer so that a model which does not state one stays
+// distinguishable from a model that states 0: a missing number cannot meet a
+// floor, while a stated 0 meets an explicit min-confidence of 0.
 type llmVerdict struct {
-	Verdict    string  `json:"verdict"`
-	Confidence float64 `json:"confidence"`
-	Evidence   string  `json:"evidence"`
+	Verdict    string   `json:"verdict"`
+	Confidence *float64 `json:"confidence"`
+	Evidence   string   `json:"evidence"`
 }
 
 // MatchLLM asks the model to classify the response part and reports whether the
@@ -65,24 +83,19 @@ func (matcher *Matcher) MatchLLMWithAudit(corpus string, inputs []string, values
 		return false, nil, nil
 	}
 
-	prompt := matcher.buildLLMPrompt(matcher.truncate(corpus, inputs), values)
-	answer, err := client.Complete(context.Background(), prompt, true)
-	if err != nil {
+	responses := matcher.truncate(corpus, inputs)
+	var (
+		verdict llmVerdict
+		audit   *LLMAudit
+		ok      bool
+	)
+	if judge, isJudge := client.(llmclient.Judge); isJudge {
+		verdict, audit, ok = matcher.judgeLLM(judge, responses, values)
+	} else {
+		verdict, audit, ok = matcher.completeLLM(client, responses, values)
+	}
+	if !ok {
 		return false, nil, nil
-	}
-
-	var verdict llmVerdict
-	if err := json.Unmarshal([]byte(answer), &verdict); err != nil {
-		return false, nil, nil
-	}
-
-	audit := &LLMAudit{
-		PromptHash: hashPrompt(prompt),
-		Verdict:    strings.TrimSpace(verdict.Verdict),
-		Confidence: verdict.Confidence,
-	}
-	if namer, ok := client.(modelNamer); ok {
-		audit.Model = namer.Model()
 	}
 
 	expect := matcher.Expect
@@ -93,21 +106,80 @@ func (matcher *Matcher) MatchLLMWithAudit(corpus string, inputs []string, values
 	if !strings.EqualFold(strings.TrimSpace(verdict.Verdict), expect) {
 		return false, nil, audit
 	}
+	// A verdict that states no confidence carries no number at all, which is not
+	// the same as a stated 0: it cannot meet any floor, so it never matches. The
+	// default floor below therefore only ever covers a verdict that states one.
+	// The audit still records the verdict, so the answer stays visible.
+	if verdict.Confidence == nil {
+		return false, nil, audit
+	}
+	confidence := *verdict.Confidence
 	// A confidence outside the contract means the model ignored it, so the
 	// number carries no meaning and the verdict cannot be trusted.
-	if verdict.Confidence < 0 || verdict.Confidence > 1 {
+	if confidence < 0 || confidence > 1 {
 		return false, nil, nil
 	}
 
-	minConfidence := matcher.MinConfidence
-	if minConfidence == 0 {
-		minConfidence = defaultMinConfidence
+	// A template that sets no floor gets the default, because a verdict at 0.3
+	// firing a matcher that never asked for a floor is noisier than the matcher the
+	// template declared. An explicit min-confidence: 0 is a floor the template did
+	// ask for, so it is honoured as written: any stated confidence qualifies.
+	minConfidence := defaultMinConfidence
+	if matcher.MinConfidence != nil {
+		minConfidence = *matcher.MinConfidence
 	}
-	if verdict.Confidence < minConfidence {
+	if confidence < minConfidence {
 		return false, nil, audit
 	}
 
+	if verdict.Evidence == "" {
+		return true, nil, audit
+	}
 	return true, []string{verdict.Evidence}, audit
+}
+
+// completeLLM asks a chat model for the verdict as JSON.
+func (matcher *Matcher) completeLLM(client LLMClient, inputs []string, values map[string]interface{}) (llmVerdict, *LLMAudit, bool) {
+	prompt := matcher.buildLLMPrompt(inputs, values)
+	answer, err := client.Complete(context.Background(), prompt, true)
+	if err != nil {
+		return llmVerdict{}, nil, false
+	}
+
+	var verdict llmVerdict
+	if err := json.Unmarshal([]byte(answer), &verdict); err != nil {
+		return llmVerdict{}, nil, false
+	}
+
+	audit := &LLMAudit{
+		PromptHash: hashPrompt(prompt),
+		Verdict:    strings.TrimSpace(verdict.Verdict),
+		Confidence: verdict.Confidence,
+	}
+	if namer, ok := client.(modelNamer); ok {
+		audit.Model = namer.Model()
+	}
+	return verdict, audit, true
+}
+
+// judgeLLM asks a native classifier. It needs no prompt framing: the question
+// and the responses are separate fields of the request, and the answer is a
+// probability over the allowed verdicts, not text. It quotes no evidence.
+func (matcher *Matcher) judgeLLM(judge llmclient.Judge, inputs []string, values map[string]interface{}) (llmVerdict, *LLMAudit, bool) {
+	question := interpolate(matcher.Prompt, values)
+	answer, err := judge.Judge(context.Background(), question, matcher.Options, inputs)
+	if err != nil {
+		return llmVerdict{}, nil, false
+	}
+
+	confidence := answer.Confidence
+	audit := &LLMAudit{
+		Model:      answer.Model,
+		PromptHash: hashPrompt(strings.Join(append([]string{question, strings.Join(matcher.Options, ",")}, inputs...), "\x00")),
+		Verdict:    answer.Label,
+		Confidence: &confidence,
+	}
+	return llmVerdict{Verdict: answer.Label, Confidence: &confidence}, audit, true
 }
 
 // buildLLMPrompt wraps the author's question with the output contract and the

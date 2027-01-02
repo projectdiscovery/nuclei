@@ -8,7 +8,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -49,14 +51,22 @@ type KeyHandler struct {
 // ReadCert reads the user certificate from environment variable or given directory
 func (k *KeyHandler) ReadCert(envName, dir string) error {
 	// read from env
-	if cert := k.getEnvContent(envName); cert != nil {
+	cert, err := k.getEnvContent(envName)
+	if err != nil {
+		return err
+	}
+	if cert != nil {
 		k.UserCert = cert
 		return nil
 	}
 	// read from disk
-	if cert, err := os.ReadFile(filepath.Join(dir, CertFilename)); err == nil {
+	cert, err = boundedread.ReadFile(filepath.Join(dir, CertFilename), boundedread.MaxKeyFileSize)
+	if err == nil {
 		k.UserCert = cert
 		return nil
+	}
+	if errors.Is(err, boundedread.ErrTooLarge) {
+		return err
 	}
 	return ErrNoCertificate
 }
@@ -64,14 +74,22 @@ func (k *KeyHandler) ReadCert(envName, dir string) error {
 // ReadPrivateKey reads the private key from environment variable or given directory
 func (k *KeyHandler) ReadPrivateKey(envName, dir string) error {
 	// read from env
-	if privateKey := k.getEnvContent(envName); privateKey != nil {
+	privateKey, err := k.getEnvContent(envName)
+	if err != nil {
+		return err
+	}
+	if privateKey != nil {
 		k.PrivateKey = privateKey
 		return nil
 	}
 	// read from disk
-	if privateKey, err := os.ReadFile(filepath.Join(dir, PrivateKeyFilename)); err == nil {
+	privateKey, err = boundedread.ReadFile(filepath.Join(dir, PrivateKeyFilename), boundedread.MaxKeyFileSize)
+	if err == nil {
 		k.PrivateKey = privateKey
 		return nil
+	}
+	if errors.Is(err, boundedread.ErrTooLarge) {
+		return err
 	}
 	return ErrNoPrivateKey
 }
@@ -95,6 +113,23 @@ func (k *KeyHandler) ParseUserCert() error {
 	if !ok {
 		return fmt.Errorf("failed to parse ecdsa public key from cert")
 	}
+	return nil
+}
+
+// ValidateKeyPair reports whether the private key belongs to the parsed
+// certificate. Signing with a key the certificate does not carry produces a
+// signature that never verifies, so the signer refuses to be built from a
+// mismatched pair instead of writing one signature per template that reads as
+// unsigned afterwards.
+func (k *KeyHandler) ValidateKeyPair() error {
+	if k.cert == nil || k.ecdsaPubKey == nil || k.ecdsaKey == nil {
+		return errors.New("certificate and private key must be parsed before validating the key pair")
+	}
+
+	if !k.ecdsaPubKey.Equal(&k.ecdsaKey.PublicKey) {
+		return fmt.Errorf("the user private key does not match the certificate %q", k.cert.Subject.CommonName)
+	}
+
 	return nil
 }
 
@@ -183,19 +218,23 @@ func (k *KeyHandler) SaveToDisk(dir string) error {
 
 // getEnvContent returns the content of the environment variable
 // if it is a file then it loads its content
-func (k *KeyHandler) getEnvContent(name string) []byte {
+func (k *KeyHandler) getEnvContent(name string) ([]byte, error) {
 	val := os.Getenv(name)
 	if val == "" {
-		return nil
+		return nil, nil
 	}
 	if fileutil.FileExists(val) {
-		data, err := os.ReadFile(val)
+		data, err := boundedread.ReadFile(val, boundedread.MaxKeyFileSize)
+		if errors.Is(err, boundedread.ErrTooLarge) {
+			// report an oversized file instead of ending the process
+			return nil, err
+		}
 		if err != nil {
 			gologger.Fatal().Msgf("failed to read file: %s", err)
 		}
-		return data
+		return data, nil
 	}
-	return []byte(val)
+	return []byte(val), nil
 }
 
 // generateCertWithKey creates a self-signed certificate with the given identifier and private key
