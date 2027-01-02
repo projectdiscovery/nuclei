@@ -86,9 +86,14 @@ func ExampleWithPDCPUpload() {
 	if err != nil {
 		panic(err)
 	}
-	defer ne.Close()
 	ne.LoadTargets([]string{"scanme.sh"}, false)
-	if err := ne.ExecuteWithCallback(nil); err != nil {
+	err = ne.ExecuteWithCallback(nil)
+	ne.Close()
+	if err != nil {
+		panic(err)
+	}
+	// Close uploads the last results, so check the upload after it
+	if err := ne.UploadError(); err != nil {
 		panic(err)
 	}
 }

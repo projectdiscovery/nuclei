@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/internal/pdcp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	metadataindex "github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
@@ -35,6 +36,11 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 )
+
+// PDCPUploadError is returned by UploadError when results were not uploaded to
+// PDCP. StatusCode tells why the server refused them, such as 401 for an
+// invalid API key.
+type PDCPUploadError = pdcp.UploadError
 
 // NucleiSDKOptions contains options for nuclei SDK
 type NucleiSDKOptions func(e *NucleiEngine) error
@@ -104,6 +110,8 @@ type NucleiEngine struct {
 	interactshOpts *interactsh.Options
 	hostErrCache   *hosterrorscache.Cache
 	customWriter   output.Writer
+	pdcpWriter     *pdcp.UploadWriter
+	pdcpSetupErr   error
 	customProgress progress.Progress
 	rc             reporting.Client
 	reportingOpts  *reporting.Options
@@ -348,6 +356,18 @@ func (e *NucleiEngine) Close() {
 		// entry another engine has created for the same id since
 		e.protocolInitialized = false
 	}
+}
+
+// UploadError reports whether the upload enabled by WithPDCPUpload failed. It
+// returns a *PDCPUploadError when results were not uploaded, another error when
+// the upload could not start (for example without credentials), and nil when
+// every result was uploaded or upload is not enabled. Call it after Close,
+// which uploads the last results.
+func (e *NucleiEngine) UploadError() error {
+	if e.pdcpWriter != nil {
+		return e.pdcpWriter.UploadError()
+	}
+	return e.pdcpSetupErr
 }
 
 // ExecuteCallbackWithCtx executes templates on targets and calls callback on each result(only if results are found)

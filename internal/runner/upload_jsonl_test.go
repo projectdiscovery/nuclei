@@ -2,12 +2,17 @@ package runner
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,4 +91,27 @@ func TestUploadJSONLResults(t *testing.T) {
 		require.NoError(t, out.err)
 		require.Zero(t, out.queued)
 	})
+}
+
+func TestUploadResultsToCloudReturnsRejectedUpload(t *testing.T) {
+	for status, wantErr := range map[int]bool{http.StatusUnauthorized: true, http.StatusOK: false} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("PDCP_API_KEY", "test-key")
+			t.Setenv("PDCP_API_SERVER", srv.URL)
+
+			results := filepath.Join(t.TempDir(), "results.jsonl")
+			require.NoError(t, os.WriteFile(results, []byte(`{"template-id":"a"}`+"\n"), 0o600))
+			err := UploadResultsToCloud(&types.Options{ScanUploadFile: results, Logger: gologger.DefaultLogger})
+			if wantErr {
+				require.ErrorContains(t, err, "1 of 1 scan results were not uploaded")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }

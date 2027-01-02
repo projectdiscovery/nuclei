@@ -264,6 +264,12 @@ func (e *ThreadSafeNucleiEngine) ExecuteNucleiWithOpts(targets []string, opts ..
 	return e.ExecuteNucleiWithOptsCtx(context.Background(), targets, opts...)
 }
 
+// UploadError reports whether the upload enabled by WithPDCPUpload on the engine
+// failed, across all executions. See NucleiEngine.UploadError.
+func (e *ThreadSafeNucleiEngine) UploadError() error {
+	return e.eng.UploadError()
+}
+
 // Close all resources used by nuclei engine
 func (e *ThreadSafeNucleiEngine) Close() {
 	e.eng.Close()

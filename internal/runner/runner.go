@@ -1372,7 +1372,7 @@ func UploadResultsToCloud(options *types.Options) error {
 	}
 	options.Logger.Info().Msgf("Queued %d result(s) for upload; the upload completes when the writer closes", queued)
 	uploadWriter.Close()
-	return nil
+	return uploadWriter.UploadError()
 }
 
 // uploadJSONLResults decodes one result event per line and passes it to write.

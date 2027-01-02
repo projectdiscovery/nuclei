@@ -58,8 +58,45 @@ type UploadWriter struct {
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
+	uploaded  atomic.Int32
+	reader    sync.WaitGroup
+	closeOnce sync.Once
+	// lossErr is the first error that made the writer give up on results
+	lossErr   error
+	uploadErr error
 	TeamID    string
 	Logger    *gologger.Logger
+}
+
+// UploadError reports scan results that did not reach the cloud.
+type UploadError struct {
+	// Uploaded is the number of results the server accepted.
+	Uploaded int
+	// Failed is the number of results that were not uploaded.
+	Failed int
+	// StatusCode is the HTTP status of the rejected upload, such as 401 for an
+	// invalid API key. It is 0 when the server did not answer with an error.
+	StatusCode int
+	// Err is the first error that caused results to be lost.
+	Err error
+}
+
+func (e *UploadError) Error() string {
+	return fmt.Sprintf("%d of %d scan results were not uploaded to cloud: %v", e.Failed, e.Failed+e.Uploaded, e.Err)
+}
+
+func (e *UploadError) Unwrap() error {
+	return e.Err
+}
+
+// statusError is returned when the server rejects an upload.
+type statusError struct {
+	code int
+	url  string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("could not upload results got status code %v on %v", e.code, e.url)
 }
 
 // NewUploadWriter creates a new upload writer
@@ -160,7 +197,9 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	ch := make(chan string, 4)
 
 	// continuously read from the reader and send to channel
+	u.reader.Add(1)
 	go func() {
+		defer u.reader.Done()
 		defer func() {
 			_ = r.Close()
 		}()
@@ -176,36 +215,31 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 			case <-ctx.Done():
 				// the uploader is gone. Keep reading so writers of the
 				// pipe never block on a reader that stopped, and drop
-				// what is left.
-				_, _ = io.Copy(io.Discard, reader)
-				return
+				// what is left. Dropped results stay in counter, so Close
+				// reports them as not uploaded.
 			}
 		}
 	}()
 
 	// done is signalled once, after the final flush
 	defer func() {
+		// a cancelled context drops the results that were not read yet
+		u.recordLoss(ctx.Err())
 		u.done <- struct{}{}
 		close(u.done)
-		// if no scanid is generated no results were uploaded
-		if scanID := u.getScanID(); scanID == "" {
-			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
-		} else {
-			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.getTeamID()))
-		}
 	}()
 	// temporary buffer to store the results
 	buff := &bytes.Buffer{}
-	// flush uploads the buffer. It reports whether the buffer is empty after.
-	flush := func() bool {
+	// flush uploads the buffer. The buffer is empty after unless it fails.
+	flush := func() error {
 		if buff.Len() == 0 {
-			return true
+			return nil
 		}
 		if err := u.uploadChunk(buff); err != nil {
 			u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
-			return false
+			return err
 		}
-		return true
+		return nil
 	}
 	ticker := time.NewTicker(flushTimer)
 	defer ticker.Stop()
@@ -213,14 +247,14 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		select {
 		case <-ctx.Done():
 			// flush before exit
-			flush()
+			u.recordLoss(flush())
 			return
 		case <-ticker.C:
-			// flush the buffer
-			flush()
+			// flush the buffer, a chunk that fails is kept and sent again
+			_ = flush()
 		case line, ok := <-ch:
 			if !ok {
-				flush()
+				u.recordLoss(flush())
 				return
 			}
 			if buff.Len() > 0 && buff.Len()+len(line) > MaxChunkSize {
@@ -228,7 +262,8 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				// upload client has already retried, so a chunk that still fails
 				// is dropped: appending to it would grow it past MaxChunkSize
 				// without bound while the server keeps refusing it.
-				if !flush() {
+				if err := flush(); err != nil {
+					u.recordLoss(err)
 					u.Logger.Error().Msgf("Dropping %d bytes of scan results that could not be uploaded", buff.Len())
 					buff.Reset()
 				}
@@ -243,6 +278,7 @@ func (u *UploadWriter) uploadChunk(buff *bytes.Buffer) error {
 	if err := u.upload(buff.Bytes()); err != nil {
 		return errkit.Wrap(err, "could not upload chunk")
 	}
+	u.uploaded.Add(int32(bytes.Count(buff.Bytes(), []byte("\n"))))
 	// if successful, reset the buffer
 	buff.Reset()
 	// log in verbose mode
@@ -267,7 +303,7 @@ func (u *UploadWriter) upload(data []byte) error {
 		return errkit.Wrap(err, "could not get id from response")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("could not upload results got status code %v on %v", resp.StatusCode, resp.Request.URL.String())
+		return &statusError{code: resp.StatusCode, url: resp.Request.URL.String()}
 	}
 	var uploadResp uploadResponse
 	if err := json.Unmarshal(bin, &uploadResp); err != nil {
@@ -344,5 +380,51 @@ func (u *UploadWriter) getRequest(bin []byte) (*retryablehttp.Request, error) {
 func (u *UploadWriter) Close() {
 	u.StandardWriter.Close()
 	<-u.done
+	u.reader.Wait()
 	u.cancel()
+	u.closeOnce.Do(u.finish)
+}
+
+// UploadError returns an *UploadError when results were not uploaded. Close
+// uploads the last results, so the outcome is known only after it: before
+// Close it returns nil.
+func (u *UploadWriter) UploadError() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.uploadErr
+}
+
+// recordLoss keeps the first error that made the writer give up on results.
+func (u *UploadWriter) recordLoss(err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.lossErr == nil {
+		u.lossErr = err
+	}
+}
+
+// finish records and logs the outcome of the upload.
+func (u *UploadWriter) finish() {
+	uploaded, total := int(u.uploaded.Load()), int(u.counter.Load())
+	scanID := u.getScanID()
+	if failed := total - uploaded; failed > 0 {
+		u.mu.Lock()
+		uploadErr := &UploadError{Uploaded: uploaded, Failed: failed, Err: u.lossErr}
+		var rejected *statusError
+		if errors.As(u.lossErr, &rejected) {
+			uploadErr.StatusCode = rejected.code
+		}
+		u.uploadErr = uploadErr
+		u.mu.Unlock()
+		u.Logger.Error().Msgf("%d of %d scan results were not uploaded to cloud", failed, total)
+		if uploaded == 0 {
+			return
+		}
+	}
+	// if no scanid is generated no results were uploaded
+	if scanID == "" {
+		u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
+		return
+	}
+	u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 }
