@@ -620,6 +620,7 @@ func WithOptions(opts *pkgtypes.Options) NucleiSDKOptions {
 // `-dashboard -scan-id -team-id`. Credentials come from PDCP_API_KEY or
 // ~/.config/nuclei/.pdcp/credentials.yaml; missing creds log a warning and
 // scans continue. A non-empty scanID implicitly enables upload.
+// A failed upload does not fail the scan: call Close, then UploadError.
 func WithPDCPUpload(scanID, teamID string) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.EnableCloudUpload = true

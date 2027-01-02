@@ -38,6 +38,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/ratelimit"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
+	"github.com/projectdiscovery/utils/errkit"
 )
 
 // applyRequiredDefaults to options
@@ -94,11 +95,13 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 	if e.opts.EnableCloudUpload {
 		creds, err := (&pdcpauth.PDCPCredHandler{}).GetCreds()
 		if err != nil {
+			e.pdcpSetupErr = errkit.Wrap(err, "could not get credentials for cloud upload")
 			if err != pdcpauth.ErrNoCreds {
 				e.Logger.Verbose().Msgf("Could not get credentials for cloud upload: %s\n", err)
 			}
 			e.Logger.Warning().Msgf("To view results on Cloud Dashboard, configure API key from %v", pdcpauth.DashBoardURL)
 		} else if uploadWriter, err := pdcp.NewUploadWriter(ctx, e.Logger, creds); err != nil {
+			e.pdcpSetupErr = errkit.Wrap(err, "could not create cloud upload writer")
 			e.Logger.Warning().Msgf("PDCP (%v) Auto-Save Failed: %s", pdcpauth.DashBoardURL, err)
 		} else {
 			if e.opts.ScanID != "" {
@@ -110,6 +113,7 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 			if e.opts.TeamID != "" {
 				uploadWriter.SetTeamID(e.opts.TeamID)
 			}
+			e.pdcpWriter = uploadWriter
 			e.customWriter = output.NewMultiWriter(e.customWriter, uploadWriter)
 		}
 	}
